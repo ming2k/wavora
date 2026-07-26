@@ -6,8 +6,11 @@ playlists, playback history, and audio-driven visuals.
 ## Start
 
 - [README](../README.md) provides build, run, and verification commands.
-- [Organize Music with Playlists](how-to/playlists.md) explains playlist list
-  and cover views, local artwork selection, and editing actions.
+
+## How-to Guides
+
+- [How to Organize Music with Playlists](how-to/playlists.md) explains
+  playlist creation, cover views, and editing actions.
 
 ## Explanations
 
@@ -20,6 +23,8 @@ playlists, playback history, and audio-driven visuals.
 
 ## Reference
 
+- [CLI Reference](reference/cli.md) lists command-line options, startup
+  views, and positional argument handling.
 - [Configuration Reference](reference/configuration.md) lists persisted
   interface preferences and their accepted values.
 - [Lyrics Format](reference/lyrics-format.md) specifies synchronized

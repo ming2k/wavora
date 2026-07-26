@@ -31,8 +31,8 @@ domain and analysis crates do not depend on the UI stack.
 | `wavora-core` | Track identity, playback queue and mode semantics, lyrics schema and timing validation, playback state, and pure formatting logic |
 | `wavora-audio-analysis` | Backend-independent PCM spectrum, pitch, loudness, band, and transient features |
 | `wavora-i18n` | System-locale resolution, language preferences, keys, and localized copy tables |
-| `wavora-library` | SQLite catalog, media identity, favorites, history, missing-file records, and playlists |
-| `wavora-media` | File URIs, asynchronous scanning, decoding, bounded lyrics sidecar loading, analysis scheduling, and native output |
+| `wavora-library` | SQLite catalog, media identity, fingerprint-based reconciliation, favorites, history, missing-file records, and playlists |
+| `wavora-media` | File URIs, asynchronous scanning, decoding, acoustic fingerprint generation, bounded lyrics sidecar loading, analysis scheduling, and native output |
 | `wavora-ui` | Wavora design tokens, theme recipes, and composable product-level Iris components; it contains no application or media state |
 | `wavora-visuals` | Subject/ambient modules, response envelopes, effect transitions, and Flux drawing |
 
@@ -61,6 +61,8 @@ load, play, pause, seek, and volume commands.
   SQLite uses write-ahead logging.
 - Catalog files use private filesystem permissions.
 - Missing media remains in the catalog as unavailable records.
+- Acoustic fingerprints are used for track reconciliation when files move or
+  tags change.
 - JSON state is retained for preferences and one-time migration of legacy URI
   references.
 

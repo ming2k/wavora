@@ -1,10 +1,10 @@
 # System Architecture
 
-Wavora adapts the boundary design used by Termus to Rust channels and the
-Optics desktop stack. It separates user interaction, media work, persistence,
-and rendering so that slow I/O and audio processing do not block the
-interface. The application coordinates these parts through commands and small
-state snapshots rather than allowing each subsystem to reach into the others.
+Wavora separates user interaction, media work, persistence, and rendering
+across Rust channels and the Optics desktop stack so that slow I/O and
+audio processing do not block the interface. The application coordinates
+these parts through commands and small state snapshots rather than allowing
+each subsystem to reach into the others.
 
 For the exact crate responsibilities and dependency direction, use the
 [Workspace Reference](../reference/workspace.md).

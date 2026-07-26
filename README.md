@@ -44,6 +44,11 @@ cargo run --release -- --visuals --preset=0
 
 Flags: `--visuals` `--library` `--playlists` `--lyrics` `--preset=0..10`
 
+## Documentation
+
+[Full documentation](docs/index.md) covers architecture, configuration,
+visual reference, and track identity.
+
 ## License
 
 [MIT](LICENSE)

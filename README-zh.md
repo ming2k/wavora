@@ -44,6 +44,10 @@ cargo run --release -- --visuals --preset=0
 
 启动参数：`--visuals` `--library` `--playlists` `--lyrics` `--preset=0..10`
 
+## 文档
+
+[完整文档](docs/index.md) 涵盖系统架构、配置参考、视觉参考和音轨身份。
+
 ## 许可证
 
 [MIT](LICENSE)

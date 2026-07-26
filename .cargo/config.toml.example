@@ -1,0 +1,19 @@
+# Copy to .cargo/config.toml and adjust for your machine.
+# .cargo/config.toml is gitignored because it holds machine-specific paths.
+#
+# See docs/dev/setup.md for the Optics build prerequisites.
+
+[env]
+# Point pkg-config at a local (uninstalled) Optics build tree.
+PKG_CONFIG_PATH = "/path/to/optics/build/meson-uninstalled"
+
+# Optional: override the optics crates with a local checkout instead of
+# the git revisions pinned in Cargo.toml. Remove this block to use the
+# published git sources.
+[patch."https://github.com/ming2k/optics.git"]
+flux = { path = "../optics/bindings/flux-rs/crates/flux" }
+flux-sys = { path = "../optics/bindings/flux-rs/crates/flux-sys" }
+iris = { path = "../optics/bindings/iris-rs/crates/iris" }
+iris-sys = { path = "../optics/bindings/iris-rs/crates/iris-sys" }
+lens = { path = "../optics/bindings/lens-rs/crates/lens" }
+lens-sys = { path = "../optics/bindings/lens-rs/crates/lens-sys" }

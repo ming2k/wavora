@@ -3,6 +3,7 @@
 Reference pages provide exact, lookup-oriented descriptions of Wavora's
 interfaces, stored data, and runtime behavior.
 
+- [CLI Reference](cli.md) lists command-line flags, views, and arguments.
 - [Configuration Reference](configuration.md) lists persisted interface
   preferences and their accepted values.
 - [Lyrics Format](lyrics-format.md) specifies the synchronized local-lyrics
