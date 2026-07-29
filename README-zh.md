@@ -18,7 +18,23 @@ https://github.com/user-attachments/assets/ef64b155-e253-45b8-aa9d-d9e8a723a622
 ## 下载
 
 预编译二进制发布在 [Releases](https://github.com/ming2k/wavora/releases) 页面。
-每个压缩包静态链接 Optics 并附带 `install.sh`。
+每个压缩包静态链接 Optics，附带二进制、桌面入口、图标和 AppStream 元数据。
+安装方式（解压后进入目录执行）：
+
+```bash
+# 解压压缩包后，在其根目录内执行：
+PREFIX=${PREFIX:-$HOME/.local}
+install -Dm755 bin/wavora "$PREFIX/bin/wavora"
+install -Dm644 share/applications/io.github.ming2k.Wavora.desktop \
+    "$PREFIX/share/applications/io.github.ming2k.Wavora.desktop"
+install -Dm644 share/icons/hicolor/scalable/apps/io.github.ming2k.Wavora.svg \
+    "$PREFIX/share/icons/hicolor/scalable/apps/io.github.ming2k.Wavora.svg"
+install -Dm644 share/metainfo/io.github.ming2k.Wavora.metainfo.xml \
+    "$PREFIX/share/metainfo/io.github.ming2k.Wavora.metainfo.xml"
+```
+
+系统安装可覆盖 `PREFIX`（如 `PREFIX=/usr/local sudo -E`）。
+运行时仍需系统提供 Vulkan/Wayland/GStreamer 1.20+。
 
 ## 构建
 
@@ -35,6 +51,8 @@ cd .. && git clone https://github.com/ming2k/wavora.git && cd wavora
 PKG_CONFIG_ALL_STATIC=1 cargo build --release
 ```
 
+从源码检出的贡献者：参见[开发环境配置](docs/dev/setup.md)了解 `cargo run` 迭代工作流。
+
 ## 运行
 
 ```bash
@@ -42,11 +60,11 @@ cargo run --release -- ~/Music
 cargo run --release -- --visuals --preset=0
 ```
 
-启动参数：`--visuals` `--library` `--playlists` `--lyrics` `--preset=0..10`
+全部启动参数与命令行用法见 [CLI 参考](docs/reference/cli.md)。
 
 ## 文档
 
-[完整文档](docs/index.md) 涵盖系统架构、配置参考、视觉参考和音轨身份。
+[完整文档](docs/index.md) 涵盖系统架构、配置、视觉、歌词和音轨身份。
 
 ## 许可证
 

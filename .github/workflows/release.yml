@@ -139,14 +139,13 @@ jobs:
           PY
 
           install -Dm755 target/release/wavora "$STAGE_DIR/bin/wavora"
-          install -Dm755 packaging/install-release.sh "$STAGE_DIR/install.sh"
           install -Dm644 packaging/io.github.ming2k.Wavora.desktop \
             "$STAGE_DIR/share/applications/io.github.ming2k.Wavora.desktop"
           install -Dm644 packaging/io.github.ming2k.Wavora.svg \
             "$STAGE_DIR/share/icons/hicolor/scalable/apps/io.github.ming2k.Wavora.svg"
           install -Dm644 README.md "$STAGE_DIR/README.md"
           install -Dm644 LICENSE "$STAGE_DIR/LICENSE"
-          chmod +x "$STAGE_DIR/install.sh" "$STAGE_DIR/bin/wavora"
+          chmod +x "$STAGE_DIR/bin/wavora"
 
           mkdir stage
           tar -C "$STAGE_DIR/.." --owner=0 --group=0 \

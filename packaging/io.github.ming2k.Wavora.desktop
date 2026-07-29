@@ -6,6 +6,7 @@ Name[zh_CN]=Wavora 本地音乐空间
 Comment=An immersive local music player
 Comment[zh_CN]=沉浸式本地多媒体音乐播放器
 Exec=wavora %F
+TryExec=wavora
 Icon=io.github.ming2k.Wavora
 Terminal=false
 StartupNotify=true

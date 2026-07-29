@@ -5,6 +5,22 @@ All notable changes to Wavora are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.0.7] - 2026-07-29
+
+### Changed
+
+- Replaced `packaging/io.github.ming2k.Wavora.svg` with the new
+  magenta→cyan audio-spectrum app icon; reframed as a transparent rounded
+  tile with symmetric ~5% margins. Artwork paths unchanged.
+- Removed `packaging/install-release.sh`. The release tarball no longer
+  ships an `install.sh`; README documents the four `install -D` commands
+  instead. The `.desktop` entry, icon, and AppStream metainfo stay in the
+  tarball and are the source of truth for distro/Flatpak packagers.
+- Added `TryExec=wavora` to the desktop entry so launchers hide it when
+  the binary is absent.
+
 ## [0.0.6] - 2026-07-20
 
 ### Fixed
@@ -100,6 +116,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.7...HEAD
+[0.0.7]: https://github.com/ming2k/wavora/releases/tag/v0.0.7
 [0.0.6]: https://github.com/ming2k/wavora/releases/tag/v0.0.6
 [0.0.5]: https://github.com/ming2k/wavora/releases/tag/v0.0.5
 [0.0.4]: https://github.com/ming2k/wavora/releases/tag/v0.0.4
