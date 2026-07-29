@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.8] - 2026-07-29
+
+### Fixed
+
+- Restored the six Optics `source =` lines in `Cargo.lock` that were dropped
+  in 0.0.7. Without them, `cargo build --locked` (as used by distro
+  packagers and CI without a local `[patch]` override) could not reproduce
+  the git dependencies and failed with "cannot update the lock file". The
+  workspace `Cargo.toml` still pins Optics to commit `03ddb1c5`; the
+  committed lock now records that source again, matching the 0.0.1–0.0.6
+  behavior.
+
 ## [0.0.7] - 2026-07-29
 
 ### Changed
@@ -116,7 +128,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.7...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.8...HEAD
+[0.0.8]: https://github.com/ming2k/wavora/releases/tag/v0.0.8
 [0.0.7]: https://github.com/ming2k/wavora/releases/tag/v0.0.7
 [0.0.6]: https://github.com/ming2k/wavora/releases/tag/v0.0.6
 [0.0.5]: https://github.com/ming2k/wavora/releases/tag/v0.0.5

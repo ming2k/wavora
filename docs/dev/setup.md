@@ -90,6 +90,26 @@ paths. The example file also contains an optional `[patch]` block that
 overrides the optics crates pinned in `Cargo.toml` with the local
 checkout; enable it when editing Optics alongside Wavora.
 
+### Committing `Cargo.lock`
+
+The committed `Cargo.lock` must keep a `source =` line on every Optics
+package (`flux`, `flux-sys`, `lens`, `lens-sys`, `iris`, `iris-sys`).
+Without it, `cargo build --locked` — used by distro packagers, CI, and
+any consumer that does not have the local `[patch]` override — cannot
+reproduce the git dependencies and fails.
+
+A local `[patch]` override does not remove those lines on its own, but
+regenerating the lock while it is active can. Before committing
+`Cargo.lock` after touching the patch block, verify the six sources are
+present:
+
+```bash
+grep -c 'source = "git+https://github.com/ming2k/optics' Cargo.lock
+```
+
+This must print `6`. If it prints `0`, regenerate the lock with the
+`[patch]` block removed, then commit it.
+
 ### Run
 
 ```bash
