@@ -58,48 +58,4 @@ Apply it to everything that passes through Gates 1 and 2 unchanged:
 If content seems to belong in two Diátaxis directories, split it into two
 documents rather than blending the styles.
 
-## Root files (location exception)
 
-Some files must live at the repository root because tooling, hosting
-platforms, or community convention look for them there. This is a **location
-constraint**, orthogonal to content routing. Root files are not a fourth gate;
-they are a fixed list with a fixed purpose each:
-
-| File | Conceptual home | Why it is at root |
-|------|-----------------|-------------------|
-| `README.md` | User pitch (Gate 3 adjacent) | Hosting platforms render it by default |
-| `CHANGELOG.md` | Time-adjacent: user-facing release history | Community convention |
-| `CONTRIBUTING.md` | Gate 2: contributor workflow | Hosting platforms surface it on PR/issue prompts |
-| `SECURITY.md` | Mixed audience: users and researchers | Hosting platforms surface it |
-| `LICENSE` | Not classified | Legal requirement |
-| `CODE_OF_CONDUCT.md` | Not classified | Community requirement |
-
-Route content into a root file only when it matches that file's fixed
-purpose. Do not invent new root markdown files to escape the gates; route into
-`docs/` instead.
-
-## Decision order (summary)
-
-1. Durable technical decision? → `docs/adr/`
-2. Contributor-only? → `docs/dev/`
-3. User-facing: learning → `docs/tutorials/`; doing → `docs/how-to/`; lookup
-   → `docs/reference/`; understanding → `docs/explanation/`
-4. Matches one of the fixed root files above? → repository root
-5. Otherwise: it does not belong on this repository's documentation surface.
-
-## Hard boundaries
-
-- Do not create monolithic documentation pages such as `Documentation.md` or
-  `Guide.md`.
-- Do not duplicate the `README.md` quick start inside `docs/`; link to it.
-- Do not put design rationale in reference pages; move it to explanation docs
-  or ADRs.
-- Do not put implementation coordinates in explanation docs — no source file
-  paths or line numbers, no struct field listings, no API signatures, no
-  fenced source blocks. Keep explanation conceptual; move the detail to
-  `docs/reference/` and link from there.
-- Do not put option tables in tutorials; link to reference docs.
-- Do not mix user docs and contributor docs; `docs/dev/` is the firewall.
-- Do not create an empty documentation directory without an `index.md`.
-- Do not hide project-specific assumptions inside generic governance pages;
-  record them as repository contracts in [Repository Contracts](contracts.md).

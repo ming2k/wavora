@@ -28,9 +28,9 @@ user input ──> application state ──> audio worker ──> native audio o
                     └─> preferences
 ```
 
-This arrangement keeps ownership clear. The interface does not own a decoder
-or scanner, the audio worker does not access Lens or Flux, and the visual layer
-does not depend on the media layer.
+This arrangement keeps ownership clear. The interface does not own a
+decoder or scanner, the audio worker does not access Lens or Flux, and
+the visual layer does not depend on the media layer.
 
 ## Playback and Analysis
 
@@ -48,18 +48,19 @@ Analysis is backend-independent. A seek clears transient history before new
 PCM is analyzed, which prevents the discontinuity from appearing as a false
 beat.
 
-The playback queue stores stable track identities and playlist positions, not
-paths. This preserves duplicate playlist entries as distinct positions. A
-sequential queue ends at its boundary, repeat-one restarts only after a natural
-end, and shuffle consumes every other position before beginning another
-randomized cycle.
+The playback queue stores stable track identities and playlist positions,
+not paths. This preserves duplicate playlist entries as distinct
+positions. A sequential queue ends at its boundary, repeat-one restarts
+only after a natural end, and shuffle consumes every other position
+before beginning another randomized cycle.
 
 Synchronized lyrics remain outside both the audio stream and media catalog.
-The media boundary resolves a bounded UTF-8 sidecar next to the current audio
-file. The domain layer validates version and feature negotiation, multi-track
-cue timing, language variants, timed segments, and optional media bindings
-before the interface can display it. This keeps malformed or mismatched text
-away from playback state and lets a sidecar move with its audio file.
+The media boundary resolves a sidecar next to the current audio file, and
+the domain layer validates it before the interface can display it. This
+keeps malformed or mismatched text away from playback state and lets a
+sidecar move with its audio file. See the
+[Lyrics Format](../reference/lyrics-format.md) reference for the sidecar
+contract and validation rules.
 
 ## Library and Identity
 
@@ -82,9 +83,9 @@ match is unambiguous.
 ## Rendering and Interface
 
 The application publishes a lightweight visual snapshot containing audio
-features, subject/ambient state, tuning, artwork handle, and the logical-pixel stage viewport. The Flux
-paint callback reads only that snapshot, so it does not lock application state
-while drawing.
+features, subject/ambient state, tuning, artwork handle, and the
+logical-pixel stage viewport. The Flux paint callback reads only that
+snapshot, so it does not lock application state while drawing.
 
 The local viewport excludes the control rail from subject effects and
 keeps stage coordinates independent of device scale. Table rendering follows
@@ -101,15 +102,12 @@ Optics primitives while keeping Wavora's repeated visual rules consistent.
 
 ## Persistence
 
-The media catalog stores durable relationships in SQLite with foreign-key
-enforcement, transactional ordering, and write-ahead logging. Preferences use
-JSON so they remain independent of the library catalog and can also migrate
-legacy URI-based state.
+Two storage backends serve different lifetimes. Durable relationships —
+the catalog, playlists, favorites, and history — live in SQLite so they
+survive interruption with transactional integrity. Ephemeral user
+preferences live in JSON so they stay independent of the library catalog.
 
-Preference updates replace the configuration atomically through a temporary
-file in the same directory. Catalog and preference storage therefore use
-different mechanisms while preserving the same rule: an interrupted write
-must not expose partially updated user state.
-
-Volume and playback mode are preferences. Playlist contents and track
-relationships remain catalog data.
+Both backends share one rule: an interrupted write must not expose
+partially updated user state. The exact storage layout, corruption
+recovery, and legacy migration are listed in the
+[Configuration Reference](../reference/configuration.md).

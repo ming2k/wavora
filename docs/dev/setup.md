@@ -1,7 +1,16 @@
 # Development Setup
 
-This page covers the development build workflow. For the
-quick-start commands shown to end users, see
+This page covers building and running Wavora from a source checkout. The
+Optics install path follows from which track you want:
+
+- **Development loop** — build Optics once, then iterate with `cargo run`
+  without reinstalling or setting environment variables each time. This is
+  the default workflow for contributors.
+- **Release build** — produce a static binary matching the artifacts in
+  [Releases](https://github.com/ming2k/wavora/releases). This path mirrors
+  the end-user commands in [README](../../README.md).
+
+For the quick-start commands shown to end users, see
 [README](../../README.md).
 
 ## Prerequisites
@@ -17,14 +26,15 @@ quick-start commands shown to end users, see
 
 ## Optics Graphics Stack
 
-Wavora depends on the Optics C libraries (`iris`, `lens`, `flux`).
-The Rust `-sys` crates locate them through `pkg-config` at build
-time. There are two ways to make the libraries visible.
+Wavora depends on the Optics C libraries (`iris`, `lens`, `flux`). The
+Rust `-sys` crates locate them through `pkg-config` at build time. There
+are two ways to make the libraries visible.
 
 ### System install
 
-Build and install Optics into a system prefix so `pkg-config`
-finds the `.pc` files automatically:
+Build and install Optics into a system prefix so `pkg-config` finds the
+`.pc` files automatically. Use this for a global install, or for release
+builds:
 
 ```bash
 git clone https://github.com/ming2k/optics.git && cd optics
@@ -38,9 +48,9 @@ environment variables.
 
 ### Development build (no install)
 
-Build Optics without installing it. Point `PKG_CONFIG_PATH` at
-the meson uninstalled `.pc` directory so `pkg-config` can still
-resolve the libraries:
+Build Optics without installing it. This is the recommended path for the
+development loop, because the local checkout can drive both the Wavora
+build and the optics crates themselves:
 
 ```bash
 git clone https://github.com/ming2k/optics.git && cd optics
@@ -48,43 +58,95 @@ meson setup build -Dexamples=false
 meson compile -C build
 ```
 
-Then set the environment variable when building Wavora:
+The `meson-uninstalled/` directory inside the build tree contains `.pc`
+files that reference headers and libraries in place, so `pkg-config`
+resolves them without an install step.
+
+## Development Loop
+
+With the development build of Optics in place, a one-time Cargo
+configuration makes the loop frictionless: `cargo run` then needs no
+environment variables and no `sudo meson install`.
+
+### Cargo configuration
+
+Copy the example config and point `PKG_CONFIG_PATH` at the meson
+uninstalled directory:
 
 ```bash
-PKG_CONFIG_PATH=../optics/build/meson-uninstalled cargo build --release
+cp .cargo/config.toml.example .cargo/config.toml
 ```
 
-The `meson-uninstalled/` directory contains `.pc` files that
-reference headers and libraries inside the build tree directly.
+Edit `.cargo/config.toml` and set `PKG_CONFIG_PATH` to the absolute path
+of the `meson-uninstalled` directory in your Optics build tree:
 
-To avoid repeating the variable on every invocation, export it in
-the shell session:
+```toml
+[env]
+PKG_CONFIG_PATH = "/path/to/optics/build/meson-uninstalled"
+```
+
+`.cargo/config.toml` is gitignored because it holds machine-specific
+paths. The example file also contains an optional `[patch]` block that
+overrides the optics crates pinned in `Cargo.toml` with the local
+checkout; enable it when editing Optics alongside Wavora.
+
+### Run
 
 ```bash
-export PKG_CONFIG_PATH="/path/to/optics/build/meson-uninstalled${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+cargo run -- ~/Music
+cargo run -- --visuals --preset=0
 ```
 
-## Building Wavora
+No `--release` is needed for everyday iteration. Add `--release` only
+when working on performance-sensitive paths such as the visual stage,
+where the optimized build behaves differently.
 
-With Optics visible to `pkg-config`, build and run:
+### Runtime library resolution
+
+`build.rs` relays the rpath that the `iris` safe wrapper crate publishes
+through its `links = "iris_rs"` metadata. The rpath points at the meson
+build tree, so the dynamic loader finds `libiris`, `liblens`, and
+`libflux` without `LD_LIBRARY_PATH` or an install step. This applies only
+to dynamic development builds; static release builds are self-contained.
+
+## Release Build
+
+For a static binary matching the shipped artifacts, use the system
+install of Optics above together with the static link flag:
 
 ```bash
-cargo build --release
-cargo run --release -- ~/Music
+PKG_CONFIG_ALL_STATIC=1 cargo build --release --locked
 ```
+
+This mirrors the commands in [README](../../README.md).
 
 ## Common Errors
 
 ### `Package 'iris' not found` / `Package 'lens' not found`
 
-`pkg-config` cannot locate the Optics `.pc` files. Either install
-Optics system-wide or set `PKG_CONFIG_PATH` as described above.
+`pkg-config` cannot locate the Optics `.pc` files. Either install Optics
+system-wide or set `PKG_CONFIG_PATH` in `.cargo/config.toml` as described
+above.
 
 Verify the fix:
 
 ```bash
 pkg-config --libs iris lens flux
 ```
+
+### `error while loading shared libraries: libiris.so`
+
+The dev binary cannot find the Optics libraries at runtime. The rpath
+from `build.rs` was not applied — usually because Optics was built in a
+tree other than the one the `iris` crate reported, or the build tree
+moved. Rebuild Wavora from the checkout adjacent to `../optics`:
+
+```bash
+cargo build
+```
+
+If the checkout lives elsewhere, rebuild Optics where `build.rs` can
+discover it, or fall back to the system install path.
 
 ### Stale build tree after Optics update
 

@@ -6,18 +6,23 @@ atomically and use private user-only permissions on Unix.
 
 ## File locations
 
-Wavora uses three storage files and a SQLite catalog, located in the
-platform-native directories. On Linux, these honor the XDG Base Directory
-Specification.
+Wavora uses a configuration file, a session-state file, and a SQLite
+catalog, located in the platform-native directories. On Linux, these
+honor the XDG Base Directory Specification. Older releases also wrote a
+`favorites.json`; it is still read for migration but no longer written.
 
 The project ID is `io.github.ming2k.Wavora`.
 
 | File | Location | Content |
 |---|---|---|
 | `config.json` | Platform config dir (`XDG_CONFIG_HOME` on Linux) | User preferences |
-| `state.json` | Platform state dir (`XDG_STATE_HOME` on Linux) | Session recovery |
-| `favorites.json` | Platform data dir (`XDG_DATA_HOME` on Linux) | User data |
-| `library.sqlite3` | Platform data dir (`XDG_DATA_HOME` on Linux) | Music catalog |
+| `state.json` | Platform state dir (`XDG_STATE_HOME` on Linux) | Session recovery (legacy) |
+| `library.sqlite3` | Platform data dir (`XDG_DATA_HOME` on Linux) | Music catalog, playlists, favorites, playback state |
+
+Favorites, playlists, and the most-recently-played track live in the
+SQLite catalog, not in JSON. See the
+[Track Identity Reference](track-identity.md) for how favorites, recent
+history, and session recovery are keyed on durable track identities.
 
 ## config.json
 
@@ -30,18 +35,25 @@ The project ID is `io.github.ming2k.Wavora`.
 | `playlist_display` | `enum` | `list` | `list` \| `covers` |
 | `visual_stage` | `object` | (See below) | Audio-reactive stage settings |
 
-## state.json
+## state.json (legacy)
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `recent_uris` | `String[]` | `[]` | Last 40 unique played URIs |
-| `last_track_uri` | `String` | `null` | URI of most recently played track |
+| `recent_uris` | `String[]` | `[]` | Up to 40 played URIs; read only for migration |
+| `last_track_uri` | `String` | `null` | Last-played URI; read only for migration |
 
-## favorites.json
+These fields are read from older installs to migrate state into the
+catalog. They are not written in the current release. The active
+session-recovery and recent-history mechanisms are catalog-keyed; see
+the [Track Identity Reference](track-identity.md).
 
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `favorite_uris` | `String[]` | `[]` | Sorted, deduplicated favorite track URIs |
+## favorites.json (legacy)
+
+Older releases stored favorite track URIs in a JSON file. Current
+releases read this file once to migrate entries into the catalog's
+favorites system playlist, then no longer write it. Favorites now live
+in `library.sqlite3`; see the
+[Track Identity Reference](track-identity.md).
 
 ## Corruption recovery
 
@@ -77,9 +89,10 @@ updates the preference automatically.
 
 ## Visual stage
 
-The stage persists two independent modules. `subject` selects and tunes the
-attention-carrying effect; `ambient` owns its procedural material and light
-sources. Either `enabled` value can change without resetting the other module.
+`visual_stage` is one persisted object with two independent modules,
+`subject` and `ambient`. The full field ranges, material kinds, source
+properties, and the pre-version-9 migration are listed in the
+[Visual Reference](visuals.md). A representative configuration:
 
 ```json
 {
@@ -104,6 +117,3 @@ sources. Either `enabled` value can change without resetting the other module.
   }
 }
 ```
-
-See the [Visual Reference](visuals.md) for complete ranges, material kinds,
-source properties, and migration from pre-version-9 visual keys.
