@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.9] - 2026-07-29
+
+### Fixed
+
+- Repinned the Optics Rust bindings from commit `03ddb1c5` to `8fa0a0c`
+  (Optics `v0.0.3`). The older commit's `iris`-rs wrapper predates the
+  `iris_app_config` `start`/`stop` and `iris_file_dialog_opts`
+  `directory_only`/`filters`/`initial_uri` fields that ship in the
+  released `v0.0.3` C headers, so `iris-sys`'s bindgen saw the new fields
+  while the wrapper did not initialize them — failing with
+  `E0063: missing fields` against any installed Optics 0.0.x.
+
 ## [0.0.8] - 2026-07-29
 
 ### Fixed
@@ -128,7 +140,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.8...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.9...HEAD
+[0.0.9]: https://github.com/ming2k/wavora/releases/tag/v0.0.9
 [0.0.8]: https://github.com/ming2k/wavora/releases/tag/v0.0.8
 [0.0.7]: https://github.com/ming2k/wavora/releases/tag/v0.0.7
 [0.0.6]: https://github.com/ming2k/wavora/releases/tag/v0.0.6

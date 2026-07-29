@@ -34,7 +34,7 @@
        workflow from the tag (vX.Y.Z → version X.Y.Z). Keep this as a
        placeholder for local installs. -->
   <releases>
-    <release version="0.0.8" date="2026-07-29"/>
+    <release version="0.0.9" date="2026-07-29"/>
   </releases>
   <content_rating type="oars-1.1"/>
 </component>
