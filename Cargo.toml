@@ -27,10 +27,10 @@ blake3 = "1.8.5"
 # installed separately (see README → Build); these git deps only pull in
 # the Rust `-rs` bindings, which locate libiris/liblens/libflux via
 # pkg-config at build time.
-flux = { git = "https://github.com/ming2k/optics.git", rev = "8fa0a0c5fe7c6c4abb4bb10c5efa51be4a7e1c87", package = "flux" }
+flux = { git = "https://github.com/ming2k/optics.git", rev = "89dad5122d1081b7a213fa03738fab9c95dfb0c8", package = "flux" }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
-iris = { git = "https://github.com/ming2k/optics.git", rev = "8fa0a0c5fe7c6c4abb4bb10c5efa51be4a7e1c87", package = "iris" }
-lens = { git = "https://github.com/ming2k/optics.git", rev = "8fa0a0c5fe7c6c4abb4bb10c5efa51be4a7e1c87", package = "lens" }
+iris = { git = "https://github.com/ming2k/optics.git", rev = "89dad5122d1081b7a213fa03738fab9c95dfb0c8", package = "iris" }
+lens = { git = "https://github.com/ming2k/optics.git", rev = "89dad5122d1081b7a213fa03738fab9c95dfb0c8", package = "lens" }
 rusqlite = { version = "0.40.1", default-features = false, features = ["bundled"] }
 rusty-chromaprint = "=0.3.0"
 serde = { version = "1.0.228", features = ["derive"] }
