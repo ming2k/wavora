@@ -1,39 +1,55 @@
 # Visual Reference
 
-This page lists the built-in subject effects, ambient modules, tuning values,
-and shared visual behavior. For the design principles behind the stage, use
+This page lists the bundled visual themes, the subject effects they wrap, and
+the shared visual behavior. For the design principles behind the stage, use
 [Visual Design](../explanation/visual-design.md).
 
 ## Stage Properties
 
 | Property | Current value or behavior |
 |----------|---------------------------|
-| Base background | Near-black `#030508` |
-| Layout | Main visual stage with a 304 px tabbed inspector when at least 480 px remains for the stage; stacked otherwise, with a compact preview density below 340 px stage height |
-| Content-page background | Enabled subject and ambient layers in window coordinates |
-| Visual-page shell | Low-detail ambient field outside the clipped stage |
+| Stage base | Near-black `#020406` floor under a night gradient peaking at `#06090F`, with the drifting starfield |
+| Layout | Immersive full-bleed stage: the GPU viewport tiles the whole content area from the player-bar upward; a floating status card, horizontal theme rail, and collapsible fine-tune panel stack over its bottom edge |
+| Content-page background | A single static night gradient — no starfield, no effects, no time-driven pixels. Effects exist only inside the Visual Stage viewport |
+| Navigation | The stage has no nav entry: it is entered through the now-playing card (which also collapses it) or `--view visuals`, and closed with its × button or Esc |
 | Coordinate system | Full-window logical pixels on content pages; local logical pixels in the stage |
 | View continuity | The same renderer, palette, animation phase, tuning, and audio state persist across views |
-| Subject | Independent primary effect layer; may be disabled without changing ambient light |
-| Ambient | Independent procedural material and up to four composable sources; may be disabled without changing the subject |
+| Theme | One bundled scene: subject effect, its authored tuning, and a matching ambient field. Selecting a theme applies the set together |
+| Subject | The theme's primary effect layer; pure themes disable it and keep only the starfield |
+| Ambient | The theme's composable light field (up to four sources); editable per theme after activation |
 | Ambient coordinates | Normalized window coordinates; values outside `0..=1` place centers beyond the window |
-| Effect switching | Preserves playback state, ambient configuration, information architecture, and control positions |
+| Theme switching | Applies the whole bundled scene, resets light-source selection, and preserves playback state |
+| Perception pipeline | Spectrum, pitch, loudness, bands, and transient envelopes keep updating whenever audio plays, regardless of page — presentation is gated to the stage, awareness is not |
+| Stage reveal | Opening the page expands the stage bottom-up from the player area over ~0.45 s; Esc collapses the fine-tune panel first, then leaves the page |
 | Feature input | Spectrum, pitch, loudness, low/mid/high bands, and transients from each PCM buffer |
 | Temporal response | Time-based attack and release smoothing |
-| Paused response | Envelopes decay instead of freezing the final feature frame |
-| Localization | Effect names, descriptions, controls, and metrics come from `wavora-i18n` |
+| Paused response | On the stage, envelopes decay instead of freezing the final feature frame and the starfield keeps drifting (the "freeze animated background" setting opts out); off the stage nothing animates at all |
+| Localization | Theme names, descriptions, controls, and metrics come from `wavora-i18n` |
 
-The inspector keeps its heading and Subject/Ambient tabs outside the scroll
-viewport. Each tab owns a separate scroll position. Subject has its own enable
-switch, one effect selector, and a response card. Ambient has a separate enable
-switch and divides material and source editing into distinct surfaces. Both
-switches preserve the disabled module's settings.
+The floating fine-tune panel (toggle on the theme rail) exposes the active
+theme's response tuning and its ambient light field. Themes own the scene;
+the panel only adjusts the current theme's response and light sources, so a
+theme switch always reads as one coherent, authored set.
 
-Boolean layers use checkboxes, source mutations use buttons, and exclusive
-choices use dropdowns. Inspector and dropdown surfaces remain opaque so stage
-content cannot reduce control contrast. At short window heights, the preview
-keeps only its identity, playback state, and compact audio summary; descriptive
-copy and metric cards return when enough height is available.
+## Bundled Visual Themes
+
+| Index | Name | Subject effect | Bundled ambience |
+|-------|------|----------------|------------------|
+| `0` | Clear Night | none — pure starfield | none |
+| `1` | Veil | Particle Veil | soft teal lobe |
+| `2` | Ember Tunnel | Pulse Tunnel | warm ember lobe |
+| `3` | Orbit | Orbital Core | ocean veil lobe |
+| `4` | Void | Spectral Void | violet nebula lobe |
+| `5` | Vinyl | Vinyl Halo | golden ember lobe |
+| `6` | Star River | Star River | neutral haze lobe |
+| `7` | Prism | Prism Ribbons | magenta nebula lobe |
+| `8` | Bloom | Luminous Bloom | neutral haze lobe |
+| `9` | Ripple | Ripple Field | neutral haze lobe |
+| `10` | Terrain | Particle Terrain | sunset ember lobe |
+| `11` | Cover Relief | Cover Relief | neutral haze lobe |
+
+`Clear Night` is the default: subject and ambience off, leaving the drifting
+starfield as the entire show — the clean, pure backdrop.
 
 ## Built-in Subject Effects
 
@@ -55,25 +71,26 @@ The subject registry stores each effect's palette and render function together.
 Adding an effect therefore requires one registry entry and one renderer, not a
 second stage-level dispatch table.
 
-## Subject Tuning
+## Theme Tuning
 
 | Configuration path | Default | Accepted range |
 |--------------------|---------|----------------|
-| `visual_stage.subject.enabled` | `true` | Boolean |
-| `visual_stage.subject.effect` | `0` | `0`–`10` (normalized to the effect registry) |
+| `visual_stage.theme` | `0` (Clear Night) | `0`–`11` (normalized to the theme rail) |
+| `visual_stage.subject.enabled` | theme-authored | Boolean |
+| `visual_stage.subject.effect` | theme-authored | `0`–`10` (normalized to the effect registry) |
 | `visual_stage.subject.tuning.intensity` | `1.0` | `0.45`–`1.75` |
 | `visual_stage.subject.tuning.motion` | `1.0` | `0.35`–`1.65` |
 | `visual_stage.subject.tuning.depth` | `1.0` | `0.50`–`1.50` |
-| `visual_stage.subject.tuning.glow` | `0.9` | `0.25`–`1.50` |
+| `visual_stage.subject.tuning.glow` | `1.0` | `0.25`–`1.50` |
 
-The application normalizes values to these ranges and persists the subject
-module atomically with the ambient module.
+The application normalizes values to these ranges and persists the theme
+selection atomically with the expanded scene.
 
 ## Ambient Layer
 
-Ambient light is persisted as `visual_stage.ambient`, independently from
-`visual_stage.subject`. Disabling either module does not mutate or reset the
-other module's settings.
+Ambient light is persisted as `visual_stage.ambient` and authored per theme.
+Activating a theme installs that theme's bundled field; the fine-tune panel
+then edits the active field in place until another theme is chosen.
 
 Each source contains:
 
@@ -133,21 +150,31 @@ decoding remain in the media/UI boundary rather than the reusable renderer.
 
 ## Configuration Migration
 
-Configuration version 9 stores both modules under `visual_stage`. Older
-top-level `visual_preset`, `visual_intensity`, `visual_motion`, `visual_depth`,
-`visual_glow`, and `atmosphere` values are migrated during normalization.
-The former `visual_stage.lighting` key is accepted as an alias for
-`visual_stage.ambient`.
-Legacy `composition_visible` becomes `visual_stage.subject.enabled`, preserving
-an atmosphere-only setup as an ambient-only setup.
+Configuration version 9 stores the theme index plus both expanded modules
+under `visual_stage`. Older top-level `visual_preset`, `visual_intensity`,
+`visual_motion`, `visual_depth`, `visual_glow`, and `atmosphere` values are
+migrated during normalization. The former `visual_stage.lighting` key is
+accepted as an alias for `visual_stage.ambient`. Legacy
+`composition_visible` becomes `visual_stage.subject.enabled`, preserving an
+atmosphere-only setup as an ambient-only setup.
+
+Pre-theme scenes migrate onto the bundled theme rail: an active subject
+adopts the theme wrapping its effect (and that theme's authored ambience),
+while a subject-less scene keeps its ambience and reads through the
+starfield as the pure default. An explicitly persisted non-zero theme is
+never re-migrated, so customized scenes survive upgrades verbatim.
 
 ## Application Background Presentation
 
-Outside the visual page, enabled subject and ambient modules render in full-window
-coordinates behind application surfaces. Opening the visual page moves the
-same renderer into the clipped stage viewport. The shell outside that viewport
-uses the same ambient configuration, so navigation does not switch to a separate
-glow implementation.
+Outside the visual page the shell draws one static night gradient and nothing
+else: the starfield, subject effects, and light fields are the stage's show,
+not the app chrome's. A static shell also lets the host declare fully-idle
+frames and settle to its quiescent cadence when nothing but the audio analysis
+is running. Entering the visual page expands the stage viewport bottom-up from
+the player area; leaving it (or collapsing the show) repaints the shell once so
+no stage pixels linger. The audio perception pipeline — spectrum, pitch,
+loudness, bands, transient envelopes, meter ballistics — keeps running behind
+every page so the stage resumes mid-song with correct envelopes.
 
 Content panels, navigation, and playback controls own their contrast through
 dark translucent surfaces. This keeps visual identity in one renderer and

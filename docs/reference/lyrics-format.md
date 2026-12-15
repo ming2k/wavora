@@ -1,245 +1,102 @@
-# Wavora Lyrics Format 1.x
+# Wavora Timed Lyrics (W3C TTML)
 
-The **Wavora Lyrics Format** is Wavora's canonical JSON sidecar model for
-synchronized local lyrics. It represents multiple simultaneous lyric tracks,
-multiple language or reading variants, and optional timed text segments. Its
-filename suffix is `.wlyric.json`.
+Wavora adopts the **W3C Timed Text Markup Language (TTML)** standard as its canonical
+sidecar format for synchronized lyrics. Wavora's implementation is directly aligned
+with the **Apple Music Timed Text / Syllable Lyrics profile**, providing support
+for syllable-level word timing, multiple vocal tracks (lead and backing vocals),
+and multi-language translations without relying on proprietary formats.
 
-The format is designed as an application-native model. Importers and exporters
-should map LRC, WebVTT, TTML, or another interchange format into this model
-instead of weakening the model to the limitations of one source format.
+Its canonical filename suffix is `.ttml`.
 
 ## File discovery
 
-For `Signal.flac`, Wavora checks these files in order:
+For an audio track such as `Signal.flac`, Wavora checks sidecar files in the following order:
 
-1. `Signal.flac.wlyric.json`
-2. `Signal.wlyric.json`
+1. `Signal.flac.ttml` (collision-safe form, prioritizes full filename)
+2. `Signal.ttml` (stem form)
 
-The full-filename form is canonical because two audio files can share a stem.
-The first existing sidecar wins. If it is invalid, Wavora reports the error
-instead of silently selecting a different candidate.
+The first existing file is loaded. Files must use UTF-8 and must not exceed 4 MiB.
 
-Files must use UTF-8 without a byte-order mark and must not exceed 4 MiB.
+## Architecture
 
-## Complete example
+Wavora decodes standard TTML documents directly into its high-performance in-memory
+domain representation (`LyricsDocument`). This decouples external industry-standard
+exchange formats from internal GPU-accelerated rendering and analysis.
 
-The repository provides a
-[complete multi-track example](../../examples/lyrics/Signal.flac.wlyric.json)
-and a machine-readable [JSON Schema](wavora-lyrics.schema.json). The example
-contains overlapping lead and background tracks, a translation, a
-transliteration, and timed segments.
-
-A minimal document is:
-
-```json
-{
-  "format": "wavora-lyrics",
-  "version": "1.0",
-  "tracks": [
-    { "id": "main", "role": "main", "language": "en" }
-  ],
-  "cues": [
-    {
-      "id": "cue-001",
-      "track_id": "main",
-      "start_ms": 1200,
-      "texts": [
-        { "kind": "original", "text": "First line" }
-      ]
-    }
-  ]
-}
+```text
+┌────────────────────────────────────────┐
+│  W3C TTML File (.ttml / Apple Music)   │
+└───────────────────┬────────────────────┘
+                    │ quick-xml TTML parser
+                    ▼
+┌────────────────────────────────────────┐
+│  Wavora In-Memory Timed Text Model     │
+│  - Logical Tracks (Lead, Backing)      │
+│  - Timed Cues (start_ms, end_ms)       │
+│  - Text Variants (original, translated)│
+│  - Word Segments (karaoke animation)   │
+└───────────────────┬────────────────────┘
+                    │
+                    ▼
+┌────────────────────────────────────────┐
+│  Active-Cue Calculation & UI Rendering │
+└────────────────────────────────────────┘
 ```
 
-## Versioning and feature negotiation
+## Complete examples
 
-`version` uses `<major>.<minor>` syntax. A version 1 reader accepts any `1.x`
-document when all entries in `required_features` are supported. Readers reject
-an unknown major version or unknown required feature.
+The repository provides fully working examples under `examples/lyrics/`:
 
-Readers ignore unknown fields. Writers must preserve their own extension data
-when editing a document, and extensions should use a namespaced field such as
-`org.example:confidence`. An extension that changes how known data must be
-interpreted must also add its identifier to `required_features`.
+1. **`examples/lyrics/Daisy_Bell.flac.ttml`**:
+   An end-to-end playable test track paired with CC0 audio (`Daisy_Bell.flac`). Includes
+   word-by-word timed syllables and synchronized Chinese translations.
+2. **`examples/lyrics/Signal.flac.ttml`**:
+   Demonstrates multi-agent singing, background vocals (`<span ttm:role="x-bg">`), and
+   secondary translations.
 
-Wavora 1.x recognizes these feature identifiers:
+### Minimal document
 
-- `media-binding`
-- `multi-track`
-- `text-variants`
-- `timed-segments`
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml"
+    xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
+    xml:lang="en">
+  <head>
+    <metadata>
+      <ttm:title>Song Title</ttm:title>
+      <ttm:agent xml:id="v1" type="person" role="main">
+        <ttm:name>Artist Name</ttm:name>
+      </ttm:agent>
+    </metadata>
+  </head>
+  <body>
+    <div>
+      <p begin="00:00:01.200" end="00:00:04.500" ttm:agent="v1">
+        <span begin="00:00:01.200" end="00:00:02.000">First </span>
+        <span begin="00:00:02.000" end="00:00:04.500">line</span>
+      </p>
+    </div>
+  </body>
+</tt>
+```
 
-Features defined by the base schema do not need to be listed. The list exists
-to make semantic dependencies explicit for generated or extended documents.
+## Profile mapping reference
 
-## Top-level fields
+| TTML Element / Attribute | Wavora Semantic Mapping | Description |
+|--------------------------|-------------------------|-------------|
+| `<tt xml:lang="...">` | `doc_lang` | Default document language. |
+| `<ttm:title>` | `metadata.title` | Track title. |
+| `<ttm:agent xml:id="..." role="...">` | `LyricTrack` | Vocalist / performer track. Roles: `main`, `background`. |
+| `<ttm:copyright>` | `metadata.rights.copyright` | Copyright and licensing statement. |
+| `<itunes:duration>` or `<ttm:duration>` | `media.duration_ms` | Media edit duration binding (1500 ms tolerance). |
+| `<p begin="..." end="...">` | `LyricCue` | A timed line cue. |
+| `<p ttm:agent="...">` | `cue.track_id` | Routes cue to the declared agent/track. |
+| `<span begin="..." end="...">` | `LyricSegment` | Syllable / word-level timing segment for animated playback. |
+| `<span ttm:role="x-bg">` | Background vocal cue | Secondary vocal part rendered with distinct styling. |
+| `<p xml:lang="...">` | `LyricText (translation)` | Translated text variant associated with matching timestamps. |
 
-| Field | Type | Required | Meaning |
-|------|------|----------|---------|
-| `$schema` | URI string | No | Location of the JSON Schema. |
-| `format` | string | Yes | Exact value `wavora-lyrics`. |
-| `version` | string | Yes | Compatible version such as `1.0`. |
-| `required_features` | string array | No | Features a reader must understand. |
-| `offset_ms` | integer | No | Global display offset; defaults to `0`. |
-| `media` | object | No | Duration and audio fingerprint bindings. |
-| `metadata` | object | No | Descriptive, source, contributor, and rights data. |
-| `tracks` | array | Yes | Between 1 and 64 logical lyric tracks. |
-| `cues` | array | Yes | Between 1 and 20,000 timed cues. |
+## Timestamps
 
-A positive `offset_ms` displays lyrics later. A negative value displays them
-earlier. Adjusted timestamps below zero clamp to zero.
-
-All JSON integers must remain in the interoperable safe range from
-`-9007199254740991` to `9007199254740991`. Timestamp fields are nonnegative.
-
-## Media binding
-
-`media.duration_ms` identifies the audio edit for which the timing was made.
-Wavora rejects a sidecar when its declared duration differs from the decoded
-track by more than 1,500 milliseconds.
-
-`media.fingerprints` contains unique algorithm/value pairs. Wavora currently
-verifies `wavora-pcm-signature-v1`, whose value is a 64-character hexadecimal
-digest of tag-independent decoded PCM. A declared supported fingerprint must
-match the selected audio file.
-
-Media binding is optional for handwritten files and recommended for generated
-or distributed files. A local catalog UUID must not be used as a portable
-media identifier.
-
-## Metadata
-
-| Field | Type | Meaning |
-|------|------|---------|
-| `title` | string | Track title represented by the sidecar. |
-| `artist` | string | Primary credited artist. |
-| `album` | string | Release or collection title. |
-| `contributors` | array | Objects containing `name` and a machine-readable `role`. |
-| `source` | object | At least one of `name` or absolute `uri`. |
-| `rights` | object | At least one of `copyright`, `license`, or `license_uri`. |
-
-Common contributor roles include `transcriber`, `timer`, `translator`, and
-`editor`. License identifiers should use SPDX identifiers when one applies.
-Metadata does not override tags displayed from the audio file.
-
-## Tracks
-
-A **track** is an independent stream of nonoverlapping cues. Separate tracks
-represent lead vocals, duet parts, background vocals, or other simultaneous
-content.
-
-| Field | Type | Required | Constraint |
-|------|------|----------|------------|
-| `id` | identifier | Yes | Unique within the document. |
-| `role` | identifier | Yes | For example `main`, `duet`, or `background`. |
-| `label` | string | No | Human-readable speaker or part name. |
-| `language` | BCP 47 tag | No | Default language for original text. |
-| `direction` | enum | No | `auto`, `ltr`, or `rtl`. |
-
-Track and cue identifiers contain 1 to 64 ASCII letters, digits, `.`, `:`,
-`_`, or `-`. IDs are stable within an edited document and should not be
-reassigned merely because timing or text changes.
-
-## Cues and overlap
-
-Each cue contains:
-
-| Field | Type | Required | Constraint |
-|------|------|----------|------------|
-| `id` | identifier | Yes | Unique stable cue identity. |
-| `track_id` | identifier | Yes | References an existing track. |
-| `start_ms` | integer | Yes | Absolute decoded-audio timestamp. |
-| `end_ms` | integer | No | Greater than `start_ms`. |
-| `texts` | array | Yes | Between 1 and 16 text variants. |
-
-The cue array is ordered by nondecreasing `start_ms`. Cues from different
-tracks may start together or overlap. Cues on the same track must start
-strictly later and must not overlap.
-
-When `end_ms` is absent, the next cue on the same track is its implicit end.
-The final cue on a track remains active until playback ends. Use an explicit
-end to create a lyric-free gap.
-
-At a playback position, Wavora selects at most one active cue from each track
-and presents all active tracks together in stable document order.
-
-## Text variants
-
-Each cue has exactly one `original` text and may have additional variants:
-
-| Field | Type | Required | Constraint |
-|------|------|----------|------------|
-| `kind` | identifier | Yes | Common values: `original`, `translation`, `transliteration`. |
-| `language` | BCP 47 tag | Conditional | May inherit from the track only for `original`. |
-| `direction` | enum | No | Overrides the track direction. |
-| `text` | string | Yes | Nonempty, single-line Unicode text. |
-| `segments` | array | No | Up to 2,000 timed text segments. |
-
-The combination of `kind` and `language` must be unique within a cue.
-Translations and transliterations always declare their language. `und` is the
-appropriate tag when the language is genuinely undetermined.
-
-## Timed segments
-
-Segments replace a word-specific model. A segment may represent a word,
-character, syllable, punctuation mark, whitespace, or phrase, which keeps the
-format usable across writing systems.
-
-Each segment contains absolute `start_ms`, `end_ms`, and `text`. Segments:
-
-- start at or after their cue;
-- end after they start and no later than an explicit cue end;
-- appear in nonoverlapping chronological order;
-- may contain whitespace-only text but never an empty string or control
-  character.
-
-Segment text should reconstruct its parent text when concatenated. A reader
-does not require exact reconstruction because imported word-timing formats
-often omit untimed whitespace and punctuation.
-
-## Language tags and text direction
-
-Language values use well-formed BCP 47 syntax, including script, region,
-extension, private-use, and grandfathered forms. The validator checks syntax,
-not whether a language or extension is registered.
-
-Use a script subtag when it materially affects rendering or meaning, such as
-`zh-Hans`, `zh-Hant`, or `ja-Latn`. Use `direction: rtl` for right-to-left text
-when automatic direction detection is insufficient.
-
-## Validation and security constraints
-
-Wavora validates constraints that JSON Schema cannot express:
-
-- unique track and cue IDs;
-- supported required features;
-- cue references to existing tracks;
-- global cue ordering and per-track nonoverlap;
-- unique text kind/language combinations;
-- exactly one original text per cue;
-- segment ordering and cue containment;
-- duration and supported fingerprint bindings.
-
-Text rejects empty values and Unicode control characters. The application
-treats strings as text only; it does not interpret markup, HTML, or embedded
-commands.
-
-## Legacy draft compatibility
-
-Wavora still reads the earlier line-based draft with numeric `version: 1`,
-`lines`, `translation`, and `words`. The loader upgrades it in memory to one
-`main` track, text variants, and timed segments. New files must use the 1.x
-model documented here.
-
-## Authoring guidance
-
-- Derive timestamps from the decoded audio, not a different edit of the
-  recording.
-- Prefer the canonical full-filename sidecar and move it with the audio file.
-- Create separate tracks for simultaneously active vocal parts.
-- Preserve original punctuation and Unicode text without applying lossy
-  normalization.
-- Provide media binding, source, contributors, and rights information for
-  generated or distributed files.
-- Distribute lyric text only when its license or applicable law permits it.
+Timestamps accept standard W3C TTML formats:
+- **Clock time**: `HH:MM:SS.mmm` (e.g. `00:01:23.456`) or `MM:SS.mmm` (e.g. `01:23.456`)
+- **Metric offsets**: `12.345s`, `12345ms`, `2m`, `1h`

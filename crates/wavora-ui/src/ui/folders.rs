@@ -1,0 +1,308 @@
+//! Folders: where the music lives.
+//!
+//! The offline counterpart of a streaming client's account and download
+//! pages. Everything Wavora plays comes from these folders, so the page
+//! shows what they hold, whether the library is being read, and the few
+//! controls that decide it: add, remove, rescan, and when to scan.
+
+use super::kit::{self, Tone};
+use super::*;
+use optics_window::pick_folder;
+
+const FORMATS: [&str; 6] = ["FLAC", "ALAC", "WAV", "MP3", "AAC", "OGG"];
+
+pub(super) fn folders(
+    app: &mut App,
+    frame: &mut Frame,
+    app_icons: &Icons,
+    width: f32,
+    height: f32,
+    language: Language,
+) {
+    let p = palette();
+    let subtitle = format!(
+        "{} {}  ·  {}",
+        app.library_roots().len(),
+        text(language, Key::MusicFolders),
+        text(language, Key::OfflineReady)
+    );
+    kit::page_header(
+        frame,
+        text(language, Key::Folders),
+        Some(&subtitle),
+        |frame| {
+            let rescan_label = if app.scanning {
+                text(language, Key::Scanning)
+            } else {
+                text(language, Key::RescanLibrary)
+            };
+            if kit::button(
+                frame,
+                "folders-rescan",
+                rescan_label,
+                Some(app_icons.get(Glyph::Refresh)),
+                if app.scanning {
+                    Tone::Active
+                } else {
+                    Tone::Filled
+                },
+            )
+            .clicked
+                && !app.scanning
+            {
+                app.rescan_library();
+            }
+            if kit::button(
+                frame,
+                "folders-add",
+                text(language, Key::AddMonitoredFolder),
+                Some(app_icons.get(Glyph::FolderPlus)),
+                Tone::Primary,
+            )
+            .clicked
+                && let Some(uri) = pick_folder(Some(text(language, Key::AddMusicFolder)))
+            {
+                app.add_music_folder_by_uri(&uri);
+            }
+        },
+    );
+    frame.size_next(width, (height - 72.0).max(80.0));
+    frame.scroll("folders-scroll", |frame| {
+        frame
+            .column()
+            .width(width - space::SM)
+            .gap(space::LG)
+            .cross(Align::Stretch)
+            .show(|frame| {
+                library_stats(app, frame, app_icons, width - space::SM, language);
+                folder_list(app, frame, app_icons, language);
+                scan_settings(app, frame, app_icons, language);
+                kit::card(frame, |frame| {
+                    frame.row().gap(space::SM).items_center().show(|frame| {
+                        kit::glyph(
+                            frame,
+                            app_icons.get(Glyph::Waveform),
+                            icon_size::MD,
+                            p.text_secondary,
+                        );
+                        kit::text(
+                            frame,
+                            text(language, Key::SupportedFormats),
+                            type_scale::LABEL,
+                            p.text_secondary,
+                        );
+                        kit::fill(frame);
+                        for format in FORMATS {
+                            kit::chip(frame, format, None, p.text_secondary, p.surface_sunken);
+                        }
+                    });
+                    frame.row().gap(space::SM).items_center().show(|frame| {
+                        kit::glyph(
+                            frame,
+                            app_icons.get(Glyph::Drive),
+                            icon_size::MD,
+                            p.text_secondary,
+                        );
+                        frame
+                            .text(text(language, Key::PrivacyGuarantee))
+                            .size(type_scale::LABEL)
+                            .color(p.text_secondary)
+                            .wrap(true)
+                            .max_width((width - 120.0).max(200.0))
+                            .show();
+                    });
+                });
+            });
+    });
+}
+
+fn library_stats(
+    app: &mut App,
+    frame: &mut Frame,
+    app_icons: &Icons,
+    width: f32,
+    language: Language,
+) {
+    let p = palette();
+    let stats = app.catalog_stats();
+    let tiles = [
+        (
+            Glyph::Music,
+            app.tracks().len(),
+            text(language, Key::TracksInFolder),
+        ),
+        (Glyph::Album, stats.albums, text(language, Key::Albums)),
+        (Glyph::Artist, stats.artists, text(language, Key::Artists)),
+        (
+            Glyph::Folder,
+            app.library_roots().len(),
+            text(language, Key::MusicFolders),
+        ),
+    ];
+    let (columns, tile) = kit::columns_for(width, 150.0, space::MD, tiles.len());
+    for chunk in tiles.chunks(columns) {
+        frame.row().gap(space::MD).show(|frame| {
+            for (glyph, count, label) in chunk {
+                frame
+                    .column()
+                    .width(tile)
+                    .gap(space::XS)
+                    .padding(space::LG)
+                    .bg(p.surface_sunken)
+                    .corner_radii(radius::LG)
+                    .show(|frame| {
+                        kit::glyph(frame, app_icons.get(*glyph), icon_size::MD, p.accent_ink);
+                        frame
+                            .text(&count.to_string())
+                            .size(type_scale::DISPLAY)
+                            .weight(700.0)
+                            .color(p.text)
+                            .show();
+                        kit::text(frame, label, type_scale::CAPTION, p.text_secondary);
+                    });
+            }
+        });
+    }
+}
+
+fn folder_list(app: &mut App, frame: &mut Frame, app_icons: &Icons, language: Language) {
+    let p = palette();
+    let roots: Vec<std::path::PathBuf> = app.library_roots().to_vec();
+    let mut to_remove = None;
+    let mut copied = None;
+    kit::card(frame, |frame| {
+        frame
+            .text(text(language, Key::MonitoredFolders))
+            .size(type_scale::HEADLINE)
+            .weight(650.0)
+            .color(p.text)
+            .show();
+        if roots.is_empty() {
+            kit::text(
+                frame,
+                text(language, Key::NoMusicFolder),
+                type_scale::LABEL,
+                p.text_secondary,
+            );
+        }
+        for (index, root) in roots.iter().enumerate() {
+            frame.push_id_int(index as i64);
+            let path = root.display().to_string();
+            let name = root
+                .file_name()
+                .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
+            frame
+                .row()
+                .height(52.0)
+                .gap(space::MD)
+                .padding_xy(space::SM, 0.0)
+                .items_center()
+                .bg(p.surface_sunken)
+                .corner_radii(radius::MD)
+                .show(|frame| {
+                    frame
+                        .row()
+                        .width(36.0)
+                        .height(36.0)
+                        .items_center()
+                        .cross(Align::Center)
+                        .bg(p.accent_soft)
+                        .corner_radii(radius::SM)
+                        .show(|frame| {
+                            kit::fill(frame);
+                            kit::glyph(
+                                frame,
+                                app_icons.solid(Glyph::Folder),
+                                icon_size::MD,
+                                p.accent_ink,
+                            );
+                            kit::fill(frame);
+                        });
+                    frame.column().flex(1.0).gap(space::XXS).show(|frame| {
+                        kit::text_strong(frame, &name, type_scale::LABEL, p.text);
+                        kit::text_clip(frame, &path, type_scale::CAPTION, p.text_tertiary);
+                    });
+                    if kit::icon_button(
+                        frame,
+                        "folder-copy",
+                        text(language, Key::CopyPath),
+                        app_icons.get(Glyph::Copy),
+                        control::SM,
+                        icon_size::SM,
+                        Tone::Ghost,
+                    )
+                    .clicked
+                    {
+                        copied = Some(path.clone());
+                    }
+                    if kit::icon_button(
+                        frame,
+                        "folder-remove",
+                        text(language, Key::RemoveFolder),
+                        app_icons.get(Glyph::Trash),
+                        control::SM,
+                        icon_size::SM,
+                        Tone::Ghost,
+                    )
+                    .clicked
+                    {
+                        to_remove = Some(index);
+                    }
+                });
+            frame.pop_id();
+        }
+    });
+    if let Some(path) = copied {
+        frame.copy(&path);
+        app.set_toast(text(language, Key::PathCopied).to_string(), false);
+    }
+    if let Some(index) = to_remove
+        && app.remove_library_root(index).is_some()
+    {
+        app.set_toast(text(language, Key::FolderRemoved).to_string(), false);
+    }
+}
+
+fn scan_settings(app: &mut App, frame: &mut Frame, app_icons: &Icons, language: Language) {
+    let p = palette();
+    kit::card(frame, |frame| {
+        frame.row().gap(space::MD).items_center().show(|frame| {
+            kit::glyph(
+                frame,
+                app_icons.get(Glyph::Refresh),
+                icon_size::MD,
+                p.text_secondary,
+            );
+            frame.column().flex(1.0).gap(space::XXS).show(|frame| {
+                kit::text_strong(
+                    frame,
+                    text(language, Key::ScanPolicy),
+                    type_scale::BODY,
+                    p.text,
+                );
+                frame
+                    .text(text(language, Key::RescanLibraryHint))
+                    .size(type_scale::CAPTION)
+                    .color(p.text_secondary)
+                    .wrap(true)
+                    .max_width(420.0)
+                    .show();
+            });
+            let labels = [
+                text(language, Key::ScanPolicyStartup),
+                text(language, Key::ScanPolicyManual),
+            ];
+            let mut index = match app.scan_policy() {
+                ScanPolicy::Startup => 0,
+                ScanPolicy::Manual => 1,
+            };
+            if frame.segmented("folders-scan-policy", &mut index, &labels) {
+                app.set_scan_policy(if index == 1 {
+                    ScanPolicy::Manual
+                } else {
+                    ScanPolicy::Startup
+                });
+            }
+        });
+    });
+}

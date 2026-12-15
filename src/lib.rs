@@ -1,4 +1,3 @@
-pub mod app;
-pub mod artwork;
-pub mod config;
-pub mod ui;
+pub use wavora_app as app;
+pub use wavora_ui as ui;
+pub use wavora_ui::run;

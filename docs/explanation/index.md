@@ -7,5 +7,8 @@ behavior.
   interaction, media work, persistence, and rendering.
 - [Track Identity](track-identity.md) explains the separation between a
   durable track identity and a mutable file location.
+- [Non-Functional Design](nonfunctional-design.md) explains the reasoning
+  and trade-offs behind the performance, reliability, security, and
+  governance requirements.
 - [Visual Design](visual-design.md) explains the principles behind the
   immersive stage and audio-responsive motion.

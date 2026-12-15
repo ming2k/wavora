@@ -1,8 +1,17 @@
 #!/bin/sh
 set -eu
 
+# Drift guards: fail the commit when a derived surface (desktop MIME
+# registration, NFR reference numbers) disagrees with the code constants.
+if [ -x scripts/check-packaging-sync.sh ]; then
+    scripts/check-packaging-sync.sh
+fi
+if [ -x scripts/check-nfr-sync.sh ]; then
+    scripts/check-nfr-sync.sh
+fi
+
 config_path=".cargo/config.toml"
-patch_header='[patch."https://github.com/ming2k/optics.git"]'
+patch_header='[patch."https://github.com/ming2k/optics"]'
 
 if [ ! -f "$config_path" ] || ! grep -Fqx "$patch_header" "$config_path"; then
     exit 0

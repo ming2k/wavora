@@ -16,6 +16,44 @@ pub struct ArtworkData {
     pub bytes: Box<[u8]>,
 }
 
+/// Content hash of encoded artwork bytes, used to deduplicate cover textures
+/// across tracks and albums without retaining raw image payloads in memory.
+#[must_use]
+pub fn artwork_hash(bytes: &[u8]) -> [u8; 32] {
+    *blake3::hash(bytes).as_bytes()
+}
+
+const THUMBNAIL_MAX_EDGE: u32 = 256;
+
+/// Loads cover artwork for `uri` and downscales it to a bounded JPEG thumbnail
+/// suitable for content-addressed SQLite caching.
+#[must_use]
+pub fn extract_thumbnail(uri: &str) -> Option<wavora_domain::ArtworkThumbnail> {
+    let raw = load_artwork(uri)?;
+    let decoded = image::load_from_memory(&raw.bytes).ok()?;
+    let resized = if decoded.width() > THUMBNAIL_MAX_EDGE || decoded.height() > THUMBNAIL_MAX_EDGE {
+        decoded.thumbnail(THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE)
+    } else {
+        decoded
+    };
+    let width = resized.width();
+    let height = resized.height();
+    let rgb = resized.to_rgb8();
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(rgb)
+        .write_to(&mut encoded, image::ImageFormat::Jpeg)
+        .ok()?;
+    let bytes = encoded.into_inner();
+    let hash = artwork_hash(&bytes);
+    Some(wavora_domain::ArtworkThumbnail {
+        hash,
+        mime_type: "image/jpeg".to_owned(),
+        width,
+        height,
+        data: bytes.into_boxed_slice(),
+    })
+}
+
 /// Loads the preferred artwork for a local track.
 ///
 /// Embedded front-cover art wins. When it is absent, deterministic sidecar

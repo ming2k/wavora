@@ -56,7 +56,9 @@ changing the UUIDs stored in the catalog.
 
 ### PCM Signature
 
-The scanner hashes at most the first 90 seconds of decoded PCM with BLAKE3.
+The scanner hashes at most the first 30 seconds of decoded PCM with BLAKE3
+(`SIGNATURE_SECONDS` in wavora-media; see the
+[Non-Functional Reference](nonfunctional.md) for the constant anchors).
 The input contains:
 
 - The domain marker `wavora-pcm-signature-v1`.
@@ -146,10 +148,11 @@ new `TrackId`. Deleting the source later does not merge the two existing IDs.
 
 ## Scan Completion
 
-Each active scan records the track IDs observed under its root. At scan
+Each active scan increments a monotonic `scan_epoch`. As tracks are reconciled
+or verified unchanged, their record is stamped with the active epoch. At scan
 completion, an available record under that root becomes unavailable when its
-`TrackId` was not observed. The catalog retains the row as a missing-file
-tombstone.
+`scan_epoch` was not updated to the current epoch. The catalog retains the row
+as a missing-file tombstone.
 
 Only available tracks populate the main library list. Playlist queries include
 unavailable tracks so missing entries remain visible and repairable.
@@ -159,6 +162,7 @@ unavailable tracks so missing entries remain visible and repairable.
 | Storage | Track relationship |
 |---------|--------------------|
 | `tracks.id` | Text primary key containing `TrackId` |
+| `tracks.scan_epoch` | Integer monotonic scan generation used for atomic absence verification |
 | `tracks.acoustic_fingerprint_algorithm` | Nullable integer identifying the fingerprint profile |
 | `tracks.acoustic_fingerprint` | Nullable little-endian sequence of 32-bit sub-fingerprints |
 | `playlist_items.track_id` | Foreign key to `tracks.id` with deletion restricted |

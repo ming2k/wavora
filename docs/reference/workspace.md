@@ -7,47 +7,61 @@ runtime boundaries. For the design model behind these boundaries, use
 ## Dependency Direction
 
 ```text
-wavora
-  ├─ wavora-core
-  ├─ wavora-i18n
-  ├─ wavora-ui ──> Optics Iris
-  ├─ wavora-library ──> wavora-core
-  │                  └─ wavora-media
-  ├─ wavora-media ──> wavora-core
-  │                └─ wavora-audio-analysis
-  ├─ wavora-visuals ──> wavora-audio-analysis
-  │                  └─ Optics Iris / Flux
-  └─ Optics Iris / Lens / Flux
+wavora (binary)
+  └─> wavora-ui
+       ├─> wavora-app (headless business logic)
+       │    ├─> wavora-domain
+       │    ├─> wavora-i18n
+       │    ├─> wavora-library ──> wavora-domain
+       │    │                  └─> wavora-media
+       │    ├─> wavora-media ──> wavora-domain
+       │    │                └─> wavora-audio-analysis
+       │    └─> wavora-visuals ──> wavora-audio-analysis
+       ├─> Optics host / UI / gfx
+       └─> wavora-visuals
 ```
 
-Dependencies point from orchestration toward domain and service crates. The
-domain and analysis crates do not depend on the UI stack.
+Dependencies point from the binary launcher and interface layer toward headless
+application state, domain models, and service crates. Headless business logic
+(`wavora-app`) is strictly decoupled from presentation rendering (`wavora-ui`),
+and pure domain aggregates live in `wavora-domain` rather than an ambiguous "core" crate.
 
 ## Crates
 
 | Crate | Responsibility |
 |-------|----------------|
-| `wavora` | Application state, page orchestration, configuration persistence, and worker coordination |
-| `wavora-core` | Track identity, playback queue and mode semantics, lyrics schema and timing validation, playback state, and pure formatting logic |
+| `wavora` | Thin binary launcher and CLI entry point |
+| `wavora-app` | Headless application state, player orchestration, catalog coordination, queue operations, and persistence |
+| `wavora-ui` | Presentation surfaces, page composition, theme tokens, product widgets, and Optics window loop |
+| `wavora-domain` | Pure domain models: track identity, playback queue and mode semantics, lyrics schema and timing validation |
 | `wavora-audio-analysis` | Backend-independent PCM spectrum, pitch, loudness, band, and transient features |
 | `wavora-i18n` | System-locale resolution, language preferences, keys, and localized copy tables |
 | `wavora-library` | SQLite catalog, media identity, fingerprint-based reconciliation, favorites, history, missing-file records, and playlists |
 | `wavora-media` | File URIs, asynchronous scanning, decoding, acoustic fingerprint generation, bounded lyrics sidecar loading, analysis scheduling, and native output |
-| `wavora-ui` | Wavora design tokens, theme recipes, and composable product-level Iris components; it contains no application or media state |
-| `wavora-visuals` | Subject/ambient modules, response envelopes, effect transitions, and Flux drawing |
+| `wavora-visuals` | Bundled visual themes (subject effect + tuning + ambient light as one authored set), the always-on drifting starfield, response envelopes, effect transitions, and gfx drawing |
+
+## Headless and UI Separation
+
+The workspace cleanly splits UI presentation and business logic:
+
+| Layer | Responsibility |
+|-------|----------------|
+| `wavora-app` (headless) | The `App` state type, split by concern (`lifecycle`, `frame`, `playback`, `library`, `playlists`, `queue`, `lyrics`, `visual`, `toast`, `persist`), configuration schema and migration (`config`), background debounced persistence writer (`persistence`), and abstract action dispatch |
+| `wavora-ui` (presentation) | Page composition (`ui/`: `chrome`, `recent`, `library`, `playlists`, `lyrics`, `visuals`, `settings`, `queue`, `player`), design tokens and product components (`ui_widgets/`), artwork image caches (`artwork`), and Optics window lifecycle runner (`runner`) |
+| `wavora` (launcher) | Minimal binary entry point parsing command-line flags and launching `wavora_ui::run()` |
 
 ## Runtime Boundaries
 
 | Boundary | Owns | Must not access |
 |----------|------|-----------------|
-| Iris main thread | Lens UI, input, application state, and command dispatch | Decoder internals and filesystem traversal |
-| Audio worker | Decoder, output pipeline, seek coordination, and audio-feature production | Lens, Flux, and application-state locks |
-| Library worker | Streaming traversal, metadata, duration, and PCM-signature observations | Lens and Flux |
+| Optics host thread | `optics-ui` UI, input, application state, and command dispatch | Decoder internals and filesystem traversal |
+| Audio worker | Decoder, output pipeline, seek coordination, and audio-feature production | UI, gfx, and application-state locks |
+| Library worker | Streaming traversal, metadata, duration, and PCM-signature observations | UI and gfx |
 | Media catalog | Track identity, availability, playlists, favorites, history, and restart selection | UI layout and audio-output state |
-| Flux paint callback | A lightweight visual-state snapshot | Application-state locks and the media layer |
+| gfx record callback | A lightweight visual-state snapshot | Application-state locks and the media layer |
 | Audio analysis | PCM feature frames and transient history | Decoder, GStreamer, and UI types |
 
-The application owns playback queue source and cursor state. `wavora-core`
+The application owns playback queue source and cursor state. `wavora-domain`
 owns deterministic queue transitions, while the audio worker receives only
 load, play, pause, seek, and volume commands.
 
@@ -73,22 +87,29 @@ The exact identity and matching rules are listed in the
 
 | Capability | Owner |
 |------------|-------|
-| Table API, row virtualization, cell and body clipping | Optics Lens |
-| Nested-clip replay and Flux drawing primitives | Optics |
-| Wayland physical-to-logical scroll-axis conversion | Optics Iris |
-| Wavora theme tokens and reusable component recipes | `wavora-ui` |
+| Table cell, row virtualization, and clipping primitives | `optics-ui` |
+| Nested-clip replay and drawing primitives | `optics-gfx` |
+| Wayland physical-to-logical scroll-axis conversion | `optics-window` |
+| Wavora theme tokens and reusable component recipes | `ui_widgets` (in-tree) |
 | Player visual orchestration and visual-stage state | Wavora |
 | Track-table content and product interaction state | Wavora |
 
 The visual callback receives a logical-pixel viewport for the stage. The
 viewport excludes the control rail and does not use the window device scale.
 
-Optics remains the owner of reusable widget mechanics. `wavora-ui` may select
+Optics remains the owner of reusable widget mechanics. `ui_widgets` may select
 and combine those mechanics into product-specific variants, but it must not
 copy their interaction, accessibility, layout, or animation implementations.
 Components accept presentation props and return interaction results; they do
 not borrow the application's `App` state. Page modules resolve localized copy
 and translate component results into domain actions.
+
+The Optics dependency has two halves with separate contracts: the Rust
+bindings are pinned to one immutable revision in `Cargo.toml` and reproduced
+from `Cargo.lock` (asserted by `tests/optics_pin.rs`), while the C libraries
+are located by `pkg-config` and must be at least the floor the host checks at
+startup (`runner::MINIMUM_LINKED_OPTICS`). A build can satisfy the first and
+not the second.
 
 ## Localization Boundary
 

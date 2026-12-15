@@ -1,23 +1,39 @@
-# Local-only source patches for cross-repository development.
+# Local-only Optics source patches and dynamic-linking override for
+# cross-repository development.
 #
 # Enable this file only in a linked Wavora worktree:
 #   cp .cargo/optics-local.toml .cargo/config.toml
 #   git config core.hooksPath .githooks
 #
-# The generated .cargo/config.toml is ignored by Git. Cargo resolves a local
-# lockfile in that worktree; the repository hook keeps the local lockfile out
-# of commits. Remove the generated file before promoting an Optics release.
+# This file patches every Optics crate to the sibling `../optics/crates/*`
+# checkout so Rust bindings, `-sys` crates, C headers, and shared libraries
+# always resolve from the same local commit — even when `../optics` is ahead of
+# the Git tag pinned in `Cargo.toml`. Cargo rewrites `Cargo.lock` locally under
+# a `[patch]`; `.githooks/pre-commit` keeps the locally patched lockfile out of
+# commits.
+#
+# The paths are relative to the workspace root (the directory containing
+# `.cargo/`). Keep the sibling layout:
+#
+#   projects/
+#   ├── wavora-dev/  ← this worktree
+#   └── optics/      ← source checkout with build/meson-uninstalled
+[patch."https://github.com/ming2k/optics"]
+optics-app = { path = "../optics/crates/optics-app" }
+optics-app-sys = { path = "../optics/crates/optics-app-sys" }
+optics-build = { path = "../optics/crates/optics-build" }
+optics-gfx = { path = "../optics/crates/optics-gfx" }
+optics-gfx-sys = { path = "../optics/crates/optics-gfx-sys" }
+optics-ui = { path = "../optics/crates/optics-ui" }
+optics-ui-sys = { path = "../optics/crates/optics-ui-sys" }
+optics-window = { path = "../optics/crates/optics-window" }
+optics-window-sys = { path = "../optics/crates/optics-window-sys" }
 
 [env]
-# Point pkg-config at the sibling (uninstalled) Optics build tree. The value
-# is resolved relative to the worktree root, so it works in any linked
-# worktree that has an ../optics sibling checkout.
-PKG_CONFIG_PATH = { value = "../optics/build/meson-uninstalled", relative = true }
-
-[patch."https://github.com/ming2k/optics.git"]
-flux = { path = "../optics/bindings/flux-rs/crates/flux" }
-flux-sys = { path = "../optics/bindings/flux-rs/crates/flux-sys" }
-iris = { path = "../optics/bindings/iris-rs/crates/iris" }
-iris-sys = { path = "../optics/bindings/iris-rs/crates/iris-sys" }
-lens = { path = "../optics/bindings/lens-rs/crates/lens" }
-lens-sys = { path = "../optics/bindings/lens-rs/crates/lens-sys" }
+OPTICS_SOURCE_DIR = { value = "../optics", relative = true }
+OPTICS_BUILD_DIR = { value = "../optics/build", relative = true }
+# Override the workspace's default `static` Optics feature during local
+# iteration so C and shader changes in `../optics/build` take effect via rpath
+# without relinking Rust. Pass `OPTICS_DYNAMIC=0` in the shell to verify the
+# production static link on demand.
+OPTICS_DYNAMIC = "1"

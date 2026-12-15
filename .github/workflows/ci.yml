@@ -16,6 +16,18 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  sync-guards:
+    name: packaging + docs sync guards (no toolchain)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Packaging MIME registration matches code
+        run: bash scripts/check-packaging-sync.sh
+
+      - name: NFR reference constants match code
+        run: bash scripts/check-nfr-sync.sh
+
   verify:
     name: fmt + clippy + test + build
     runs-on: ubuntu-24.04
@@ -54,25 +66,24 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
 
-      - name: Resolve pinned Optics rev from Cargo.lock
-        id: optics_rev
+      - name: Resolve pinned Optics tag from Cargo.toml
+        id: optics_ref
         run: |
           set -euo pipefail
-          REV=$(grep -oP 'optics\.git\?rev=\K[0-9a-f]{40}' Cargo.lock | head -1)
-          if [ -z "$REV" ]; then
-            echo "::error::Could not find optics rev in Cargo.lock"
+          TAG=$(grep -oP 'https://github\.com/ming2k/optics",\s*tag\s*=\s*"\K[^"]+' Cargo.toml | head -1)
+          if [ -z "$TAG" ]; then
+            echo "::error::Could not find optics tag in Cargo.toml"
             exit 1
           fi
-          echo "Resolved Optics rev: $REV"
-          echo "rev=$REV" >> "$GITHUB_OUTPUT"
+          echo "Resolved Optics tag: $TAG"
+          echo "ref=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Build and install Optics (static)
         env:
-          OPTICS_REV: ${{ steps.optics_rev.outputs.rev }}
+          OPTICS_REF: ${{ steps.optics_ref.outputs.ref }}
           CC: gcc-15
         run: |
-          git clone https://github.com/ming2k/optics.git /tmp/optics
-          git -C /tmp/optics checkout "$OPTICS_REV"
+          git clone --depth 1 --branch "$OPTICS_REF" https://github.com/ming2k/optics.git /tmp/optics
           meson setup /tmp/optics/build /tmp/optics \
             --prefix=/tmp/optics-prefix \
             --libdir=lib \
@@ -85,10 +96,7 @@ jobs:
       - name: Configure build environment
         run: |
           echo "PKG_CONFIG_PATH=/tmp/optics-prefix/lib/pkgconfig" >> "$GITHUB_ENV"
-          echo "PKG_CONFIG_ALL_STATIC=1" >> "$GITHUB_ENV"
-          echo "FLUX_USE_INSTALLED=1" >> "$GITHUB_ENV"
-          echo "LENS_USE_INSTALLED=1" >> "$GITHUB_ENV"
-          echo "IRIS_USE_INSTALLED=1" >> "$GITHUB_ENV"
+          echo "OPTICS_STATIC=1" >> "$GITHUB_ENV"
 
       - name: cargo fmt
         run: cargo fmt --all --check
@@ -96,8 +104,15 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: cargo test
-        run: cargo test --workspace --all-targets
+      - name: Install nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: cargo nextest
+        run: |
+          cargo nextest run --profile ci --workspace --all-targets
+          cargo test --doc --workspace
 
       - name: cargo build (release, locked)
         run: cargo build --workspace --release --locked
@@ -105,8 +120,8 @@ jobs:
       - name: Verify Optics libraries are statically linked
         run: |
           set -e
-          if ldd target/release/wavora | grep -E 'lib(iris|lens|flux)\.so'; then
+          if ldd target/release/wavora | grep -E 'liboptics_.*\.so'; then
             echo "::error::Optics shared libraries found in runtime deps — expected static linking"
             exit 1
           fi
-          echo "OK: no libiris/liblens/libflux in runtime deps"
+          echo "OK: no liboptics_*.so in runtime deps"

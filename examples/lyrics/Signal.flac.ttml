@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml"
+    xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
+    xmlns:ttp="http://www.w3.org/ns/ttml#parameter"
+    xmlns:itunes="http://music.apple.com/lyric-ttml"
+    ttp:timeBase="media"
+    xml:lang="en">
+  <head>
+    <metadata>
+      <ttm:title>Signal</ttm:title>
+      <ttm:agent xml:id="lead" type="person" role="main">
+        <ttm:name>Lead</ttm:name>
+      </ttm:agent>
+      <ttm:agent xml:id="backing" type="other" role="background">
+        <ttm:name>Backing vocal</ttm:name>
+      </ttm:agent>
+      <ttm:copyright>CC0-1.0</ttm:copyright>
+      <itunes:duration>00:03:33.400</itunes:duration>
+    </metadata>
+  </head>
+  <body>
+    <div>
+      <p begin="00:00:12.400" end="00:00:15.800" ttm:agent="lead">
+        <span begin="00:00:12.400" end="00:00:12.950">Follow </span>
+        <span begin="00:00:13.000" end="00:00:13.400">the </span>
+        <span begin="00:00:13.450" end="00:00:14.400">signal </span>
+        <span begin="00:00:14.500" end="00:00:15.800">home</span>
+      </p>
+      <p begin="00:00:12.400" end="00:00:15.800" xml:lang="zh-Hans">循着信号回家</p>
+
+      <p begin="00:00:14.000" end="00:00:15.500" ttm:agent="backing">
+        <span ttm:role="x-bg">循着信号</span>
+      </p>
+
+      <p begin="00:00:16.100" end="00:00:18.500" ttm:agent="lead">
+        <span>I can hear it now</span>
+      </p>
+    </div>
+  </body>
+</tt>

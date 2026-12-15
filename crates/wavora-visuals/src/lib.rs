@@ -1,14 +1,17 @@
-//! Audio-reactive visual engines rendered with Flux.
+//! Audio-reactive visual engines rendered with Optics GFX.
 //!
 //! Subject effects share a feature contract and transition model, but each has
 //! its own visual model. Adding an effect does not require touching playback,
 //! application state, or the UI toolkit.
 
-use flux::{Canvas, Device, Format, GradientStop, Image, rgba};
-use iris::PaintHost;
+#[allow(unsafe_code)]
+mod target;
+
+use crate::target::PaintTarget;
+use optics_gfx::{Device, Format, GradientStop, Image, rgba};
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use wavora_audio_analysis::{AudioFeatures, SPECTRUM_BANDS};
 
 /// Maximum number of independently positioned light sources.
@@ -17,23 +20,7 @@ use wavora_audio_analysis::{AudioFeatures, SPECTRUM_BANDS};
 /// overdraw on integrated GPUs while still allowing useful colour mixing.
 pub const MAX_LIGHT_SOURCES: usize = 4;
 
-/// Rendering strategy used by a visual preset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VisualKind {
-    ParticleVeil,
-    PulseTunnel,
-    OrbitalCore,
-    SpectralVoid,
-    VinylHalo,
-    StarRiver,
-    PrismRibbons,
-    LuminousBloom,
-    RippleField,
-    ParticleTerrain,
-    CoverRelief,
-}
-
-type SubjectRenderer = fn(&Canvas, &VisualState, VisualPreset);
+type SubjectRenderer = fn(&dyn PaintTarget, &VisualState, VisualPreset);
 
 /// Metadata, palette, and renderer for one selectable subject effect.
 ///
@@ -41,14 +28,13 @@ type SubjectRenderer = fn(&Canvas, &VisualState, VisualPreset);
 /// adding one does not require a second dispatch table in the stage painter.
 #[derive(Debug, Clone, Copy)]
 pub struct VisualPreset {
-    pub kind: VisualKind,
     pub accent: [u8; 3],
     pub secondary: [u8; 3],
     renderer: SubjectRenderer,
 }
 
 impl VisualPreset {
-    fn draw(self, canvas: &Canvas, state: &VisualState) {
+    fn draw(self, canvas: &dyn PaintTarget, state: &VisualState) {
         (self.renderer)(canvas, state, self);
     }
 }
@@ -57,75 +43,182 @@ impl VisualPreset {
 /// colour variants of a shared waveform.
 pub const SUBJECT_EFFECTS: [VisualPreset; 11] = [
     VisualPreset {
-        kind: VisualKind::ParticleVeil,
         accent: [112, 246, 218],
         secondary: [108, 149, 255],
         renderer: draw_particle_veil,
     },
     VisualPreset {
-        kind: VisualKind::PulseTunnel,
         accent: [255, 92, 112],
         secondary: [244, 210, 138],
         renderer: draw_pulse_tunnel,
     },
     VisualPreset {
-        kind: VisualKind::OrbitalCore,
         accent: [104, 205, 255],
         secondary: [139, 109, 255],
         renderer: draw_orbital_core,
     },
     VisualPreset {
-        kind: VisualKind::SpectralVoid,
         accent: [174, 111, 255],
         secondary: [72, 218, 255],
         renderer: draw_spectral_void,
     },
     VisualPreset {
-        kind: VisualKind::VinylHalo,
         accent: [244, 210, 138],
         secondary: [255, 126, 91],
         renderer: draw_vinyl_halo,
     },
     VisualPreset {
-        kind: VisualKind::StarRiver,
         accent: [125, 232, 203],
         secondary: [126, 151, 255],
         renderer: draw_star_river,
     },
     VisualPreset {
-        kind: VisualKind::PrismRibbons,
         accent: [255, 111, 199],
         secondary: [89, 214, 255],
         renderer: draw_prism_ribbons,
     },
     VisualPreset {
-        kind: VisualKind::LuminousBloom,
         accent: [255, 183, 92],
         secondary: [164, 116, 255],
         renderer: draw_luminous_bloom,
     },
     VisualPreset {
-        kind: VisualKind::RippleField,
         accent: [155, 184, 207],
         secondary: [111, 231, 255],
         renderer: draw_ripple_field,
     },
     VisualPreset {
-        kind: VisualKind::ParticleTerrain,
         accent: [244, 142, 75],
         secondary: [57, 128, 232],
         renderer: draw_particle_terrain,
     },
     VisualPreset {
-        kind: VisualKind::CoverRelief,
         accent: [244, 210, 138],
         secondary: [104, 205, 255],
         renderer: draw_cover_relief,
     },
 ];
 
-/// Backwards-compatible registry name used by the rest of the application.
-pub const PRESETS: [VisualPreset; 11] = SUBJECT_EFFECTS;
+/// A bundled visual theme: one subject effect paired with a matching
+/// ambience.
+///
+/// The Visual Stage no longer exposes subject and ambient as independent
+/// layers; users pick one of these coherent sets. Each entry is authored as
+/// a whole — palette, motion character, light field — so any choice reads
+/// intentional on both the immersive stage and the quiet app backdrop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VisualTheme {
+    /// Subject effect this theme is built around (index into
+    /// [`SUBJECT_EFFECTS`]).
+    pub effect: usize,
+    /// Subject tuning baked into the theme. Applied when the theme is
+    /// activated so themes are distinct in motion, not just in colour.
+    pub tuning: VisualTuning,
+    /// Whether the subject effect is drawn at all. "Pure" themes keep the
+    /// starfield night as the entire show.
+    pub subject_enabled: bool,
+    /// The bundled ambient light field.
+    pub ambient: AmbientLayer,
+}
+
+impl VisualTheme {
+    #[must_use]
+    pub fn new(effect: usize) -> Self {
+        Self {
+            effect,
+            tuning: VisualTuning {
+                intensity: 1.0,
+                motion: 1.0,
+                depth: 1.0,
+                glow: 1.0,
+            },
+            subject_enabled: true,
+            ambient: AmbientLayer::disabled(),
+        }
+    }
+
+    #[must_use]
+    pub const fn tuning(mut self, tuning: VisualTuning) -> Self {
+        self.tuning = tuning;
+        self
+    }
+
+    #[must_use]
+    pub const fn subject_off(mut self) -> Self {
+        self.subject_enabled = false;
+        self
+    }
+
+    #[must_use]
+    pub fn ambient(mut self, ambient: AmbientLayer) -> Self {
+        self.ambient = ambient;
+        self
+    }
+
+    /// The subject effect preset this theme is built on.
+    #[must_use]
+    pub fn preset(&self) -> VisualPreset {
+        SUBJECT_EFFECTS[self.effect % SUBJECT_EFFECTS.len()]
+    }
+}
+
+impl Default for VisualTheme {
+    fn default() -> Self {
+        Self::new(DEFAULT_VISUAL_THEME)
+    }
+}
+
+/// The bundled themes, in rail order.
+///
+/// `Clear Night` is first and is the default: subject off, ambience off —
+/// the stage shows the drifting starfield alone, clean and pure. The
+/// remaining themes bundle each effect with a light field tuned to its
+/// palette.
+#[must_use]
+pub fn visual_themes() -> &'static [VisualTheme] {
+    static THEMES: LazyLock<Vec<VisualTheme>> = LazyLock::new(|| {
+        vec![
+            // 0 — the default: violet Spectral Void over a quiet nebula.
+            // Wavora's product chrome (sidebar, player, sliders, favorites)
+            // keys off this accent, so the rail leads with the signature
+            // violet look.
+            VisualTheme::new(3).ambient(AmbientLayer::bundled_nebula()),
+            // 1 — pure starfield, subject off, nothing else.
+            VisualTheme::new(0).subject_off(),
+            // 2 — Particle Veil with a soft teal veil of light.
+            VisualTheme::new(0).ambient(AmbientLayer::bundled_veil()),
+            // 3 — Pulse Tunnel, warm and focused.
+            VisualTheme::new(1)
+                .tuning(VisualTuning {
+                    intensity: 1.1,
+                    motion: 1.1,
+                    depth: 1.0,
+                    glow: 1.0,
+                })
+                .ambient(AmbientLayer::bundled_ember()),
+            // 4 — Orbital Core with an ocean wash.
+            VisualTheme::new(2).ambient(AmbientLayer::bundled_veil()),
+            // 5 — Vinyl Halo: golden room glow.
+            VisualTheme::new(4).ambient(AmbientLayer::bundled_ember()),
+            // 6 — Star River: the river over a hint of night haze.
+            VisualTheme::new(5).ambient(AmbientLayer::bundled_haze()),
+            // 7 — Prism Ribbons: magenta bloom.
+            VisualTheme::new(6).ambient(AmbientLayer::bundled_nebula()),
+            // 8 — Luminous Bloom: daylight bloom, gentle wash.
+            VisualTheme::new(7).ambient(AmbientLayer::bundled_haze()),
+            // 9 — Ripple Field: silver and calm.
+            VisualTheme::new(8).ambient(AmbientLayer::bundled_haze()),
+            // 10 — Particle Terrain: sunset embers.
+            VisualTheme::new(9).ambient(AmbientLayer::bundled_ember()),
+            // 11 — Cover Relief: the artwork drives it; keep light minimal.
+            VisualTheme::new(10).ambient(AmbientLayer::bundled_haze()),
+        ]
+    });
+    &THEMES
+}
+
+/// The index of the default (violet Spectral Void) theme.
+pub const DEFAULT_VISUAL_THEME: usize = 0;
 
 /// User-facing response controls shared by all subject effects.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -143,7 +236,14 @@ impl Default for VisualTuning {
             intensity: 1.0,
             motion: 1.0,
             depth: 1.0,
-            glow: 0.9,
+            // 1.0 rather than the former 0.9: an extra 10% discount left
+            // the ambient lights barely perceptible — the "background
+            // effects look dim" report. Baseline brightness now lives in
+            // the lobe peak alphas and the base gradient, which were
+            // lowered ~30% together for a darker default ambience; glow
+            // stays a neutral 1.0 multiplier with 0.25–1.50 headroom on
+            // either side.
+            glow: 1.0,
         }
     }
 }
@@ -182,7 +282,7 @@ impl Default for SubjectLayer {
 impl SubjectLayer {
     #[must_use]
     pub fn normalized(mut self) -> Self {
-        self.effect %= PRESETS.len();
+        self.effect %= SUBJECT_EFFECTS.len();
         self.tuning = self.tuning.normalized();
         self
     }
@@ -339,7 +439,14 @@ impl Default for LightSource {
         Self {
             x: 0.56,
             y: 0.42,
-            radius: 0.48,
+            // 0.32 rather than the former 0.48: the lobe is sized against
+            // the window width, so 0.48 put a ~0.96-window-diameter pool of
+            // light behind the UI — large enough that the scene read as a
+            // backlit panel instead of light in a dark room. A contained
+            // pool (~2/3 window diameter) leaves real darkness for the
+            // light to glow out of; the radius slider (0.05–2.0) still
+            // spans the full former range.
+            radius: 0.32,
             shape: LightSourceShape::Circle,
             aspect: 2.0,
             rotation: 0.0,
@@ -370,7 +477,7 @@ impl LightSource {
         Self {
             x: POSITIONS[slot].0,
             y: POSITIONS[slot].1,
-            radius: if slot == 0 { 0.48 } else { 0.42 },
+            radius: if slot == 0 { 0.32 } else { 0.28 },
             shape: if slot == 0 {
                 LightSourceShape::Circle
             } else if slot == 2 {
@@ -454,6 +561,77 @@ impl Default for AmbientLayer {
 }
 
 impl AmbientLayer {
+    /// The fully-off layer: no field, no sources. Used by the default
+    /// "Clear Night" theme where the starfield is the entire ambience.
+    #[must_use]
+    pub fn disabled() -> Self {
+        Self {
+            enabled: false,
+            field: LightMaterial {
+                kind: LightMaterialKind::None,
+                ..LightMaterial::default()
+            },
+            sources: Vec::new(),
+            legacy_subject_enabled: None,
+        }
+    }
+
+    /// A single soft Diffuse lobe tinted toward `hue`.
+    #[must_use]
+    fn bundled_lobe(hue: f32, x: f32, y: f32, radius: f32, drift: f32) -> Self {
+        Self {
+            enabled: true,
+            field: LightMaterial {
+                kind: LightMaterialKind::None,
+                ..LightMaterial::default()
+            },
+            sources: vec![LightSource {
+                x,
+                y,
+                radius,
+                shape: LightSourceShape::Circle,
+                aspect: 1.6,
+                rotation: 0.0,
+                intensity: 0.9,
+                palette: LightPalette::Custom,
+                hue,
+                saturation: 0.7,
+                falloff: LightFalloff::Diffuse,
+                drift,
+                phase: 0.0,
+                audio_response: LightAudioResponse::Energy,
+                audio_intensity: 0.18,
+                audio_scale: 0.12,
+            }],
+            legacy_subject_enabled: None,
+        }
+    }
+
+    /// Cool teal veil — Particle Veil / Orbital Core themes.
+    #[must_use]
+    pub fn bundled_veil() -> Self {
+        Self::bundled_lobe(0.52, 0.78, 0.24, 0.42, 0.35)
+    }
+
+    /// Warm ember glow — Pulse Tunnel / Vinyl Halo / Particle Terrain.
+    #[must_use]
+    pub fn bundled_ember() -> Self {
+        Self::bundled_lobe(0.08, 0.24, 0.78, 0.38, 0.3)
+    }
+
+    /// Deep violet nebula — Spectral Void / Prism Ribbons.
+    #[must_use]
+    pub fn bundled_nebula() -> Self {
+        Self::bundled_lobe(0.76, 0.72, 0.72, 0.46, 0.25)
+    }
+
+    /// Barely-there neutral haze for themes whose subject already carries
+    /// the scene.
+    #[must_use]
+    pub fn bundled_haze() -> Self {
+        Self::bundled_lobe(0.58, 0.5, 0.85, 0.34, 0.2)
+    }
+
     #[must_use]
     pub fn normalized(mut self) -> Self {
         self.field = self.field.normalized();
@@ -484,22 +662,20 @@ impl AmbientLayer {
         true
     }
 
-    fn has_motion(&self) -> bool {
-        self.enabled
-            && (self.sources.iter().any(|source| source.drift > 0.000_1)
-                || (self.field.kind != LightMaterialKind::None && self.field.motion > 0.000_1))
-    }
-
     fn take_legacy_subject_enabled(&mut self) -> Option<bool> {
         self.legacy_subject_enabled.take()
     }
 }
 
-/// Complete visual-stage configuration. Subject and ambient are sibling modules
-/// and can be enabled, persisted, and evolved independently.
+/// Complete visual-stage configuration. The active theme is the
+/// user-facing control; subject and ambient are the derived scene it
+/// expands into.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct VisualStage {
+    /// Active bundled theme (index into [`visual_themes`]).
+    #[serde(default)]
+    pub theme: usize,
     #[serde(alias = "focus")]
     pub subject: SubjectLayer,
     #[serde(alias = "lighting", alias = "light")]
@@ -516,13 +692,57 @@ impl VisualStage {
         self.ambient = self.ambient.normalized();
         self
     }
+
+    /// Activates a bundled theme: subject effect, tuning, and ambience are
+    /// applied together so the stage always reads as one authored scene.
+    pub fn apply_theme(&mut self, theme_index: usize) {
+        let theme = &visual_themes()[theme_index % visual_themes().len()];
+        self.subject.effect = theme.effect % SUBJECT_EFFECTS.len();
+        self.subject.enabled = theme.subject_enabled;
+        self.subject.tuning = theme.tuning.normalized();
+        self.ambient = theme.ambient.clone();
+    }
+
+    /// The theme index whose bundled subject matches `effect` most closely
+    /// (used to migrate pre-theme persisted state).
+    #[must_use]
+    pub fn theme_index_for_effect(effect: usize) -> usize {
+        let effect = effect % SUBJECT_EFFECTS.len();
+        visual_themes()
+            .iter()
+            .position(|theme| theme.effect == effect && theme.subject_enabled)
+            .unwrap_or(DEFAULT_VISUAL_THEME)
+    }
 }
+
+/// Nominal visual-stage tick interval (~30 fps), mirroring
+/// `VISUAL_STAGE_MIN_INTERVAL` in the app crate. Perceptual envelopes and
+/// meter ballistics are tuned against this cadence: when a frame arrives
+/// late (GPU jitter, compositor contention), `dt` exceeds the nominal
+/// interval and the exponential blend `1 - exp(-speed * dt)` collapses
+/// toward 1.0, making attacks instant and peaks ride at full level — the
+/// halo audibly-invisibly but visibly *grows* exactly while the app feels
+/// laggy. Clamping the smoothing dt to the nominal interval keeps
+/// attack/release rates time-consistent under jitter; the drift/motion
+/// clock keeps real time so ambient motion never slows down.
+const NOMINAL_STAGE_DT: f32 = 1.0 / 30.0;
+
+/// Maximum stage-clock seconds between present-relevant refreshes while
+/// playing. Bounds the pixel error a cadence-capped host may accumulate by
+/// skipping presents during quiet stretches of ambient motion to ~half a
+/// second of slow backdrop drift — below what a viewer tracks as "frozen".
+const REFRESH_MIN_INTERVAL: f32 = 0.5;
+
+/// Envelope delta treated as "pixels changed": one LSB of an 8-bit channel.
+/// Deltas at or below this vanish in the quantized output, so presenting a
+/// frame that only moved this much would waste the entire present.
+const FEATURE_EPSILON: f32 = 1.0 / 255.0;
 
 fn finite_or(value: f32, fallback: f32) -> f32 {
     if value.is_finite() { value } else { fallback }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct StageViewport {
     x: f32,
     y: f32,
@@ -649,7 +869,17 @@ fn normalize_log_frequency(value: f32, minimum: f32, maximum: f32) -> f32 {
 pub struct VisualState {
     pub width: f32,
     pub height: f32,
+    /// Animation phase in seconds, wrapped into `[0, TAU)`-adjacent scale.
+    ///
+    /// Every consumer multiplies this by a small factor and feeds the result
+    /// to `sin`/`cos`, so only the fractional turn matters. Wrapping keeps
+    /// the mantissa near the origin: an unbounded f32 accumulator loses the
+    /// frame-to-frame delta to quantization after a few hours at 60 fps (at
+    /// 10^4 s the ULP is already ~10^-3 s, i.e. most of a frame step), which
+    /// reads as the stage progressively stuttering then freezing. `turns`
+    /// keeps the (unused elsewhere) absolute clock lossless if ever needed.
     pub elapsed: f32,
+    pub elapsed_turns: u32,
     pub position_ratio: f32,
     pub playing: bool,
     pub features: AudioFeatures,
@@ -661,6 +891,16 @@ pub struct VisualState {
     viewport: Option<StageViewport>,
     transition: f32,
     metric_motion: AudioMetricMotion,
+    /// Set by [`VisualState::update`] when this tick changed pixels enough
+    /// to matter: measured features above the per-field noise floor, a
+    /// preset crossfade step, a resize/playing flip, or the bounded-drift
+    /// refresh. Consumers read it via [`VisualState::content_changed`] and
+    /// must treat it as one-shot: every `update` overwrites it.
+    content_changed: bool,
+    /// Seconds of stage clock advanced since the last present-relevant
+    /// change; forces a refresh at [`REFRESH_MIN_INTERVAL`] so skipped
+    /// presents cannot accumulate unbounded ambient-motion error.
+    drift_since_change: f32,
 }
 
 impl Default for VisualState {
@@ -669,6 +909,7 @@ impl Default for VisualState {
             width: 1280.0,
             height: 800.0,
             elapsed: 0.0,
+            elapsed_turns: 0,
             position_ratio: 0.0,
             playing: false,
             features: AudioFeatures::default(),
@@ -680,6 +921,8 @@ impl Default for VisualState {
             viewport: None,
             transition: 0.0,
             metric_motion: AudioMetricMotion::default(),
+            content_changed: true,
+            drift_since_change: REFRESH_MIN_INTERVAL, // first frame presents
         }
     }
 }
@@ -698,6 +941,12 @@ impl VisualState {
         stage: &VisualStage,
     ) {
         let dt = dt.clamp(0.0, 0.1);
+        let previous_transition = self.transition;
+        let previous_width = self.width;
+        let previous_height = self.height;
+        let previous_subject_enabled = self.subject_enabled;
+        let previous_playing = self.playing;
+        let previous_features = self.features;
         self.width = width.max(1.0);
         self.height = height.max(1.0);
         self.subject_enabled = stage.subject.enabled;
@@ -705,10 +954,20 @@ impl VisualState {
         if self.ambient.as_ref() != &stage.ambient {
             self.ambient = Arc::new(stage.ambient.clone().normalized());
         }
-        self.elapsed += dt * self.tuning.motion;
+        // Wrap the motion clock every TAU seconds. Phase consumers only ever
+        // take `elapsed * factor` into trig, which is periodic in TAU·factor,
+        // so wrapping at TAU keeps every consumer's phase continuous (each
+        // factor is applied to a value in the same range every frame) while
+        // the accumulator never leaves the well-conditioned part of f32.
+        let advanced = dt * self.tuning.motion;
+        self.elapsed += advanced;
+        if self.elapsed >= std::f32::consts::TAU {
+            self.elapsed -= std::f32::consts::TAU;
+            self.elapsed_turns = self.elapsed_turns.wrapping_add(1);
+        }
         self.position_ratio = position_ratio.clamp(0.0, 1.0);
         self.playing = playing;
-        let preset = stage.subject.effect % PRESETS.len();
+        let preset = stage.subject.effect % SUBJECT_EFFECTS.len();
         if preset != self.preset {
             self.preset = preset;
             self.transition = 1.0;
@@ -720,10 +979,66 @@ impl VisualState {
         } else {
             AudioFeatures::default()
         };
-        self.metric_motion.update(&measured, dt);
+        // Perceptual smoothing and meter ballistics run at the nominal stage
+        // cadence even when this tick arrived late (see NOMINAL_STAGE_DT).
+        let perceptual_dt = dt.min(NOMINAL_STAGE_DT);
+        self.metric_motion.update(&measured, perceptual_dt);
         let mut target = measured;
         apply_intensity(&mut target, self.tuning.intensity);
-        smooth_features(&mut self.features, &target, dt);
+        smooth_features(&mut self.features, &target, perceptual_dt);
+
+        // ---- Present-relevance tracking -----------------------------------
+        // One-shot flag: did *this* tick change pixels enough to warrant a
+        // present? Read once per stage tick by the host; the next `update`
+        // overwrites it.
+        let mut changed = false;
+
+        // Exact-change signals. A resize, preset crossfade step, or
+        // playing/paused flip must always present even if the audio
+        // envelopes sit below every threshold. Width/height compare exactly
+        // on purpose: both mirror window dimensions which only move in
+        // device-pixel steps (update writes `max(1.0)` of the incoming raw),
+        // so bitwise inequality is the correct predicate, not a tolerance.
+        #[allow(clippy::float_cmp)]
+        let geometry_moved = previous_width != self.width || previous_height != self.height;
+        changed |= geometry_moved
+            || previous_subject_enabled != self.subject_enabled
+            || previous_playing != self.playing
+            || previous_transition > 0.0
+            || self.transition > 0.0;
+
+        // Feature envelopes above the visual noise floor (one 8-bit LSB).
+        // While the stage is quiet (breakdowns, silence gaps) these stay
+        // false — that is what lets a cadence-capped host skip presenting
+        // otherwise-static frames.
+        let envelope_moved = |before: f32, after: f32| (after - before).abs() > FEATURE_EPSILON;
+        changed |= envelope_moved(previous_features.energy, self.features.energy)
+            || envelope_moved(previous_features.rms, self.features.rms)
+            || envelope_moved(previous_features.peak, self.features.peak);
+        for (band_before, band_after) in previous_features
+            .spectrum
+            .iter()
+            .zip(self.features.spectrum.iter())
+        {
+            changed |= envelope_moved(*band_before, *band_after);
+        }
+
+        // Bounded-skip safety net: ambient motion keeps advancing `elapsed`
+        // even when no audio signal fires, so skipping hosts would
+        // otherwise accumulate unbounded pixel error across long quiet
+        // stretches (slow exponential tails included). Force a refresh at
+        // least twice per second, capping the worst-case deviation at half
+        // a second of ambient motion — imperceptible for a backdrop wash,
+        // and every such refresh re-syncs the presented truth exactly.
+        self.drift_since_change += dt;
+        if self.drift_since_change >= REFRESH_MIN_INTERVAL {
+            changed = true;
+        }
+        if changed {
+            self.drift_since_change = 0.0;
+        }
+
+        self.content_changed = changed;
     }
 
     /// Returns the current UI meter animation without exposing mutable motion
@@ -734,26 +1049,60 @@ impl VisualState {
     }
 
     pub fn set_stage_viewport(&mut self, viewport: Option<(f32, f32, f32, f32)>) {
-        self.viewport = viewport.map(|(x, y, width, height)| StageViewport {
+        let next = viewport.map(|(x, y, width, height)| StageViewport {
             x,
             y,
             width: width.max(0.0),
             height: height.max(0.0),
         });
+        if next != self.viewport {
+            // A viewport change re-routes the scene between the shell and
+            // the stage rect (entering, leaving, or moving the Visual
+            // Stage), so the presented frame is immediately stale. Flag it
+            // so the host repaints instead of keeping the old pixels.
+            self.viewport = next;
+            self.content_changed = true;
+            self.drift_since_change = 0.0;
+        }
+    }
+
+    /// Whether a stage viewport is currently attached (the Visual Stage is
+    /// on screen).
+    #[must_use]
+    pub fn has_stage_viewport(&self) -> bool {
+        self.viewport.is_some()
     }
 
     /// Whether host-owned motion still needs an active-rate follow-up frame.
     ///
-    /// Playback continuously advances the scene. After playback or a preset
-    /// transition stops, frames continue only until the visible envelopes
-    /// have settled, allowing Iris to return to its low-power idle cadence.
+    /// While playing, frames continue indefinitely so the stage clock advances
+    /// and envelopes track the audio. Whether any *given* frame changes pixels
+    /// is decided separately by the host cadence cap (`App::tick`); see the
+    /// project ADR on present throttling. After playback stops, frames
+    /// continue only until the visible envelopes have settled, allowing Iris
+    /// to return to its low-power idle cadence. Ambient drift is deliberately
+    /// excluded: while paused the scene freezes instead of animating unseen
+    /// light sources at full rate forever.
     #[must_use]
     pub fn needs_animation_frame(&self) -> bool {
         self.playing
             || self.transition > 0.0
             || !features_are_settled(&self.features)
             || !self.metric_motion.is_settled()
-            || self.ambient.has_motion()
+    }
+
+    /// Whether the stage *content* just changed on this tick.
+    ///
+    /// Set by [`VisualState::update`] whenever the call advanced scene state
+    /// far enough to alter pixels — measured features above the visual
+    /// noise floor, a preset transition step, or subject geometry driven by
+    /// feature levels. Quiet stretches while playing (breakdowns, silence)
+    /// leave this false: the backdrop compositing is unchanged even though
+    /// the clock advances, so hosts may skip presenting those frames under
+    /// [`crate`]-level cadence caps.
+    #[must_use]
+    pub fn content_changed(&self) -> bool {
+        self.content_changed
     }
 }
 
@@ -763,7 +1112,7 @@ pub type SharedVisualState = Arc<RwLock<VisualState>>;
 pub fn shared_state(stage: &VisualStage) -> SharedVisualState {
     Arc::new(RwLock::new(VisualState {
         subject_enabled: stage.subject.enabled,
-        preset: stage.subject.effect % PRESETS.len(),
+        preset: stage.subject.effect % SUBJECT_EFFECTS.len(),
         tuning: stage.subject.tuning.normalized(),
         ambient: Arc::new(stage.ambient.clone().normalized()),
         ..VisualState::default()
@@ -1101,9 +1450,63 @@ struct MaterialTextureCache {
     device: Option<*mut c_void>,
     key: Option<MaterialTextureKey>,
     image: Option<Image>,
+    /// Pixels for the current key that have not been uploaded yet.
+    pending_upload: Option<(MaterialTextureKey, Vec<u8>)>,
+    /// Background job in flight for a key that is not yet current.
+    generating: Option<MaterialTextureJob>,
+}
+
+/// Shared state between the UI thread (submitting/cancelling jobs) and the
+/// single material generator thread.
+struct MaterialTextureJob {
+    key: MaterialTextureKey,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    completed: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+}
+
+static MATERIAL_THREAD: std::sync::OnceLock<crossbeam_channel::Sender<MaterialTextureRequest>> =
+    std::sync::OnceLock::new();
+
+struct MaterialTextureRequest {
+    key: MaterialTextureKey,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    completed: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+}
+
+/// Lazily starts the material generator thread. One thread serves both the
+/// shell and stage caches; each holds at most one in-flight job.
+fn material_worker() -> &'static crossbeam_channel::Sender<MaterialTextureRequest> {
+    MATERIAL_THREAD.get_or_init(|| {
+        let (tx, rx) = crossbeam_channel::unbounded::<MaterialTextureRequest>();
+        std::thread::Builder::new()
+            .name("wavora-materials".to_owned())
+            .spawn(move || {
+                for request in rx {
+                    if request.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        continue;
+                    }
+                    let pixels = generate_material_texture(&request.key);
+                    if !request.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        *request
+                            .completed
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pixels);
+                    }
+                }
+            })
+            .expect("spawn material texture worker");
+        tx
+    })
 }
 
 impl MaterialTextureCache {
+    /// Ensures the texture for `key` exists (or is being generated) and
+    /// uploads any finished pixels. Generation itself runs on the material
+    /// worker thread: a 512×224 field is ~115k pixels of multi-octave fBm,
+    /// which used to land in the paint callback as a 30–100 ms hitch
+    /// whenever the preset, palette, source geometry, or window aspect
+    /// changed. The paint callback now only stages an upload when the
+    /// worker is done.
     #[allow(unsafe_code)]
     fn prepare(
         &mut self,
@@ -1139,71 +1542,153 @@ impl MaterialTextureCache {
             preset_accent,
             preset_secondary,
         };
-        if self.device == Some(device_raw) && self.key.as_ref() == Some(&key) {
+        let current = self.device == Some(device_raw) && self.key.as_ref() == Some(&key);
+        if !current {
+            // Cancel any in-flight generation for the replaced key.
+            if let Some(job) = self.generating.take() {
+                job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            self.image = None;
+            self.pending_upload = None;
+            self.key = Some(key.clone());
+            self.device = Some(device_raw);
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let completed = Arc::new(std::sync::Mutex::new(None));
+            let job = MaterialTextureJob {
+                key: key.clone(),
+                cancel: Arc::clone(&cancel),
+                completed: Arc::clone(&completed),
+            };
+            let _ = material_worker().send(MaterialTextureRequest {
+                key,
+                cancel,
+                completed,
+            });
+            self.generating = Some(job);
             return;
         }
-
-        self.image = None;
-        self.device = Some(device_raw);
-        let pixels = generate_material_texture(&key);
-        // SAFETY: Iris owns this device. Uploaded Images retain their own
-        // device reference, matching the application's artwork cache model.
-        let device = unsafe { Device::borrow_raw(device_raw.cast()) };
-        self.image = Image::from_bytes(
-            &device,
-            width,
-            height,
-            Format::FLUX_FORMAT_RGBA8_SRGB,
-            &pixels,
-        )
-        .ok();
-        self.key = Some(key);
+        // Pick up finished pixels from the worker and stage the upload.
+        if let Some(job) = self.generating.as_ref() {
+            let done = job
+                .completed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(pixels) = done {
+                self.pending_upload = Some((job.key.clone(), pixels));
+                self.generating = None;
+            }
+        }
+        // Upload staged pixels (deferred one paint so the first frame after
+        // a settings change still shows the old field rather than a hole).
+        if let Some((key, pixels)) = self
+            .pending_upload
+            .take()
+            .filter(|(key, _)| self.key.as_ref() == Some(key) && self.device == Some(device_raw))
+        {
+            // SAFETY: Iris owns this device. Uploaded Images retain
+            // their own device reference, matching the application's
+            // artwork cache model.
+            let device = unsafe { Device::borrow_raw(device_raw.cast()) };
+            if let Ok(image) =
+                Image::from_bytes(&device, key.width, key.height, Format::Rgba8Unorm, &pixels)
+            {
+                self.image = Some(image);
+            } else {
+                // Drop the cached key so the next paint observes a mismatch
+                // and re-requests generation. Swallowing the error with
+                // `.ok()` while keeping the key made this cache permanently
+                // believe the texture was live — the material field silently
+                // vanished until any unrelated setting changed.
+                self.key = None;
+                self.device = None;
+            }
+        }
     }
 
     fn clear(&mut self) {
+        if let Some(job) = self.generating.take() {
+            job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         self.image = None;
         self.key = None;
         self.device = None;
+        self.pending_upload = None;
     }
 }
 
 /// Device-backed renderer state cached by the application's paint closure.
 ///
-/// Material fields are generated and uploaded only when their configuration,
-/// palette, geometry inputs, or target aspect ratio changes. Radial sources
-/// remain immediate Canvas draws; only source-guided watercolor needs a new
-/// texture after source geometry changes. Source audio response only affects
-/// immediate light geometry, avoiding per-frame material regeneration.
+/// Iris clears each frame before the paint callback, so the scene is redrawn
+/// every frame; what *is* cached is everything expensive that does not
+/// change per frame: material field textures (generated on a worker thread)
+/// and their device-backed uploads.
 #[derive(Default)]
 pub struct VisualRenderer {
-    shell_material: MaterialTextureCache,
     stage_material: MaterialTextureCache,
+    has_painted: bool,
+    last_geometry: Option<(f32, f32)>,
 }
 
 impl VisualRenderer {
-    /// Paints the current visual snapshot into Iris's live Flux canvas.
-    #[allow(unsafe_code, clippy::needless_pass_by_value)]
-    pub fn paint(
-        &mut self,
-        host: PaintHost,
-        state: &SharedVisualState,
-        artwork: Option<*mut c_void>,
-    ) {
-        let mut snapshot = state
+    /// Drops every device-backed resource (material textures) and cancels
+    /// in-flight generation jobs.
+    ///
+    /// Iris calls the host's stop callback before it destroys the device,
+    /// which is the one deterministic point where device-derived resources
+    /// can be released in a defined order (see optics ADR-0045). Releasing
+    /// here — instead of relying on the paint-closure drop that only happens
+    /// after `iris_app_run` has returned and torn the device down — keeps
+    /// teardown inside the documented contract; the late `Image` drops would
+    /// still be *mechanically* safe today (uploaded images retain their own
+    /// device reference), but that is an implementation detail of the flux
+    /// refcount, not a promised guarantee.
+    pub fn release(&mut self) {
+        self.stage_material.clear();
+        self.has_painted = false;
+        self.last_geometry = None;
+    }
+
+    /// Whether the visuals would draw anything different from the frame
+    /// already on screen.
+    ///
+    /// Iris clears each frame before the paint callback, so a host paint
+    /// callback can never skip painting entirely; this probe exists for
+    /// frame *scheduling* decisions (see [`Self::paint`]) and for tests.
+    ///
+    /// A frame is worth scheduling exactly when motion is in flight:
+    /// playback is running, a preset transition or feature envelope is
+    /// settling, the geometry changed, or material regeneration is pending.
+    #[must_use]
+    pub fn needs_frame(&mut self, state: &SharedVisualState) -> bool {
+        let Ok(snapshot) = state.read() else {
+            return false;
+        };
+        let animating = snapshot.needs_animation_frame();
+        let geometry = self.last_geometry != Some((snapshot.width, snapshot.height));
+        let never_painted = !self.has_painted;
+        // A material field regenerating on the worker thread needs frames
+        // until its pixels are uploaded, even when the scene itself is
+        // static (e.g. tweaking a paused stage's palette).
+        let material_pending = self.stage_material.generating.is_some()
+            || self.stage_material.pending_upload.is_some();
+        animating || geometry || never_painted || material_pending
+    }
+
+    /// Marks the next painted frame. Call after `paint` so consecutive
+    /// `needs_frame` probes reflect reality.
+    pub fn note_painted(&mut self) {
+        self.has_painted = true;
+    }
+    /// Prepares GPU material textures on the UI build thread before `on_record`.
+    pub fn prepare(&mut self, device: &Device, state: &SharedVisualState) {
+        let snapshot = state
             .read()
             .map_or_else(|_| VisualState::default(), |state| state.clone());
-        snapshot.artwork = artwork.map(|image| image as usize);
-        let preset = PRESETS[snapshot.preset % PRESETS.len()];
-        self.shell_material.prepare(
-            host.device(),
-            &snapshot.ambient,
-            preset,
-            snapshot.width,
-            snapshot.height,
-        );
+        let preset = SUBJECT_EFFECTS[snapshot.preset % SUBJECT_EFFECTS.len()];
         if let Some(viewport) = snapshot.viewport.filter(|viewport| viewport.is_visible()) {
             self.stage_material.prepare(
-                host.device(),
+                device.as_raw().cast(),
                 &snapshot.ambient,
                 preset,
                 viewport.width,
@@ -1212,23 +1697,29 @@ impl VisualRenderer {
         } else {
             self.stage_material.clear();
         }
+    }
 
-        let scale = host.scale().max(1.0);
-        let canvas = unsafe {
-            // SAFETY: Iris owns this live canvas and keeps it valid throughout
-            // the paint callback. The borrowed handle never destroys it.
-            Canvas::borrow_raw(host.canvas().cast::<flux::sys::flux_canvas>())
-        };
-        canvas.save();
-        canvas.scale(scale, scale);
-        paint_scene_with_materials(
-            &canvas,
-            &snapshot,
-            scale,
-            self.shell_material.image.as_ref(),
-            self.stage_material.image.as_ref(),
-        );
-        canvas.restore();
+    #[allow(unsafe_code)]
+    pub fn paint(
+        &mut self,
+        encoder: &optics_gfx::Encoder,
+        scale: f32,
+        state: &SharedVisualState,
+        artwork: Option<*mut c_void>,
+    ) {
+        let mut snapshot = state
+            .read()
+            .map_or_else(|_| VisualState::default(), |state| state.clone());
+        snapshot.artwork = artwork.map(|image| image as usize);
+
+        let scale = scale.max(1.0);
+        let geometry = (snapshot.width, snapshot.height);
+        encoder.save();
+        encoder.scale(scale, scale);
+        paint_scene_with_materials(encoder, &snapshot, self.stage_material.image.as_ref());
+        self.has_painted = true;
+        self.last_geometry = Some(geometry);
+        encoder.restore();
     }
 }
 
@@ -1323,46 +1814,41 @@ fn features_are_settled(features: &AudioFeatures) -> bool {
 }
 
 #[cfg(test)]
-fn paint_scene(canvas: &Canvas, state: &VisualState, device_scale: f32) {
-    paint_scene_with_materials(canvas, state, device_scale, None, None);
+fn paint_scene(canvas: &dyn PaintTarget, state: &VisualState) {
+    paint_scene_with_materials(canvas, state, None);
 }
 
 fn paint_scene_with_materials(
-    canvas: &Canvas,
+    canvas: &dyn PaintTarget,
     state: &VisualState,
-    device_scale: f32,
-    shell_material: Option<&Image>,
     stage_material: Option<&Image>,
 ) {
-    let preset = PRESETS[state.preset % PRESETS.len()];
+    let preset = SUBJECT_EFFECTS[state.preset % SUBJECT_EFFECTS.len()];
+    // The shell is always the static night gradient — including behind the
+    // stage itself, where it only shows through the reveal animation's
+    // growth. The full show (starfield, subject, light field) renders
+    // exclusively inside the stage viewport, never across the window.
+    draw_app_backdrop_with_material(canvas, state, preset, None);
     if let Some(viewport) = state.viewport.filter(|viewport| viewport.is_visible()) {
-        draw_app_backdrop_with_material(canvas, state, preset, shell_material);
         let mut local = state.clone();
         local.width = viewport.width;
         local.height = viewport.height;
         local.viewport = None;
         canvas.save();
-        canvas.clip_rect(
-            viewport.x * device_scale,
-            viewport.y * device_scale,
-            viewport.width * device_scale,
-            viewport.height * device_scale,
-        );
+        canvas.clip_rect(viewport.x, viewport.y, viewport.width, viewport.height);
         canvas.translate(viewport.x, viewport.y);
         draw_stage_with_material(canvas, &local, preset, stage_material);
         canvas.restore();
-    } else {
-        draw_stage_with_material(canvas, state, preset, shell_material);
     }
 }
 
 #[cfg(test)]
-fn draw_stage(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
+fn draw_stage(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
     draw_stage_with_material(canvas, state, preset, None);
 }
 
 fn draw_stage_with_material(
-    canvas: &Canvas,
+    canvas: &dyn PaintTarget,
     state: &VisualState,
     preset: VisualPreset,
     material: Option<&Image>,
@@ -1375,51 +1861,188 @@ fn draw_stage_with_material(
 }
 
 #[cfg(test)]
-fn draw_app_backdrop(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
+fn draw_app_backdrop(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
     draw_app_backdrop_with_material(canvas, state, preset, None);
 }
 
 fn draw_app_backdrop_with_material(
-    canvas: &Canvas,
+    canvas: &dyn PaintTarget,
     state: &VisualState,
-    preset: VisualPreset,
-    material: Option<&Image>,
+    _preset: VisualPreset,
+    _material: Option<&Image>,
 ) {
-    // Keep the shell behind the isolated Visual Stage on the same diffuse
-    // gradient as every other tab. Only the subject itself is clipped to
-    // the stage viewport, so switching tabs no longer changes the page glow.
-    draw_backdrop_with_material(canvas, state, preset, material);
+    // The shell behind every non-stage page: one static night gradient and
+    // nothing else. Effects — starfield, subjects, light fields — are the
+    // Visual Stage's show, not the app chrome's; a static shell also lets
+    // the host declare fully-idle frames and drop to its quiescent cadence.
+    draw_night_gradient(canvas, state.width, state.height);
 }
 
-#[cfg(test)]
-fn draw_backdrop(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
-    draw_backdrop_with_material(canvas, state, preset, None);
-}
-
-fn draw_backdrop_with_material(
-    canvas: &Canvas,
-    state: &VisualState,
-    preset: VisualPreset,
-    material: Option<&Image>,
-) {
-    let (width, height) = (state.width, state.height);
+/// The shared night gradient: deep enough that stage light reads as glow
+/// from darkness, while the resting app stays a quiet dark room.
+fn draw_night_gradient(canvas: &dyn PaintTarget, width: f32, height: f32) {
+    if width < 1.0 || height < 1.0 {
+        return;
+    }
     canvas.fill_rect_linear_gradient(
         (0.0, 0.0, width, height),
         (0.0, 0.0),
         (width, height),
         &[
-            GradientStop::new(0.0, rgba(2, 4, 7, 255)),
-            GradientStop::new(0.52, rgba(6, 8, 13, 255)),
-            GradientStop::new(1.0, rgba(1, 2, 5, 255)),
+            GradientStop::new(0.0, rgba(4, 6, 10, 255)),
+            GradientStop::new(0.52, rgba(6, 9, 15, 255)),
+            GradientStop::new(1.0, rgba(2, 4, 6, 255)),
         ],
     );
+}
+
+#[cfg(test)]
+fn draw_backdrop(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
+    draw_backdrop_with_material(canvas, state, preset, None);
+}
+
+fn draw_backdrop_with_material(
+    canvas: &dyn PaintTarget,
+    state: &VisualState,
+    preset: VisualPreset,
+    material: Option<&Image>,
+) {
+    // The stage's own backdrop: the full show — night gradient, drifting
+    // starfield, ambient material, light lobes — lives only inside the
+    // Visual Stage viewport.
+    draw_night_gradient(canvas, state.width, state.height);
+    draw_drifting_stars(canvas, state, preset);
     if let Some(material) = material {
         draw_material_field(canvas, state, material);
     }
     draw_ambient(canvas, state, preset);
 }
 
-fn draw_material_field(canvas: &Canvas, state: &VisualState, material: &Image) {
+#[derive(Clone, Copy)]
+struct StarSeed {
+    heading: f32,
+    rate: f32,
+    origin_x: f32,
+    band: f32,
+}
+
+#[allow(clippy::cast_possible_truncation)]
+static STAR_SEEDS: LazyLock<[StarSeed; 260]> = LazyLock::new(|| {
+    let mut seeds = [StarSeed {
+        heading: 0.0,
+        rate: 0.0,
+        origin_x: 0.0,
+        band: 0.0,
+    }; 260];
+    for (i, seed) in seeds.iter_mut().enumerate() {
+        let star_index = i as u32;
+        seed.heading = hash01(star_index.wrapping_mul(31).wrapping_add(7));
+        seed.rate = hash01(star_index.wrapping_mul(73).wrapping_add(11));
+        seed.origin_x = hash01(star_index.wrapping_mul(97).wrapping_add(29));
+        seed.band = hash01(star_index.wrapping_mul(41).wrapping_add(53));
+    }
+    seeds
+});
+
+/// The always-on star layer of the default backdrop.
+///
+/// The default look is a clean night sky: stars only, no subject effect, no
+/// light lobes. Each star swims — it drifts along a slow per-star heading,
+/// bobs on a secondary sine, and shimmers in brightness with its own phase —
+/// so the backdrop reads alive even while paused. Everything is derived from
+/// `elapsed` + per-index hashes, so the field is deterministic and
+/// seek-safe: no per-star allocation, no accumulated error across resizes.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn draw_drifting_stars(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
+    let (width, height) = (state.width, state.height);
+    if width < 2.0 || height < 2.0 {
+        return;
+    }
+    // Density tracks area so a compact stage doesn't smear into a wall of
+    // dots while a maximised window still reads as a proper sky.
+    let area = width * height;
+    let star_count = ((area / 12_000.0).round() as u32).clamp(24, 260);
+    // A sixth of the sky reacts to bass so it breathes with the music; the
+    // rest stays pure ambience.
+    let reactive_from = star_count.saturating_sub(star_count / 6);
+    let clock = state.elapsed;
+    for (star_index, seed) in STAR_SEEDS[..star_count as usize].iter().enumerate() {
+        let star_index = star_index as u32;
+        let heading_seed = seed.heading;
+        let rate_seed = seed.rate;
+        let origin_x_seed = seed.origin_x;
+        let band_seed = seed.band;
+        // Layered parallax: three depth bands move at different speeds and
+        // sizes; nearer stars are brighter and larger.
+        let depth_band = star_index % 3;
+        let drift_speed = match depth_band {
+            0 => 1.6,
+            1 => 3.1,
+            _ => 5.2,
+        };
+        let core_radius = match depth_band {
+            0 => 0.7,
+            1 => 1.05,
+            _ => 1.45,
+        };
+        let floor_alpha = match depth_band {
+            0 => 26.0,
+            1 => 42.0,
+            _ => 62.0,
+        };
+        // Each star follows its own slow heading; the wrap keeps coverage
+        // uniform as stars leave one edge and re-enter the other.
+        let heading = heading_seed * std::f32::consts::TAU;
+        let travel = clock * drift_speed * (0.35 + rate_seed * 0.65);
+        let drift_x = (origin_x_seed * width + heading.cos() * travel + width) % width;
+        let drift_y = (band_seed * height + heading.sin() * travel + height) % height;
+        // Secondary bob so paths are gentle curves, not straight lines.
+        let bob_phase = clock * (0.22 + heading_seed * 0.2) + rate_seed * std::f32::consts::TAU;
+        let x = drift_x + bob_phase.cos() * 6.0;
+        let y = drift_y + bob_phase.sin() * 9.0;
+        // Twinkle: each star breathes on its own phase and rate.
+        let twinkle = (clock
+            .mul_add(
+                0.55 + rate_seed * 0.9,
+                origin_x_seed * std::f32::consts::TAU,
+            )
+            .sin()
+            * 0.5
+            + 0.5)
+            .powf(1.6);
+        // Bass-reactive stars swell on transients, sampled at their own
+        // spectrum position so the response is not uniform.
+        let reactive = star_index >= reactive_from;
+        let band = spectrum_at(&state.features.spectrum, band_seed);
+        let swell = if reactive {
+            band * 0.9 + state.features.onset * 0.35
+        } else {
+            0.0
+        };
+        let alpha = (floor_alpha * (0.35 + twinkle * 0.65) + swell * 70.0).min(150.0);
+        let radius = core_radius + twinkle * 0.7 + swell * 1.4;
+        // Slightly cool white; a reactive minority lean toward the accent so
+        // playback is legible in the sky itself.
+        let (red, green, blue) = if reactive && state.subject_enabled {
+            (
+                preset.accent[0].min(235),
+                preset.accent[1].min(235),
+                preset.accent[2].min(235),
+            )
+        } else {
+            (205, 220, 232)
+        };
+        dot(
+            canvas,
+            x,
+            y,
+            radius,
+            rgba(red, green, blue, alpha_u8(alpha)),
+        );
+    }
+}
+
+fn draw_material_field(canvas: &dyn PaintTarget, state: &VisualState, material: &Image) {
     let field = &state.ambient.field;
     let margin = MATERIAL_OVERSCAN;
     let phase = f32::from(u16::try_from(field.seed & 0xffff).unwrap_or_default())
@@ -1445,7 +2068,7 @@ fn draw_material_field(canvas: &Canvas, state: &VisualState, material: &Image) {
     );
 }
 
-fn draw_ambient(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
+fn draw_ambient(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
     if !state.ambient.enabled {
         return;
     }
@@ -1453,10 +2076,27 @@ fn draw_ambient(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
     for source in &state.ambient.sources {
         draw_light_source(canvas, state, preset, source);
     }
+    // Vignette: a soft darkening toward the corners gives the scene depth —
+    // light sources read as luminous points in a dark room rather than
+    // smears on a flat panel, which is most of what "ambience" is. The
+    // centre stays untouched; edges settle by ~52% of their remaining
+    // brightness, before the UI scrims composite on top.
+    let (width, height) = (state.width, state.height);
+    let radius = width.hypot(height) * 0.62;
+    canvas.fill_rect_radial_gradient(
+        (0.0, 0.0, width, height),
+        (width * 0.5, height * 0.46),
+        radius,
+        &[
+            GradientStop::new(0.0, rgba(0, 0, 0, 0)),
+            GradientStop::new(0.55, rgba(0, 0, 0, 0)),
+            GradientStop::new(1.0, rgba(0, 0, 0, 132)),
+        ],
+    );
 }
 
 fn draw_light_source(
-    canvas: &Canvas,
+    canvas: &dyn PaintTarget,
     state: &VisualState,
     preset: VisualPreset,
     source: &LightSource,
@@ -1508,11 +2148,11 @@ fn draw_light_source(
             source.falloff,
         ),
         LightSourceShape::Oval => {
-            // A bounded chain of soft radial lobes approximates an anisotropic
-            // area light without allocating a source texture or regenerating
-            // pixels for audio-driven scale changes.
-            for index in 0_u16..9 {
-                let unit = f32::from(index) / 8.0;
+            // Five overlapping soft radial lobes approximate an anisotropic
+            // area light with ~44% less fragment overdraw than the older
+            // nine-lobe chain while keeping a smooth continuous wash.
+            for index in 0_u16..5 {
+                let unit = f32::from(index) / 4.0;
                 let position = unit.mul_add(1.84, -0.92);
                 let cross_section = (1.0 - position * position).max(0.0).sqrt();
                 let lobe_center = (
@@ -1523,8 +2163,8 @@ fn draw_light_source(
                     canvas,
                     (width, height),
                     lobe_center,
-                    radius * cross_section.max(0.18),
-                    strength * 0.28,
+                    radius * cross_section.max(0.22),
+                    strength * 0.72,
                     primary,
                     secondary,
                     source.falloff,
@@ -1532,10 +2172,10 @@ fn draw_light_source(
             }
         }
         LightSourceShape::Beam => {
-            // A capsule profile keeps directional light soft at both ends and
-            // remains useful when its centre sits beyond a window edge.
-            for index in 0_u16..9 {
-                let position = (f32::from(index) / 8.0).mul_add(2.0, -1.0);
+            // A five-lobe capsule profile keeps directional light soft at both
+            // ends with ~44% less fragment overdraw.
+            for index in 0_u16..5 {
+                let position = (f32::from(index) / 4.0).mul_add(2.0, -1.0);
                 let lobe_center = (
                     center.0 + axis.0 * axis_span * position,
                     center.1 + axis.1 * axis_span * position,
@@ -1545,7 +2185,7 @@ fn draw_light_source(
                     (width, height),
                     lobe_center,
                     radius,
-                    strength * 0.22,
+                    strength * 0.62,
                     primary,
                     secondary,
                     source.falloff,
@@ -1557,7 +2197,7 @@ fn draw_light_source(
 
 #[allow(clippy::too_many_arguments)]
 fn draw_light_lobe(
-    canvas: &Canvas,
+    canvas: &dyn PaintTarget,
     viewport: (f32, f32),
     center: (f32, f32),
     radius: f32,
@@ -1574,28 +2214,52 @@ fn draw_light_lobe(
         return;
     }
 
-    let diffuse = [
-        GradientStop::new(0.0, color(primary, alpha_u8(31.0 * strength))),
-        GradientStop::new(0.38, color(secondary, alpha_u8(16.0 * strength))),
-        GradientStop::new(1.0, color(primary, 0)),
-    ];
-    let focused = [
-        GradientStop::new(0.0, color(primary, alpha_u8(52.0 * strength))),
-        GradientStop::new(0.24, color(primary, alpha_u8(36.0 * strength))),
-        GradientStop::new(0.58, color(secondary, alpha_u8(13.0 * strength))),
-        GradientStop::new(1.0, color(primary, 0)),
-    ];
-    let halo = [
-        GradientStop::new(0.0, color(primary, alpha_u8(4.0 * strength))),
-        GradientStop::new(0.22, color(secondary, alpha_u8(12.0 * strength))),
-        GradientStop::new(0.46, color(primary, alpha_u8(37.0 * strength))),
-        GradientStop::new(0.72, color(secondary, alpha_u8(11.0 * strength))),
-        GradientStop::new(1.0, color(primary, 0)),
-    ];
+    // Falloff profiles. Peak alphas target a *visible* glow after the UI
+    // scrims (content panels overlay the backdrop at 76–96/255): Diffuse
+    // peaks near a quarter coverage, Focused near two fifths, and Halo
+    // rings at roughly a fifth. The former 84/44/… set was tuned to
+    // compensate for scrims on every page — but the stage viewport and
+    // unmasked regions carry no scrim at all, so there the compensation
+    // read as a washed-out backlit panel instead of glow from darkness.
+    // The peaks were lowered ~30% in step with the darker base gradient,
+    // keeping the glow-to-floor ratio; the glow slider (0.25–1.50) still
+    // offers brightening headroom above this baseline.
+    // Stops are compressed to reach zero at 0.72 of the radius (formerly
+    // 1.0): a falloff that trails to the bounding edge leaves a faint
+    // smear across the whole disc, which widens the *effective* footprint
+    // well beyond the visible core. Dying out at ~0.72 keeps the curve
+    // shape while the tail contributes real darkness again.
+    // Only the selected profile's stops are built: a lobe chain issues up
+    // to 9 of these per light source, and each array is dead weight for
+    // the other two falloffs.
+    let diffuse = || {
+        [
+            GradientStop::new(0.0, color(primary, alpha_u8(58.0 * strength))),
+            GradientStop::new(0.27, color(secondary, alpha_u8(31.0 * strength))),
+            GradientStop::new(0.72, color(primary, 0)),
+        ]
+    };
+    let focused = || {
+        [
+            GradientStop::new(0.0, color(primary, alpha_u8(92.0 * strength))),
+            GradientStop::new(0.17, color(primary, alpha_u8(64.0 * strength))),
+            GradientStop::new(0.42, color(secondary, alpha_u8(24.0 * strength))),
+            GradientStop::new(0.72, color(primary, 0)),
+        ]
+    };
+    let halo = || {
+        [
+            GradientStop::new(0.0, color(primary, alpha_u8(8.0 * strength))),
+            GradientStop::new(0.16, color(secondary, alpha_u8(22.0 * strength))),
+            GradientStop::new(0.33, color(primary, alpha_u8(67.0 * strength))),
+            GradientStop::new(0.52, color(secondary, alpha_u8(21.0 * strength))),
+            GradientStop::new(0.72, color(primary, 0)),
+        ]
+    };
     let stops: &[GradientStop] = match falloff {
-        LightFalloff::Diffuse => &diffuse,
-        LightFalloff::Focused => &focused,
-        LightFalloff::Halo => &halo,
+        LightFalloff::Diffuse => &diffuse(),
+        LightFalloff::Focused => &focused(),
+        LightFalloff::Halo => &halo(),
     };
     canvas.fill_rect_radial_gradient(
         (left, top, right - left, bottom - top),
@@ -1649,7 +2313,7 @@ fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> [u8; 3] {
         .map(|channel| ((channel + match_value) * 255.0).round().clamp(0.0, 255.0) as u8)
 }
 
-fn draw_particle_veil(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
+fn draw_particle_veil(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
     let width = state.width;
     let height = state.height;
     let center_x = width * 0.50;
@@ -1687,7 +2351,7 @@ fn draw_particle_veil(canvas: &Canvas, state: &VisualState, preset: VisualPreset
                 } else {
                     preset.accent
                 },
-                alpha_u8(9.0 + shimmer * 38.0),
+                alpha_u8(22.0 + shimmer * 60.0),
             ),
         );
     }
@@ -1698,7 +2362,7 @@ fn draw_particle_veil(canvas: &Canvas, state: &VisualState, preset: VisualPreset
             let u = f32::from(col) / f32::from(cols - 1);
             let band = spectrum_at(&state.features.spectrum, u);
             let phase = state.elapsed * (0.42 + pitch * 0.82) + u * 8.6 + v * 4.8;
-            let edge = (v * std::f32::consts::PI).sin().powf(0.58);
+            let edge = (v * std::f32::consts::PI).sin().max(0.0).powf(0.58);
             let fold = phase.sin() * (0.16 + state.features.mid * 0.58) * edge
                 + ((u + v) * 11.0 - state.elapsed * 0.34).cos()
                     * (0.05 + state.features.bass * 0.22);
@@ -1722,7 +2386,7 @@ fn draw_particle_veil(canvas: &Canvas, state: &VisualState, preset: VisualPreset
                 preset.secondary
             };
             let alpha =
-                alpha_u8(24.0 + band * 137.0 + shimmer * 38.0 + perspective.max(1.0) * 12.0);
+                alpha_u8(38.0 + band * 165.0 + shimmer * 48.0 + perspective.max(1.0) * 14.0);
             dot(canvas, x, y, size, color(tint, alpha));
         }
     }
@@ -1759,14 +2423,14 @@ fn draw_particle_veil(canvas: &Canvas, state: &VisualState, preset: VisualPreset
                     } else {
                         preset.accent
                     },
-                    alpha_u8(13.0 + band * 48.0 + drive * 25.0),
+                    alpha_u8(26.0 + band * 96.0 + drive * 40.0),
                 ),
             );
         }
     }
 }
 
-fn draw_pulse_tunnel(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
+fn draw_pulse_tunnel(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
     let center_x = state.width * 0.55;
     let center_y = state.height * 0.44;
     let max_radius = state.width.min(state.height) * 0.47;
@@ -1816,7 +2480,35 @@ fn draw_pulse_tunnel(canvas: &Canvas, state: &VisualState, preset: VisualPreset)
     }
 }
 
-fn draw_orbital_core(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
+/// Clamps a radial gradient's draw quad to `center ± radius` intersected with
+/// the viewport, eliminating full-screen fragment shader overdraw for localized
+/// halos whose outer stop is transparent.
+fn fill_bounded_radial_gradient(
+    canvas: &dyn PaintTarget,
+    viewport: (f32, f32),
+    center: (f32, f32),
+    radius: f32,
+    stops: &[GradientStop],
+) {
+    if radius <= f32::EPSILON {
+        return;
+    }
+    let left = (center.0 - radius).max(0.0);
+    let top = (center.1 - radius).max(0.0);
+    let right = (center.0 + radius).min(viewport.0);
+    let bottom = (center.1 + radius).min(viewport.1);
+    if right <= left || bottom <= top {
+        return;
+    }
+    canvas.fill_rect_radial_gradient(
+        (left, top, right - left, bottom - top),
+        center,
+        radius,
+        stops,
+    );
+}
+
+fn draw_orbital_core(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
     let center_x = state.width * 0.56;
     let center_y = state.height * 0.43;
     let base = state.width.min(state.height) * (0.095 + state.features.bass * 0.018);
@@ -1892,19 +2584,20 @@ fn draw_orbital_core(canvas: &Canvas, state: &VisualState, preset: VisualPreset)
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn draw_spectral_void(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
+fn draw_spectral_void(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
     let center_x = state.width * 0.54;
     let center_y = state.height * 0.43;
     let base = state.width.min(state.height) * (0.085 + state.features.peak * 0.018);
     let halo = base * (2.4 + state.features.onset * 0.9);
-    canvas.fill_rect_radial_gradient(
-        (0.0, 0.0, state.width, state.height),
+    fill_bounded_radial_gradient(
+        canvas,
+        (state.width, state.height),
         (center_x, center_y),
         halo,
         &[
             GradientStop::new(0.0, color(preset.accent, 0)),
-            GradientStop::new(0.38, color(preset.accent, 20)),
-            GradientStop::new(0.68, color(preset.secondary, 70)),
+            GradientStop::new(0.38, color(preset.accent, 48)),
+            GradientStop::new(0.68, color(preset.secondary, 128)),
             GradientStop::new(1.0, color(preset.secondary, 0)),
         ],
     );
@@ -1928,7 +2621,7 @@ fn draw_spectral_void(canvas: &Canvas, state: &VisualState, preset: VisualPreset
                 } else {
                     preset.accent
                 },
-                alpha_u8(24.0 + band * 135.0),
+                alpha_u8(36.0 + band * 160.0),
             ),
         );
         canvas.restore();
@@ -1959,23 +2652,24 @@ fn draw_spectral_void(canvas: &Canvas, state: &VisualState, preset: VisualPreset
             x,
             y,
             0.7 + shimmer * 1.4,
-            rgba(215, 225, 246, alpha_u8(12.0 + shimmer * 56.0)),
+            rgba(215, 225, 246, alpha_u8(26.0 + shimmer * 74.0)),
         );
     }
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn draw_vinyl_halo(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
+fn draw_vinyl_halo(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
     let center_x = state.width * 0.56;
     let center_y = state.height * 0.44;
     let radius = state.width.min(state.height) * (0.19 + state.features.bass * 0.012);
-    canvas.fill_rect_radial_gradient(
-        (0.0, 0.0, state.width, state.height),
+    fill_bounded_radial_gradient(
+        canvas,
+        (state.width, state.height),
         (center_x, center_y),
         radius * 1.5,
         &[
-            GradientStop::new(0.0, color(preset.accent, 36)),
-            GradientStop::new(0.68, color(preset.secondary, 22)),
+            GradientStop::new(0.0, color(preset.accent, 88)),
+            GradientStop::new(0.68, color(preset.secondary, 52)),
             GradientStop::new(1.0, color(preset.secondary, 0)),
         ],
     );
@@ -2039,7 +2733,7 @@ fn draw_vinyl_halo(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
     );
 }
 
-fn draw_star_river(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
+fn draw_star_river(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
     for index in 0_u32..220 {
         let drift = state.elapsed * (2.0 + state.features.energy * 5.0);
         let x = (hash01(index * 31) * state.width + drift * (0.08 + hash01(index + 9) * 0.4))
@@ -2077,7 +2771,7 @@ fn draw_star_river(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
                 &state.features.spectrum,
                 (u + f32::from(layer) * 0.13).fract(),
             );
-            let envelope = (u * std::f32::consts::PI).sin().powf(0.65);
+            let envelope = (u * std::f32::consts::PI).sin().max(0.0).powf(0.65);
             let wave = (u * (9.0 + f32::from(layer) * 3.0)
                 + state.elapsed * (0.55 + f32::from(layer) * 0.18))
                 .sin();
@@ -2091,7 +2785,7 @@ fn draw_star_river(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
                 x,
                 y,
                 size,
-                color(tint, alpha_u8(28.0 + band * 105.0 + drive * 54.0)),
+                color(tint, alpha_u8(40.0 + band * 140.0 + drive * 70.0)),
             );
         }
     }
@@ -2101,7 +2795,7 @@ fn draw_star_river(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
 /// phase, palette, and density without duplicating the audio sampling rules.
 #[allow(clippy::too_many_arguments)]
 fn draw_spectrum_ribbon(
-    canvas: &Canvas,
+    canvas: &dyn PaintTarget,
     state: &VisualState,
     tint: [u8; 3],
     baseline: f32,
@@ -2114,7 +2808,7 @@ fn draw_spectrum_ribbon(
     for index in 0_u16..128 {
         let u = f32::from(index) / 127.0;
         let band = spectrum_at(&state.features.spectrum, (u + phase * 0.07).fract());
-        let envelope = (u * std::f32::consts::PI).sin().powf(0.52);
+        let envelope = (u * std::f32::consts::PI).sin().max(0.0).powf(0.52);
         let wave = (u * frequency + phase + state.elapsed * 0.46).sin();
         let harmonic = (u * frequency * 0.47 - phase * 1.7 + state.elapsed * 0.21).cos();
         let x = state.width * (0.08 + u * 0.84);
@@ -2124,20 +2818,20 @@ fn draw_spectrum_ribbon(
             x,
             y,
             thickness * (0.72 + band * 1.25),
-            color(tint, alpha_u8(alpha * (0.45 + band * 0.9))),
+            color(tint, alpha_u8(alpha * (0.62 + band * 1.15))),
         );
     }
 }
 
-fn draw_prism_ribbons(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
+fn draw_prism_ribbons(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
     let center = (state.width * 0.52, state.height * 0.47);
     canvas.fill_rect_radial_gradient(
         (0.0, 0.0, state.width, state.height),
         center,
         state.width.min(state.height) * 0.72,
         &[
-            GradientStop::new(0.0, color(preset.accent, 24)),
-            GradientStop::new(0.48, color(preset.secondary, 11)),
+            GradientStop::new(0.0, color(preset.accent, 62)),
+            GradientStop::new(0.48, color(preset.secondary, 30)),
             GradientStop::new(1.0, color(preset.secondary, 0)),
         ],
     );
@@ -2156,7 +2850,7 @@ fn draw_prism_ribbons(canvas: &Canvas, state: &VisualState, preset: VisualPreset
             11.0 + f32::from(layer) * 1.7,
             f32::from(layer) * 0.82,
             0.85 + unit * 0.65,
-            54.0 + drive * 92.0,
+            88.0 + drive * 118.0,
         );
     }
 
@@ -2183,18 +2877,19 @@ fn draw_prism_ribbons(canvas: &Canvas, state: &VisualState, preset: VisualPreset
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn draw_luminous_bloom(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
+fn draw_luminous_bloom(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
     let center_x = state.width * 0.54;
     let center_y = state.height * 0.45;
     let base = state.width.min(state.height) * (0.075 + state.features.bass * 0.022);
     let bloom_radius = base * (3.4 + state.tuning.depth * 0.9);
-    canvas.fill_rect_radial_gradient(
-        (0.0, 0.0, state.width, state.height),
+    fill_bounded_radial_gradient(
+        canvas,
+        (state.width, state.height),
         (center_x, center_y),
         bloom_radius * 1.34,
         &[
-            GradientStop::new(0.0, color(preset.accent, 44)),
-            GradientStop::new(0.32, color(preset.secondary, 20)),
+            GradientStop::new(0.0, color(preset.accent, 96)),
+            GradientStop::new(0.32, color(preset.secondary, 44)),
             GradientStop::new(1.0, color(preset.secondary, 0)),
         ],
     );
@@ -2214,7 +2909,7 @@ fn draw_luminous_bloom(canvas: &Canvas, state: &VisualState, preset: VisualPrese
             let radius = base * 0.72 + petal_length * radial.powf(0.78);
             let x = center_x + sample_angle.cos() * radius;
             let y = center_y + sample_angle.sin() * radius * 0.72;
-            let taper = (radial * std::f32::consts::PI).sin().powf(0.55);
+            let taper = (radial * std::f32::consts::PI).sin().max(0.0).powf(0.55);
             dot(
                 canvas,
                 x,
@@ -2258,7 +2953,7 @@ struct PointFieldSample {
 /// only its height and colour function; grid generation, depth projection,
 /// sizing, and submission stay reusable.
 fn draw_projected_point_field(
-    canvas: &Canvas,
+    canvas: &dyn PaintTarget,
     state: &VisualState,
     columns: u16,
     rows: u16,
@@ -2290,7 +2985,7 @@ fn draw_projected_point_field(
     }
 }
 
-fn draw_ripple_field(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
+fn draw_ripple_field(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
     let ripple_origin = (
         0.5 + (state.elapsed * 0.17).sin() * 0.18,
         0.5 + (state.elapsed * 0.13).cos() * 0.16,
@@ -2318,7 +3013,7 @@ fn draw_ripple_field(canvas: &Canvas, state: &VisualState, preset: VisualPreset)
     });
 }
 
-fn draw_particle_terrain(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
+fn draw_particle_terrain(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
     draw_projected_point_field(canvas, state, 52, 34, |u, v| {
         let x = (u - 0.5) * 10.0;
         let z = (v - 0.5) * 10.0;
@@ -2342,25 +3037,22 @@ fn draw_particle_terrain(canvas: &Canvas, state: &VisualState, preset: VisualPre
 
 #[allow(unsafe_code)]
 fn with_affine_rect(
-    canvas: &Canvas,
+    canvas: &dyn PaintTarget,
     origin: (f32, f32),
     x_axis: (f32, f32),
     y_axis: (f32, f32),
-    draw: impl FnOnce(&Canvas),
+    draw: impl FnOnce(&dyn PaintTarget),
 ) {
     canvas.save();
-    let transform = flux::sys::flux_mat3x2 {
+    canvas.transform(optics_gfx::sys::optics_gfx_mat3x2 {
         m: [x_axis.0, x_axis.1, y_axis.0, y_axis.1, origin.0, origin.1],
-    };
-    unsafe {
-        flux::sys::flux_canvas_transform(canvas.as_raw(), transform);
-    }
+    });
     draw(canvas);
     canvas.restore();
 }
 
 fn fill_affine_rect(
-    canvas: &Canvas,
+    canvas: &dyn PaintTarget,
     origin: (f32, f32),
     x_axis: (f32, f32),
     y_axis: (f32, f32),
@@ -2371,10 +3063,10 @@ fn fill_affine_rect(
     });
 }
 
-#[allow(unsafe_code, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn draw_affine_image_sub(
-    canvas: &Canvas,
-    image: *mut flux::sys::flux_image,
+    canvas: &dyn PaintTarget,
+    image: *mut optics_gfx::sys::optics_gfx_image,
     origin: (f32, f32),
     x_axis: (f32, f32),
     y_axis: (f32, f32),
@@ -2383,28 +3075,13 @@ fn draw_affine_image_sub(
     du: f32,
     dv: f32,
 ) {
-    with_affine_rect(canvas, origin, x_axis, y_axis, |canvas| unsafe {
-        flux::sys::flux_canvas_draw_image_sub(
-            canvas.as_raw(),
-            image,
-            flux::sys::flux_rect {
-                x: 0.0,
-                y: 0.0,
-                w: 1.0,
-                h: 1.0,
-            },
-            flux::sys::flux_rect {
-                x: u,
-                y: v,
-                w: du,
-                h: dv,
-            },
-        );
+    with_affine_rect(canvas, origin, x_axis, y_axis, |canvas| {
+        canvas.draw_image_sub(image, u, v, du, dv);
     });
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn draw_cover_relief(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
+fn draw_cover_relief(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
     const COLUMNS: u16 = 10;
     const ROWS: u16 = 10;
     let cell = state.width.min(state.height * 1.45) * 0.043;
@@ -2416,16 +3093,17 @@ fn draw_cover_relief(canvas: &Canvas, state: &VisualState, preset: VisualPreset)
     );
     let artwork = state
         .artwork
-        .map(|image| image as *mut flux::sys::flux_image);
+        .map(|image| image as *mut optics_gfx::sys::optics_gfx_image);
     let base_depth = (cell * 0.34).max(2.0);
 
-    canvas.fill_rect_radial_gradient(
-        (0.0, 0.0, state.width, state.height),
+    fill_bounded_radial_gradient(
+        canvas,
+        (state.width, state.height),
         (state.width * 0.52, state.height * 0.52),
         state.width.min(state.height) * 0.55,
         &[
-            GradientStop::new(0.0, color(preset.accent, 22)),
-            GradientStop::new(0.55, color(preset.secondary, 8)),
+            GradientStop::new(0.0, color(preset.accent, 58)),
+            GradientStop::new(0.55, color(preset.secondary, 26)),
             GradientStop::new(1.0, color(preset.secondary, 0)),
         ],
     );
@@ -2493,7 +3171,7 @@ fn draw_cover_relief(canvas: &Canvas, state: &VisualState, preset: VisualPreset)
                     1.0 / f32::from(ROWS),
                 );
             } else {
-                let fallback = mix_rgb(preset.accent, preset.secondary, (u + v) * 0.5);
+                let fallback = mix_rgb(preset.accent, preset.secondary, f32::midpoint(u, v));
                 fill_affine_rect(
                     canvas,
                     top,
@@ -2506,13 +3184,14 @@ fn draw_cover_relief(canvas: &Canvas, state: &VisualState, preset: VisualPreset)
     }
 }
 
-fn draw_transition(canvas: &Canvas, state: &VisualState, preset: VisualPreset) {
+fn draw_transition(canvas: &dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
     if state.transition <= 0.0 {
         return;
     }
     let wave = (state.transition * std::f32::consts::PI).sin().max(0.0);
-    canvas.fill_rect_radial_gradient(
-        (0.0, 0.0, state.width, state.height),
+    fill_bounded_radial_gradient(
+        canvas,
+        (state.width, state.height),
         (state.width * 0.55, state.height * 0.43),
         state.width.min(state.height) * (0.18 + wave * 0.55),
         &[
@@ -2545,38 +3224,51 @@ fn alpha_u8(alpha: f32) -> u8 {
     alpha.round().clamp(0.0, 255.0) as u8
 }
 
-fn dot(canvas: &Canvas, x: f32, y: f32, size: f32, color: u32) {
-    canvas.fill_rrect(
-        x - size * 0.5,
-        y - size * 0.5,
-        size,
-        size,
-        size * 0.5,
-        color,
-    );
+/// Draws one point of a point field.
+///
+/// Deliberately an axis-aligned square (`fill_rect_color` → the solid
+/// pipeline), *not* an SDF rounded rect: the solid pipeline carries its
+/// colour on the vertices and its push-constant block is identical for
+/// every submit in a frame, so the Vulkan backend merges a whole point
+/// field into **one** `vkCmdDraw`. An SDF rrect instead carries its
+/// centre/radius in the push constants — every dot is a state change, so
+/// a 48×32 field (1536 dots) issued 1536 separate draws *and* 1536 full
+/// push-constant uploads per frame, which saturated the render engine
+/// (measured 70–98% GPU busy on an Intel ARL iGPU with nothing playing)
+/// and made the whole desktop cursor stutter. Point fields draw points in
+/// the ~0.5–5 px range where the square/circle difference is
+/// imperceptible at screen distance.
+fn dot(canvas: &dyn PaintTarget, x: f32, y: f32, size: f32, color: u32) {
+    if size > 0.0 && x.is_finite() && y.is_finite() {
+        canvas.fill_rect(x - size * 0.5, y - size * 0.5, size, size, color);
+    }
 }
 
-fn circle(canvas: &Canvas, x: f32, y: f32, radius: f32, color: u32) {
-    canvas.fill_rrect(
-        x - radius,
-        y - radius,
-        radius * 2.0,
-        radius * 2.0,
-        radius,
-        color,
-    );
+fn circle(canvas: &dyn PaintTarget, x: f32, y: f32, radius: f32, color: u32) {
+    if radius > 0.0 && x.is_finite() && y.is_finite() {
+        canvas.fill_rrect(
+            x - radius,
+            y - radius,
+            radius * 2.0,
+            radius * 2.0,
+            radius,
+            color,
+        );
+    }
 }
 
-fn ring(canvas: &Canvas, x: f32, y: f32, radius: f32, color: u32, width: f32) {
-    canvas.stroke_rrect(
-        x - radius,
-        y - radius,
-        radius * 2.0,
-        radius * 2.0,
-        radius,
-        color,
-        width,
-    );
+fn ring(canvas: &dyn PaintTarget, x: f32, y: f32, radius: f32, color: u32, width: f32) {
+    if radius > 0.0 && width > 0.0 && x.is_finite() && y.is_finite() {
+        canvas.stroke_rrect(
+            x - radius,
+            y - radius,
+            radius * 2.0,
+            radius * 2.0,
+            radius,
+            color,
+            width,
+        );
+    }
 }
 
 fn hash01(mut value: u32) -> f32 {
@@ -2592,17 +3284,113 @@ fn hash01(mut value: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use optics_gfx::{Canvas, CanvasPassOptions};
     use std::collections::HashSet;
+
+    #[test]
+    fn themes_are_coherent_and_default_is_violet() {
+        let themes = visual_themes();
+        assert!(themes.len() >= 6, "theme rail is meaningfully populated");
+        let default = &themes[DEFAULT_VISUAL_THEME];
+        assert_eq!(
+            default.effect % SUBJECT_EFFECTS.len(),
+            3,
+            "the default theme is the violet Spectral Void look"
+        );
+        for (index, theme) in themes.iter().enumerate() {
+            assert_eq!(
+                theme.effect % SUBJECT_EFFECTS.len(),
+                theme.effect,
+                "theme {index} references an in-range effect"
+            );
+            let normalized = theme.ambient.clone().normalized();
+            assert!(
+                normalized.sources.len() <= MAX_LIGHT_SOURCES,
+                "theme {index} exceeds the light-source budget"
+            );
+        }
+        // Subject themes map back to themselves; the pure theme does not
+        // participate in effect-based migration.
+        assert_eq!(VisualStage::theme_index_for_effect(1) % themes.len(), 3);
+    }
+
+    #[test]
+    fn apply_theme_expands_the_whole_scene() {
+        let mut stage = VisualStage::default();
+        stage.apply_theme(0);
+        assert_eq!(
+            stage.subject.effect, 3,
+            "the default theme wraps Spectral Void"
+        );
+        assert!(stage.subject.enabled);
+        assert!(
+            stage.ambient.enabled && !stage.ambient.sources.is_empty(),
+            "the bundled ambience arrives with the theme"
+        );
+
+        let mut pure = VisualStage::default();
+        pure.apply_theme(1);
+        assert!(!pure.subject.enabled, "pure theme draws no subject");
+        assert_eq!(pure.ambient.sources, [] as [LightSource; 0]);
+
+        let mut rail = VisualStage::default();
+        rail.apply_theme(DEFAULT_VISUAL_THEME);
+        assert_eq!(
+            rail.subject.effect, 3,
+            "DEFAULT_VISUAL_THEME stays the violet rail head"
+        );
+    }
+
+    fn render_test_cpu(
+        width: u32,
+        height: u32,
+        draw: impl FnOnce(&dyn PaintTarget),
+    ) -> (usize, Vec<u8>) {
+        let mut canvas = Canvas::new_cpu(width, height, 1.0).expect("CPU canvas");
+        let session = canvas
+            .begin_session(
+                (),
+                CanvasPassOptions {
+                    clear: Some(rgba(0, 0, 0, 255)),
+                    ..Default::default()
+                },
+            )
+            .expect("begin frame");
+        draw(&*session);
+        session.end().expect("end frame");
+        let (_, _, stride, pixels) = canvas.read_pixels().expect("CPU pixels");
+        (stride as usize, pixels)
+    }
+
+    #[test]
+    fn starfield_animates_and_stays_deterministic_at_fixed_clock() {
+        fn frame(elapsed: f32) -> Vec<u8> {
+            render_test_cpu(160, 100, |canvas| {
+                draw_drifting_stars(
+                    canvas,
+                    &VisualState {
+                        width: 160.0,
+                        height: 100.0,
+                        elapsed,
+                        ..VisualState::default()
+                    },
+                    SUBJECT_EFFECTS[0],
+                );
+            })
+            .1
+        }
+
+        let still = frame(2.0);
+        let moved = frame(9.5);
+        assert_ne!(still, moved, "stars drift with the stage clock");
+        assert_eq!(frame(2.0), still, "the field is a pure function of time");
+    }
 
     #[test]
     #[allow(clippy::cast_precision_loss)]
     fn every_preset_renders_a_distinct_frame() {
         let mut hashes = HashSet::new();
-        for preset in 0..PRESETS.len() {
-            let canvas = Canvas::new_cpu(320, 180, 1.0).expect("CPU canvas");
-            canvas
-                .begin_cpu(Some(rgba(0, 0, 0, 255)))
-                .expect("begin frame");
+        for preset in 0..SUBJECT_EFFECTS.len() {
             let mut spectrum = [0.0; SPECTRUM_BANDS];
             for (index, band) in spectrum.iter_mut().enumerate() {
                 *band = 0.15 + (index % 7) as f32 * 0.09;
@@ -2634,9 +3422,9 @@ mod tests {
                 ..VisualState::default()
             };
             state.set_stage_viewport(Some((0.0, 0.0, 320.0, 180.0)));
-            paint_scene(&canvas, &state, 1.0);
-            canvas.end();
-            let (_, _, _, pixels) = canvas.read_pixels().expect("CPU pixels");
+            let (_, pixels) = render_test_cpu(320, 180, |canvas| {
+                paint_scene(canvas, &state);
+            });
             let hash = pixels.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
                 (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
             });
@@ -2648,52 +3436,107 @@ mod tests {
     }
 
     #[test]
-    fn every_preset_renders_a_distinct_full_screen_background() {
-        let mut hashes = HashSet::new();
-        for preset in 0..PRESETS.len() {
-            let canvas = Canvas::new_cpu(160, 100, 1.0).expect("CPU canvas");
-            canvas
-                .begin_cpu(Some(rgba(0, 0, 0, 255)))
-                .expect("begin frame");
-            paint_scene(
-                &canvas,
-                &VisualState {
-                    width: 160.0,
-                    height: 100.0,
-                    elapsed: 2.25,
-                    preset,
-                    ..VisualState::default()
-                },
-                1.0,
-            );
-            canvas.end();
-            let (_, _, _, pixels) = canvas.read_pixels().expect("CPU pixels");
-            let hash = pixels.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-                (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    fn full_screen_shell_is_identical_for_every_preset() {
+        // The viewport-less window (every non-Visuals page) is one static
+        // gradient: the active preset must not leak its halo, lobes, or
+        // starfield tint into the shell. This test is the inverted form of
+        // the old assertion — distinctness is now the *bug*.
+        fn hash_of(preset: usize) -> u64 {
+            let (_, pixels) = render_test_cpu(160, 100, |canvas| {
+                paint_scene(
+                    canvas,
+                    &VisualState {
+                        width: 160.0,
+                        height: 100.0,
+                        elapsed: 2.25,
+                        preset,
+                        ..VisualState::default()
+                    },
+                );
             });
-            assert!(
-                hashes.insert(hash),
-                "preset {preset} duplicated another full-screen background"
+            pixels.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+            })
+        }
+
+        let reference = hash_of(0);
+        for preset in 0..SUBJECT_EFFECTS.len() {
+            assert_eq!(
+                reference,
+                hash_of(preset),
+                "preset {preset} leaked effects into the full-screen shell"
             );
         }
     }
 
     #[test]
-    fn isolated_stage_shell_uses_the_standard_diffuse_backdrop() {
+    fn window_without_a_stage_viewport_renders_only_the_static_shell() {
+        // Regression: the viewport-less path (every non-Visuals page) once
+        // routed the *stage* renderer across the whole window, leaking the
+        // subject's halo and the theme's ambient lobes into app pages.
+        // It must render the static shell and nothing else, whatever the
+        // theme, clock, or audio energy say.
+        fn render(state: &VisualState) -> Vec<u8> {
+            render_test_cpu(240, 140, |canvas| {
+                let local = state.clone();
+                paint_scene_with_materials(canvas, &local, None);
+            })
+            .1
+        }
+
+        let base = VisualState {
+            width: 240.0,
+            height: 140.0,
+            features: AudioFeatures {
+                energy: 0.7,
+                onset: 0.5,
+                ..AudioFeatures::default()
+            },
+            preset: 3, // Spectral Void: a strong central halo
+            ..VisualState::default()
+        };
+        let with_stage = {
+            let mut state = base.clone();
+            state.set_stage_viewport(Some((20.0, 20.0, 160.0, 90.0)));
+            state
+        };
+        // Sanity: with a viewport the stage visibly renders (show leaks in).
+        assert_ne!(render(&base), render(&with_stage));
+
+        // The viewport-less window is the static shell: time-invariant and
+        // feature-invariant across every preset.
+        let reference = render(&base);
+        assert_eq!(reference, render(&base));
+        let mut later = base.clone();
+        later.elapsed = base.elapsed + 41.0;
+        assert_eq!(reference, render(&later), "the shell must not move");
+        let mut loud = base.clone();
+        loud.features.energy = 1.0;
+        loud.features.onset = 1.0;
+        assert_eq!(reference, render(&loud), "the shell must not react");
+        for preset in 0..SUBJECT_EFFECTS.len() {
+            let mut themed = base.clone();
+            themed.preset = preset;
+            assert_eq!(
+                reference,
+                render(&themed),
+                "preset {preset} leaked effects into the shell"
+            );
+        }
+    }
+
+    #[test]
+    fn shell_behind_the_stage_is_static_and_without_effects() {
         fn render(state: &VisualState, shell: bool) -> Vec<u8> {
-            let canvas = Canvas::new_cpu(240, 140, 1.0).expect("CPU canvas");
-            canvas
-                .begin_cpu(Some(rgba(0, 0, 0, 255)))
-                .expect("begin frame");
-            let preset = PRESETS[state.preset % PRESETS.len()];
-            if shell {
-                draw_app_backdrop(&canvas, state, preset);
-            } else {
-                draw_backdrop(&canvas, state, preset);
-            }
-            canvas.end();
-            let (_, _, _, pixels) = canvas.read_pixels().expect("CPU pixels");
-            pixels.to_vec()
+            render_test_cpu(240, 140, |canvas| {
+                let preset = SUBJECT_EFFECTS[state.preset % SUBJECT_EFFECTS.len()];
+                if shell {
+                    draw_app_backdrop(canvas, state, preset);
+                } else {
+                    draw_backdrop(canvas, state, preset);
+                }
+            })
+            .1
         }
 
         let state = VisualState {
@@ -2707,7 +3550,20 @@ mod tests {
             ..VisualState::default()
         };
 
-        assert_eq!(render(&state, true), render(&state, false));
+        // The stage carries the show (starfield + ambience); the shell is a
+        // static night gradient and carries none of it.
+        assert_ne!(render(&state, true), render(&state, false));
+
+        // The shell is also time-invariant: no starfield drift, no motion.
+        let mut later = state.clone();
+        later.elapsed = state.elapsed + 37.0;
+        assert_eq!(render(&state, true), render(&later, true));
+
+        // And feature-invariant: audio cannot move the shell either.
+        let mut loud = state.clone();
+        loud.features.energy = 1.0;
+        loud.features.onset = 1.0;
+        assert_eq!(render(&state, true), render(&loud, true));
     }
 
     #[test]
@@ -2718,25 +3574,19 @@ mod tests {
         const VIEWPORT: (u16, u16, u16, u16) = (32, 10, 96, 80);
 
         fn render(state: &VisualState, shell_only: bool) -> (usize, Vec<u8>) {
-            let canvas = Canvas::new_cpu(
+            render_test_cpu(
                 u32::from(WIDTH) * u32::from(SCALE),
                 u32::from(HEIGHT) * u32::from(SCALE),
-                1.0,
+                |canvas| {
+                    canvas.scale(f32::from(SCALE), f32::from(SCALE));
+                    if shell_only {
+                        let preset = SUBJECT_EFFECTS[state.preset % SUBJECT_EFFECTS.len()];
+                        draw_app_backdrop(canvas, state, preset);
+                    } else {
+                        paint_scene(canvas, state);
+                    }
+                },
             )
-            .expect("CPU canvas");
-            canvas
-                .begin_cpu(Some(rgba(0, 0, 0, 255)))
-                .expect("begin frame");
-            canvas.scale(f32::from(SCALE), f32::from(SCALE));
-            if shell_only {
-                let preset = PRESETS[state.preset % PRESETS.len()];
-                draw_app_backdrop(&canvas, state, preset);
-            } else {
-                paint_scene(&canvas, state, f32::from(SCALE));
-            }
-            canvas.end();
-            let (_, _, stride, pixels) = canvas.read_pixels().expect("CPU pixels");
-            (stride as usize, pixels.to_vec())
         }
 
         let shell = VisualState {
@@ -2781,14 +3631,10 @@ mod tests {
     #[test]
     fn full_screen_background_matches_an_equal_sized_stage() {
         fn render(state: &VisualState) -> Vec<u8> {
-            let canvas = Canvas::new_cpu(240, 140, 1.0).expect("CPU canvas");
-            canvas
-                .begin_cpu(Some(rgba(0, 0, 0, 255)))
-                .expect("begin frame");
-            paint_scene(&canvas, state, 1.0);
-            canvas.end();
-            let (_, _, _, pixels) = canvas.read_pixels().expect("CPU pixels");
-            pixels.to_vec()
+            render_test_cpu(240, 140, |canvas| {
+                paint_scene(canvas, state);
+            })
+            .1
         }
 
         let full_screen = VisualState {
@@ -2818,7 +3664,18 @@ mod tests {
         let mut staged = full_screen.clone();
         staged.set_stage_viewport(Some((0.0, 0.0, 240.0, 140.0)));
 
-        assert_eq!(render(&full_screen), render(&staged));
+        // The shell no longer mirrors the stage: attaching a viewport of
+        // the same size still routes the show through the stage path, so
+        // the two must differ (starfield, subject halo, light lobes all
+        // live stage-side now).
+        assert_ne!(render(&full_screen), render(&staged));
+        // And the shell half stays the static gradient, not a mix.
+        let quiet = VisualState {
+            features: AudioFeatures::default(),
+            transition: 0.0,
+            ..full_screen.clone()
+        };
+        assert_eq!(render(&full_screen), render(&quiet));
     }
 
     #[test]
@@ -2899,20 +3756,16 @@ mod tests {
     #[test]
     fn off_window_light_source_contributes_only_its_visible_tail() {
         fn render(ambient: AmbientLayer) -> Vec<u8> {
-            let canvas = Canvas::new_cpu(180, 120, 1.0).expect("CPU canvas");
-            canvas
-                .begin_cpu(Some(rgba(0, 0, 0, 255)))
-                .expect("begin frame");
-            let state = VisualState {
-                width: 180.0,
-                height: 120.0,
-                ambient: Arc::new(ambient),
-                ..VisualState::default()
-            };
-            draw_backdrop(&canvas, &state, PRESETS[0]);
-            canvas.end();
-            let (_, _, _, pixels) = canvas.read_pixels().expect("CPU pixels");
-            pixels.to_vec()
+            render_test_cpu(180, 120, |canvas| {
+                let state = VisualState {
+                    width: 180.0,
+                    height: 120.0,
+                    ambient: Arc::new(ambient),
+                    ..VisualState::default()
+                };
+                draw_backdrop(canvas, &state, SUBJECT_EFFECTS[0]);
+            })
+            .1
         }
 
         let dark = render(AmbientLayer {
@@ -2938,35 +3791,31 @@ mod tests {
     #[test]
     fn ambient_shapes_and_rotation_produce_distinct_footprints() {
         fn render(shape: LightSourceShape, rotation: f32) -> Vec<u8> {
-            let canvas = Canvas::new_cpu(180, 120, 1.0).expect("CPU canvas");
-            canvas
-                .begin_cpu(Some(rgba(0, 0, 0, 255)))
-                .expect("begin frame");
-            let state = VisualState {
-                width: 180.0,
-                height: 120.0,
-                ambient: Arc::new(AmbientLayer {
-                    sources: vec![LightSource {
-                        x: 0.5,
-                        y: 0.5,
-                        radius: 0.22,
-                        shape,
-                        aspect: 2.8,
-                        rotation,
-                        intensity: 1.6,
-                        palette: LightPalette::Custom,
-                        hue: 0.58,
-                        audio_response: LightAudioResponse::None,
-                        ..LightSource::default()
-                    }],
-                    ..AmbientLayer::default()
-                }),
-                ..VisualState::default()
-            };
-            draw_backdrop(&canvas, &state, PRESETS[0]);
-            canvas.end();
-            let (_, _, _, pixels) = canvas.read_pixels().expect("CPU pixels");
-            pixels.to_vec()
+            render_test_cpu(180, 120, |canvas| {
+                let state = VisualState {
+                    width: 180.0,
+                    height: 120.0,
+                    ambient: Arc::new(AmbientLayer {
+                        sources: vec![LightSource {
+                            x: 0.5,
+                            y: 0.5,
+                            radius: 0.22,
+                            shape,
+                            aspect: 2.8,
+                            rotation,
+                            intensity: 1.6,
+                            palette: LightPalette::Custom,
+                            hue: 0.58,
+                            audio_response: LightAudioResponse::None,
+                            ..LightSource::default()
+                        }],
+                        ..AmbientLayer::default()
+                    }),
+                    ..VisualState::default()
+                };
+                draw_backdrop(canvas, &state, SUBJECT_EFFECTS[0]);
+            })
+            .1
         }
 
         let circle = render(LightSourceShape::Circle, 0.0);
@@ -2982,29 +3831,25 @@ mod tests {
     #[test]
     fn disabled_subject_leaves_custom_ambient_independent_of_subject_effect() {
         fn render(preset: usize) -> Vec<u8> {
-            let canvas = Canvas::new_cpu(180, 120, 1.0).expect("CPU canvas");
-            canvas
-                .begin_cpu(Some(rgba(0, 0, 0, 255)))
-                .expect("begin frame");
-            let state = VisualState {
-                width: 180.0,
-                height: 120.0,
-                preset,
-                subject_enabled: false,
-                ambient: Arc::new(AmbientLayer {
-                    sources: vec![LightSource {
-                        palette: LightPalette::Custom,
-                        hue: 0.12,
-                        ..LightSource::default()
-                    }],
-                    ..AmbientLayer::default()
-                }),
-                ..VisualState::default()
-            };
-            draw_stage(&canvas, &state, PRESETS[preset]);
-            canvas.end();
-            let (_, _, _, pixels) = canvas.read_pixels().expect("CPU pixels");
-            pixels.to_vec()
+            render_test_cpu(180, 120, |canvas| {
+                let state = VisualState {
+                    width: 180.0,
+                    height: 120.0,
+                    preset,
+                    subject_enabled: false,
+                    ambient: Arc::new(AmbientLayer {
+                        sources: vec![LightSource {
+                            palette: LightPalette::Custom,
+                            hue: 0.12,
+                            ..LightSource::default()
+                        }],
+                        ..AmbientLayer::default()
+                    }),
+                    ..VisualState::default()
+                };
+                draw_stage(canvas, &state, SUBJECT_EFFECTS[preset]);
+            })
+            .1
         }
 
         assert_eq!(render(0), render(4));
@@ -3013,40 +3858,36 @@ mod tests {
     #[test]
     fn subject_and_ambient_layers_can_be_disabled_independently() {
         fn render(subject_enabled: bool, light_enabled: bool) -> Vec<u8> {
-            let canvas = Canvas::new_cpu(180, 120, 1.0).expect("CPU canvas");
-            canvas
-                .begin_cpu(Some(rgba(0, 0, 0, 255)))
-                .expect("begin frame");
-            let state = VisualState {
-                width: 180.0,
-                height: 120.0,
-                elapsed: 2.6,
-                subject_enabled,
-                preset: 6,
-                features: AudioFeatures {
-                    energy: 0.72,
-                    bass: 0.63,
-                    mid: 0.48,
-                    treble: 0.57,
-                    spectrum: [0.44; SPECTRUM_BANDS],
-                    ..AudioFeatures::default()
-                },
-                ambient: Arc::new(AmbientLayer {
-                    enabled: light_enabled,
-                    sources: vec![LightSource {
-                        palette: LightPalette::Custom,
-                        hue: 0.15,
-                        audio_response: LightAudioResponse::None,
-                        ..LightSource::default()
-                    }],
-                    ..AmbientLayer::default()
-                }),
-                ..VisualState::default()
-            };
-            draw_stage(&canvas, &state, PRESETS[state.preset]);
-            canvas.end();
-            let (_, _, _, pixels) = canvas.read_pixels().expect("CPU pixels");
-            pixels.to_vec()
+            render_test_cpu(180, 120, |canvas| {
+                let state = VisualState {
+                    width: 180.0,
+                    height: 120.0,
+                    elapsed: 2.6,
+                    subject_enabled,
+                    preset: 6,
+                    features: AudioFeatures {
+                        energy: 0.72,
+                        bass: 0.63,
+                        mid: 0.48,
+                        treble: 0.57,
+                        spectrum: [0.44; SPECTRUM_BANDS],
+                        ..AudioFeatures::default()
+                    },
+                    ambient: Arc::new(AmbientLayer {
+                        enabled: light_enabled,
+                        sources: vec![LightSource {
+                            palette: LightPalette::Custom,
+                            hue: 0.15,
+                            audio_response: LightAudioResponse::None,
+                            ..LightSource::default()
+                        }],
+                        ..AmbientLayer::default()
+                    }),
+                    ..VisualState::default()
+                };
+                draw_stage(canvas, &state, SUBJECT_EFFECTS[state.preset]);
+            })
+            .1
         }
 
         let base = render(false, false);
@@ -3081,8 +3922,8 @@ mod tests {
                 .iter()
                 .map(MaterialAnchor::from)
                 .collect(),
-            preset_accent: PRESETS[2].accent,
-            preset_secondary: PRESETS[2].secondary,
+            preset_accent: SUBJECT_EFFECTS[2].accent,
+            preset_secondary: SUBJECT_EFFECTS[2].secondary,
         }
     }
 
@@ -3106,8 +3947,9 @@ mod tests {
         assert_ne!(caustics, aurora);
         assert_ne!(aurora, nebula);
         for material in [&watercolor, &caustics, &aurora, &nebula] {
-            assert!(material.chunks_exact(4).any(|pixel| pixel[3] > 0));
-            for pixel in material.chunks_exact(4) {
+            let pixels = material.as_chunks::<4>().0;
+            assert!(pixels.iter().any(|pixel| pixel[3] > 0));
+            for pixel in pixels {
                 assert!(pixel[0] <= pixel[3]);
                 assert!(pixel[1] <= pixel[3]);
                 assert!(pixel[2] <= pixel[3]);
@@ -3166,6 +4008,41 @@ mod tests {
         assert!(visible.energy > attacked * 0.85);
     }
 
+    /// The motion clock must stay well-conditioned after marathon sessions.
+    /// An unwrapped f32 accumulator at 60 fps loses its per-frame delta to
+    /// quantization within hours (ULP at 10^4 s ≈ 10^-3 s, comparable to a
+    /// whole frame step), freezing the stage. Wrapping at TAU keeps the
+    /// accumulator small forever, so the per-frame phase delta stays exact.
+    #[test]
+    fn elapsed_clock_stays_conditioned_over_long_sessions() {
+        let default_stage = VisualStage::default();
+        let mut state = VisualState::default();
+        let frame = 1.0_f32 / 60.0;
+        // 30 simulated days of 60 fps frames — far beyond any real session.
+        for _ in 0..(60 * 60 * 24 * 30) {
+            state.update(
+                frame,
+                1280.0,
+                800.0,
+                true,
+                0.5,
+                AudioFeatures::default(),
+                &default_stage,
+            );
+        }
+        // Phase resolution: the largest multiplier used by any consumer (~7x)
+        // must still resolve a single frame step with two orders of magnitude
+        // of headroom in the f32 mantissa.
+        let ulp = state.elapsed.next_up() - state.elapsed;
+        let frame_phase_step = frame * state.tuning.motion * 7.0;
+        assert!(
+            frame_phase_step > ulp * 100.0,
+            "phase quantized: step={frame_phase_step} ulp={ulp} elapsed={}",
+            state.elapsed
+        );
+        assert!(state.elapsed >= 0.0 && state.elapsed < std::f32::consts::TAU);
+    }
+
     #[test]
     fn animation_frames_stop_only_after_motion_settles() {
         let mut state = VisualState::default();
@@ -3185,6 +4062,8 @@ mod tests {
         state.transition = 0.0;
         assert!(!state.needs_animation_frame());
 
+        // Ambient drift alone must not keep rendering alive while paused;
+        // it only rides along while playback already demands frames.
         state.ambient = Arc::new(AmbientLayer {
             sources: vec![LightSource {
                 drift: 0.02,
@@ -3192,7 +4071,7 @@ mod tests {
             }],
             ..AmbientLayer::default()
         });
-        assert!(state.needs_animation_frame());
+        assert!(!state.needs_animation_frame());
 
         state.ambient = Arc::new(AmbientLayer {
             field: LightMaterial {
@@ -3203,6 +4082,9 @@ mod tests {
             sources: Vec::new(),
             ..AmbientLayer::default()
         });
+        assert!(!state.needs_animation_frame());
+
+        state.playing = true;
         assert!(state.needs_animation_frame());
     }
 
@@ -3267,5 +4149,127 @@ mod tests {
         metric.update(0.0, 0.0, 3.0, 6.0, 0.05);
         let second_drop = before_second_drop - metric.level;
         assert!(second_drop > first_drop);
+    }
+
+    /// Stage ticks with quiet features must not claim pixel changes: this is
+    /// what lets a cadence-capped host skip presenting in-between frames.
+    #[test]
+    fn quiet_playing_stage_reports_unchanged_content() {
+        let stage_config = VisualStage::default();
+        let mut owned = VisualState::default();
+        let silence = AudioFeatures::default();
+        // First update: the playing flip (false → true) is an exact change.
+        owned.update(1.0 / 30.0, 1280.0, 800.0, true, 0.0, silence, &stage_config);
+        assert!(
+            owned.content_changed(),
+            "playing flip on first tick must flag a change"
+        );
+        // Steady state: identical quiet inputs, nothing exact changes and
+        // the drift counter sits two ticks below its refresh deadline.
+        owned.drift_since_change = REFRESH_MIN_INTERVAL - 2.0 * (1.0 / 30.0);
+        owned.update(1.0 / 30.0, 1280.0, 800.0, true, 0.0, silence, &stage_config);
+        assert!(
+            !owned.content_changed(),
+            "quiet steady-state tick reported a change"
+        );
+    }
+
+    /// Audible feature movement above the noise floor must flag content
+    /// changes so hosts present those stage ticks.
+    #[test]
+    fn loud_feature_movement_reports_content_change() {
+        let stage_config = VisualStage::default();
+        let mut owned = VisualState::default();
+        let loud = AudioFeatures {
+            energy: 0.9,
+            rms: 0.4,
+            peak: 0.95,
+            onset: 0.8,
+            ..AudioFeatures::default()
+        };
+        owned.update(1.0 / 30.0, 1280.0, 800.0, true, 0.0, loud, &stage_config);
+        // Nudge the target well past FEATURE_EPSILON and let the smoothed
+        // envelope cross the threshold.
+        let louder = AudioFeatures {
+            energy: 1.0,
+            rms: 0.5,
+            peak: 1.0,
+            onset: 0.9,
+            ..loud
+        };
+        owned.update(1.0 / 30.0, 1280.0, 800.0, true, 0.0, louder, &stage_config);
+        assert!(
+            owned.content_changed(),
+            "loud envelope movement did not flag content change"
+        );
+    }
+
+    /// The bounded-drift safety net must force periodic refreshes even when
+    /// every audio signal stays silent, capping skipped-present error.
+    #[test]
+    fn drift_safety_net_forces_periodic_refresh() {
+        let stage_config = VisualStage::default();
+        let mut owned = VisualState::default();
+        let silence = AudioFeatures::default();
+        owned.update(1.0 / 30.0, 1280.0, 800.0, true, 0.0, silence, &stage_config);
+        // Park just under the refresh interval, then step across it.
+        owned.drift_since_change = REFRESH_MIN_INTERVAL - 2.0 * (1.0 / 30.0);
+        owned.update(1.0 / 30.0, 1280.0, 800.0, true, 0.0, silence, &stage_config);
+        assert!(
+            !owned.content_changed(),
+            "pre-deadline tick flagged a change"
+        );
+        owned.update(1.0 / 30.0, 1280.0, 800.0, true, 0.0, silence, &stage_config);
+        assert!(
+            owned.content_changed(),
+            "safety net failed to force a refresh at the deadline"
+        );
+        assert!(
+            owned.drift_since_change.abs() < f32::EPSILON,
+            "counter not reset"
+        );
+    }
+
+    /// Resizes and play/pause flips are exact-change signals: they must
+    /// present immediately regardless of envelope thresholds.
+    #[test]
+    fn resize_and_playback_flips_always_flag_changes() {
+        let stage_config = VisualStage::default();
+        let mut owned = VisualState::default();
+        let silence = AudioFeatures::default();
+        owned.update(
+            1.0 / 30.0,
+            1280.0,
+            800.0,
+            false,
+            0.0,
+            silence,
+            &stage_config,
+        );
+        owned.drift_since_change = 0.0;
+        owned.update(
+            1.0 / 30.0,
+            1280.5,
+            800.0,
+            false,
+            0.0,
+            silence,
+            &stage_config,
+        );
+        assert!(owned.content_changed(), "resize did not flag a change");
+        owned.drift_since_change = 0.0;
+        owned.update(1.0 / 30.0, 1280.5, 800.0, true, 0.0, silence, &stage_config);
+        assert!(owned.content_changed(), "play flip did not flag a change");
+        owned.drift_since_change = REFRESH_MIN_INTERVAL;
+        owned.update(
+            1.0 / 30.0,
+            1280.5,
+            800.0,
+            false,
+            0.0,
+            silence,
+            &stage_config,
+        );
+        assert!(owned.content_changed(), "pause flip did not flag a change");
     }
 }

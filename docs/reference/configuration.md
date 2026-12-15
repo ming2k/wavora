@@ -104,7 +104,7 @@ properties, and the pre-version-9 migration are listed in the
         "intensity": 1.0,
         "motion": 1.0,
         "depth": 1.0,
-        "glow": 0.9
+        "glow": 1.0
       }
     },
     "ambient": {

@@ -267,7 +267,13 @@ fn goertzel_spectrum(samples: &[f32], sample_rate: f32) -> [f32; SPECTRUM_BANDS]
 }
 
 fn normalize_db(decibels: f32) -> f32 {
-    ((decibels + 60.0) / 54.0).clamp(0.0, 1.0)
+    // Typical mastered music sits at −45…−25 dBFS per band; the former
+    // (db + 60) / 54 window mapped that to just 0.28–0.65 while every
+    // visual alpha coefficient was tuned for band ≈ 1.0 at peaks, so the
+    // audio-reactive layers never reached their designed brightness.
+    // Widening the floor to −78 dB puts typical material in the upper half
+    // and lets peaks hit ~1.0.
+    ((decibels + 78.0) / 60.0).clamp(0.0, 1.0)
 }
 
 #[allow(clippy::cast_precision_loss)]

@@ -1,10 +1,9 @@
-//! Relay Optics Iris development rpaths to this crate's test and example
-//! binaries. Installed system libraries need no entry; custom prefixes and
-//! sibling Meson build trees are published by Iris as `links` metadata.
+//! Relay Optics development rpaths to `wavora-ui`'s test binaries.
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=DEP_IRIS_RS_RPATHS");
-    let Ok(rpaths) = std::env::var("DEP_IRIS_RS_RPATHS") else {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=DEP_OPTICS_APP_RS_RPATHS");
+    let Ok(rpaths) = std::env::var("DEP_OPTICS_APP_RS_RPATHS") else {
         return;
     };
     let dirs: Vec<&str> = rpaths.split(';').filter(|path| !path.is_empty()).collect();
@@ -12,7 +11,9 @@ fn main() {
         return;
     }
 
-    println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
+    }
     for dir in dirs {
         println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
     }

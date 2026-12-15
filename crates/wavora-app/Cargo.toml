@@ -1,0 +1,38 @@
+[package]
+name = "wavora-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Headless application state and business logic for Wavora"
+
+[dependencies]
+crossbeam-channel.workspace = true
+directories = "6.0.0"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+wavora-domain.workspace = true
+wavora-i18n.workspace = true
+wavora-library.workspace = true
+wavora-media.workspace = true
+wavora-visuals.workspace = true
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+wildcard_imports = "allow"
+too_many_lines = "allow"
+too_many_arguments = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+implicit_hasher = "allow"

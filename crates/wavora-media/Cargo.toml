@@ -12,15 +12,17 @@ blake3.workspace = true
 crossbeam-channel.workspace = true
 gstreamer = "0.25.2"
 gstreamer-app = "0.25.2"
+image.workspace = true
+notify = "8.2.0"
+quick-xml.workspace = true
 rodio = { version = "0.22.2", default-features = false, features = ["symphonia-all"] }
 rusty-chromaprint.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 symphonia.workspace = true
 thiserror.workspace = true
 walkdir.workspace = true
 wavora-audio-analysis.workspace = true
-wavora-core.workspace = true
+wavora-domain.workspace = true
 
 [lints.rust]
 unsafe_code = "deny"
@@ -30,3 +32,7 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
 too_many_lines = "allow"
+
+# Only used for the scan-worker priority demotion (nice + ioprio).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

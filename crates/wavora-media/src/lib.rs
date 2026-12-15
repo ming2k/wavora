@@ -1,17 +1,30 @@
 //! Media services for Wavora.
+//!
+//! [`SUPPORTED_AUDIO_EXTENSIONS`] and [`SUPPORTED_AUDIO_MIME_TYPES`] are the
+//! single source of truth for which audio formats Wavora claims to open.
+//! The .desktop registration and the reference docs must stay derived from
+//! them; `tests/packaging_sync.rs` and `scripts/check-packaging-sync.sh`
+//! fail the build on drift.
 
 mod artwork;
 mod audio;
 mod library;
 mod lyrics;
+mod scan;
+mod stretcher;
 mod uri;
+mod watcher;
 
-pub use artwork::{ArtworkData, load_artwork};
+pub use artwork::{ArtworkData, artwork_hash, extract_thumbnail, load_artwork};
 pub use audio::{AudioController, AudioError, AudioEvent};
 pub use library::{
     AcousticFingerprint, CachedAudioEvidence, FileIdentity, LibraryEvent, LibraryScanner,
-    ScannedTrack, acoustic_fingerprints_match, is_supported_audio,
+    SUPPORTED_AUDIO_EXTENSIONS, SUPPORTED_AUDIO_MIME_TYPES, ScannedTrack,
+    acoustic_fingerprints_match, is_supported_audio, mime_type_for_extension,
+    mime_types_for_extension,
 };
 pub use lyrics::{LoadedLyrics, LyricsLoadError, load_sidecar_lyrics, lyric_sidecar_paths};
+pub use scan::{ScanRoot, ScanScope};
+pub use stretcher::{MAX_SPEED, MIN_SPEED, TimeStretcher};
 pub use uri::{file_uri_to_path, path_to_file_uri};
 pub use wavora_audio_analysis::{AudioFeatures, SPECTRUM_BANDS};

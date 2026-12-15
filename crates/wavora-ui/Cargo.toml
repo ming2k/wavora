@@ -5,10 +5,23 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Wavora design tokens and composable Iris UI recipes"
+description = "Optics interface presentation, widgets, and frame rendering for Wavora"
 
 [dependencies]
-iris.workspace = true
+image.workspace = true
+optics-app.workspace = true
+optics-gfx.workspace = true
+optics-ui.workspace = true
+optics-window.workspace = true
+roxmltree.workspace = true
+svgtypes.workspace = true
+thiserror.workspace = true
+wavora-app.workspace = true
+wavora-domain.workspace = true
+wavora-i18n.workspace = true
+wavora-library.workspace = true
+wavora-media.workspace = true
+wavora-visuals.workspace = true
 
 [lints.rust]
 unsafe_code = "deny"
@@ -17,3 +30,10 @@ unsafe_code = "deny"
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
+wildcard_imports = "allow"
+too_many_lines = "allow"
+too_many_arguments = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"

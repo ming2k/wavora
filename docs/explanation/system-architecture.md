@@ -11,7 +11,7 @@ For the exact crate responsibilities and dependency direction, use the
 
 ## Boundary Model
 
-The interface runs on the Iris main thread. It owns application state and
+The interface runs on the Optics host thread. It owns application state and
 sends commands to dedicated audio and library workers. Those workers return
 events and observations that the application can incorporate on the next UI
 frame.
@@ -23,14 +23,14 @@ user input ──> application state ──> audio worker ──> native audio o
                     │                              │
                     ├─> library worker             └─> visual snapshot
                     │         │                              │
-                    │         └─> media catalog              └─> paint callback
+                    │         └─> media catalog              └─> record callback
                     │
                     └─> preferences
 ```
 
 This arrangement keeps ownership clear. The interface does not own a
-decoder or scanner, the audio worker does not access Lens or Flux, and
-the visual layer does not depend on the media layer.
+decoder or scanner, the audio worker does not access the UI or the gfx
+canvas, and the visual layer does not depend on the media layer.
 
 ## Playback and Analysis
 
@@ -84,21 +84,22 @@ match is unambiguous.
 
 The application publishes a lightweight visual snapshot containing audio
 features, subject/ambient state, tuning, artwork handle, and the
-logical-pixel stage viewport. The Flux paint callback reads only that
+logical-pixel stage viewport. The gfx record callback reads only that
 snapshot, so it does not lock application state while drawing.
 
 The local viewport excludes the control rail from subject effects and
 keeps stage coordinates independent of device scale. Table rendering follows
-the same separation: Lens virtualizes visible rows and clips the header, body,
-and individual cells, while Iris normalizes the platform scroll axis at the
-Wayland boundary.
+the same separation: `optics-ui` virtualizes visible rows and clips the
+header, body, and individual cells, while the Optics window layer normalizes
+the platform scroll axis at the Wayland boundary.
 
 General-purpose graphics and interface capabilities belong to Optics. Wavora
-combines them through `wavora-ui`, an internal product-level layer containing
-design tokens, theme recipes, and stateless component compositions. The
-application retains page orchestration, presentation state, and product
-behavior. This prevents application requirements from leaking into reusable
-Optics primitives while keeping Wavora's repeated visual rules consistent.
+organizes them in `wavora-ui`, a dedicated presentation crate containing
+design tokens, theme recipes, stateless component compositions (`ui_widgets`),
+and page surfaces (`ui/`). Headless business logic, state machines, and
+persistence live in `wavora-app`, keeping presentation decoupled from application
+behavior. This prevents UI framework dependencies from leaking into headless
+player and catalog operations while allowing UI presentation to evolve independently.
 
 ## Persistence
 

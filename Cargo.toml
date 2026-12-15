@@ -1,8 +1,9 @@
 [workspace]
 members = [
     ".",
+    "crates/wavora-app",
     "crates/wavora-audio-analysis",
-    "crates/wavora-core",
+    "crates/wavora-domain",
     "crates/wavora-i18n",
     "crates/wavora-library",
     "crates/wavora-media",
@@ -21,16 +22,29 @@ repository = "https://github.com/ming2k/wavora"
 [workspace.dependencies]
 crossbeam-channel = "0.5.15"
 blake3 = "1.8.5"
-# Optics graphics stack (Iris / Lens / Flux). Pinned to a commit on
-# https://github.com/ming2k/optics so any consumer can build without a
-# sibling optics checkout. The native C libraries still have to be
-# installed separately (see README → Build); these git deps only pull in
-# the Rust `-rs` bindings, which locate libiris/liblens/libflux via
-# pkg-config at build time.
-flux = { git = "https://github.com/ming2k/optics.git", rev = "89dad5122d1081b7a213fa03738fab9c95dfb0c8", package = "flux" }
+# Optics graphics stack (`optics-app` / `optics-window` / `optics-ui` / `optics-gfx`).
+# Canonical and production builds statically link the Optics archives by default
+# via the `static` Cargo feature so shipped binaries carry no runtime dependency
+# on a pre-1.0 Optics SONAME. System libraries (libc, Vulkan loader, Wayland
+# client, font stack) stay dynamically linked in all modes.
+#
+# A linked development worktree copies `.cargo/optics-local.toml` to
+# `.cargo/config.toml`, which patches every Optics crate to the sibling
+# `../optics/crates/*` checkout and sets `OPTICS_DYNAMIC = "1"` for fast
+# shared-library iteration. Pass `OPTICS_DYNAMIC=0` to verify static linking.
+#
+# Only the safe wrappers are declared here. Raw FFI reaches the C surface
+# through each wrapper's documented `sys` re-export (`optics_ui::sys`), so the
+# `-sys` crates and the `static` feature wiring stay owned by the wrapper the
+# code actually calls.
+optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.108", features = ["static"] }
+optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.108", features = ["static"] }
+optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.108", features = ["static"] }
+optics-window = { git = "https://github.com/ming2k/optics", tag = "v0.0.108", features = ["static"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
-iris = { git = "https://github.com/ming2k/optics.git", rev = "89dad5122d1081b7a213fa03738fab9c95dfb0c8", package = "iris" }
-lens = { git = "https://github.com/ming2k/optics.git", rev = "89dad5122d1081b7a213fa03738fab9c95dfb0c8", package = "lens" }
+roxmltree = "0.21"
+svgtypes = "0.16"
+quick-xml = "0.42.0"
 rusqlite = { version = "0.40.1", default-features = false, features = ["bundled"] }
 rusty-chromaprint = "=0.3.0"
 serde = { version = "1.0.228", features = ["derive"] }
@@ -39,8 +53,9 @@ symphonia = { version = "0.5.5", default-features = false, features = ["flac", "
 thiserror = "2.0.18"
 uuid = { version = "1.23.5", features = ["serde", "v4"] }
 walkdir = "2.5.0"
+wavora-app = { path = "crates/wavora-app" }
 wavora-audio-analysis = { path = "crates/wavora-audio-analysis" }
-wavora-core = { path = "crates/wavora-core" }
+wavora-domain = { path = "crates/wavora-domain" }
 wavora-i18n = { path = "crates/wavora-i18n" }
 wavora-library = { path = "crates/wavora-library" }
 wavora-media = { path = "crates/wavora-media" }
@@ -57,20 +72,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-directories = "6.0.0"
-flux.workspace = true
-image.workspace = true
-iris.workspace = true
-lens.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
-wavora-core.workspace = true
-wavora-i18n.workspace = true
-wavora-library.workspace = true
-wavora-media.workspace = true
+optics-app.workspace = true
+wavora-app.workspace = true
 wavora-ui.workspace = true
-wavora-visuals.workspace = true
 
 [profile.release]
 lto = "thin"
@@ -84,4 +88,7 @@ unsafe_code = "deny"
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
+# `src/app/*` and `src/ui/*` deliberately share one import block declared in
+# their `mod.rs`; feature modules reach it via `use super::*`.
+wildcard_imports = "allow"
 too_many_lines = "allow"

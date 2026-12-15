@@ -1,0 +1,494 @@
+use crate::artwork::{ArtworkCache, ArtworkGallery, configure_artwork_catalog};
+use crate::ui::icons::Icons;
+use optics_app::{Application, Config, DevtoolsMode, RecordHost, StartHost, StopHost};
+use optics_ui::{TextBuf, key};
+use optics_window::{record_mark_static, request_animation_frame, request_frame_skip_render};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use thiserror::Error;
+use wavora_app::{
+    App, AppError, PersistenceStore, PlaylistDisplay, PresentationDecision, ShortcutAction, View,
+    VisualStage, command_line_paths, command_line_preset, command_line_view,
+};
+use wavora_i18n::{Key, text};
+use wavora_visuals::{VisualRenderer, shared_state};
+
+#[derive(Debug, Error)]
+pub enum UiError {
+    #[error(transparent)]
+    App(#[from] AppError),
+    #[error(
+        "the linked {library} is {found}, but this build needs Optics {}.{}.{} or newer. \
+         Rebuild and install the Optics release `Cargo.toml` pins, then check \
+         `pkg-config --modversion optics-window optics-ui optics-gfx`",
+        MINIMUM_LINKED_OPTICS.0,
+        MINIMUM_LINKED_OPTICS.1,
+        MINIMUM_LINKED_OPTICS.2
+    )]
+    OpticsTooOld {
+        library: &'static str,
+        found: String,
+    },
+    #[error(transparent)]
+    Persistence(#[from] wavora_app::PersistenceError),
+    #[error(transparent)]
+    Window(#[from] optics_app::RunError),
+}
+
+/// Oldest Optics release this host can *run* against.
+///
+/// `v0.0.96` replaced the `optics_app_opts.inspector` flag with the
+/// `devtools` policy enum (ADR-0195), so the options struct this binary embeds
+/// has a different layout: an older `liboptics_app` would read the activation
+/// policy out of the wrong bytes.
+const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 96);
+
+/// Whether a linked Optics version can stand in for the pinned one.
+#[must_use]
+fn optics_version_supported(version: (u32, u32, u32)) -> bool {
+    version.0 == MINIMUM_LINKED_OPTICS.0 && version >= MINIMUM_LINKED_OPTICS
+}
+
+/// Parses `major.minor.patch`, the only spelling the Optics libraries report.
+fn parse_optics_version(text: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = text.trim().split('.');
+    let mut part = || parts.next()?.parse::<u32>().ok();
+    let version = (part()?, part()?, part()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(version)
+}
+
+/// Refuses to start on an Optics older than [`MINIMUM_LINKED_OPTICS`].
+fn require_supported_optics() -> Result<(), UiError> {
+    for (library, version) in [
+        ("liboptics_window", optics_window::version()),
+        ("liboptics_ui", optics_ui::version()),
+        ("liboptics_gfx", optics_gfx::version()),
+    ] {
+        if !parse_optics_version(version).is_some_and(optics_version_supported) {
+            return Err(UiError::OpticsTooOld {
+                library,
+                found: version.to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Maps a pressed key to a transport action.
+#[must_use]
+pub fn shortcut_action(k: i32) -> Option<ShortcutAction> {
+    const KEY_SPACE: i32 = b' ' as i32;
+    const KEY_MUTE: i32 = b'm' as i32;
+    const KEY_FAVORITE: i32 = b'f' as i32;
+    const KEY_SPEED_DOWN: i32 = b'[' as i32;
+    const KEY_SPEED_UP: i32 = b']' as i32;
+    match k {
+        KEY_SPACE => Some(ShortcutAction::TogglePlayback),
+        key::LEFT => Some(ShortcutAction::Previous),
+        key::RIGHT => Some(ShortcutAction::Next),
+        key::UP => Some(ShortcutAction::VolumeUp),
+        key::DOWN => Some(ShortcutAction::VolumeDown),
+        KEY_MUTE => Some(ShortcutAction::ToggleMute),
+        KEY_FAVORITE => Some(ShortcutAction::ToggleFavorite),
+        KEY_SPEED_DOWN => Some(ShortcutAction::CyclePlaybackSpeedReverse),
+        KEY_SPEED_UP => Some(ShortcutAction::CyclePlaybackSpeed),
+        key::ESCAPE => Some(ShortcutAction::LeaveVisualStage),
+        _ => None,
+    }
+}
+
+/// The runtime `DevTools` activation policy (Optics ADR-0195).
+///
+/// `Config::inspector` and its built-in `F12` binding were deleted; the
+/// replacement is a policy, and the platform shortcut (`Ctrl+Shift+I`, or
+/// `Cmd+Option+I` on macOS) belongs to `liboptics_app`. Optics compiles
+/// `DevTools` out of release builds, so the host only chooses *activation*:
+/// a debug host is the build a developer runs, so the shortcut is live
+/// immediately, while a release host defers to the operator
+/// (`OPTICS_DEVTOOLS=1` or `=open`) if it was linked against an Optics built
+/// with `-Ddevtools=enabled`.
+const fn devtools_mode() -> DevtoolsMode {
+    if cfg!(debug_assertions) {
+        DevtoolsMode::On
+    } else {
+        DevtoolsMode::Env
+    }
+}
+
+/// Starts Wavora and runs the Optics event loop until the window closes.
+///
+/// # Errors
+///
+/// Returns [`UiError::OpticsTooOld`] when the linked Optics libraries are older
+/// than [`MINIMUM_LINKED_OPTICS`], and otherwise when configuration storage,
+/// worker creation, or the platform window/event loop cannot be initialized.
+pub fn run() -> Result<(), UiError> {
+    require_supported_optics()?;
+    let store = PersistenceStore::discover()?;
+    let (persistent, recovered_files) = store.load_resilient()?;
+    let paths = command_line_paths();
+    let requested_view = command_line_view();
+    let requested_preset = command_line_preset();
+    let visuals = shared_state(&persistent.config.visual_stage);
+    let paint_visuals = visuals.clone();
+    let mut app = App::new(
+        persistent.config,
+        persistent.state,
+        persistent.user_data,
+        store,
+        &paths,
+        visuals,
+    )?;
+    app.set_animation_callback(request_animation_frame);
+    if let Some(view) = requested_view {
+        app.view = view;
+    }
+    if let Some(preset) = requested_preset {
+        let theme = VisualStage::theme_index_for_effect(preset);
+        app.apply_visual_theme(theme);
+    }
+    if !recovered_files.is_empty() {
+        let backups = recovered_files
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        app.set_toast(
+            format!(
+                "{} {}",
+                text(app.language, Key::RestorePersistence),
+                backups
+            ),
+            true,
+        );
+    }
+    // Wavora paints its own palette every frame; the window follows the
+    // desktop scheme so `Application::prefers_dark` stays live for the
+    // "System" appearance.
+    let window = Config::new("Wavora — local audio space")?
+        .app_id("io.github.ming2k.Wavora")?
+        .size(1380, 860)
+        .devtools(devtools_mode());
+    configure_artwork_catalog(app.catalog_path());
+    let artwork = Rc::new(RefCell::new(ArtworkCache::default()));
+    let build_artwork = Rc::clone(&artwork);
+    let paint_artwork = Rc::clone(&artwork);
+    let playlist_artwork = Rc::new(RefCell::new(ArtworkGallery::default()));
+    let build_playlist_artwork = Rc::clone(&playlist_artwork);
+    let queue_artwork = Rc::new(RefCell::new(ArtworkGallery::default()));
+    let build_queue_artwork = Rc::clone(&queue_artwork);
+    // Album covers are drawn as large cards, so they decode at a higher size.
+    let album_artwork = Rc::new(RefCell::new(ArtworkGallery::<u64>::with_texture_size(384)));
+    let build_album_artwork = Rc::clone(&album_artwork);
+    let stop_album_artwork = Rc::clone(&album_artwork);
+    let stop_audio = app.audio_handle().clone();
+    let stop_artwork = Rc::clone(&artwork);
+    let stop_playlist_artwork = Rc::clone(&playlist_artwork);
+    let stop_queue_artwork = Rc::clone(&queue_artwork);
+    let visual_renderer = Rc::new(RefCell::new(VisualRenderer::default()));
+    let build_visual_renderer = Rc::clone(&visual_renderer);
+    let paint_visual_renderer = Rc::clone(&visual_renderer);
+    let stop_visual_renderer = Rc::clone(&visual_renderer);
+    let build_visuals = paint_visuals.clone();
+    // Device-backed texture uploads happen in the build callback using the
+    // borrowed device from `on_start`, and are released in `on_stop` before
+    // Optics destroys the device.
+    let optics_device = Rc::new(RefCell::new(None::<optics_gfx::Device>));
+    let start_device = Rc::clone(&optics_device);
+    let build_device = Rc::clone(&optics_device);
+    let stop_device = Rc::clone(&optics_device);
+    let app_icons = Rc::new(Cell::new(Icons::EMPTY));
+    let start_icons = Rc::clone(&app_icons);
+    let build_icons = Rc::clone(&app_icons);
+    let stop_icons = Rc::clone(&app_icons);
+    let log_presents = std::env::var_os("WAVORA_LOG_PRESENTS").is_some_and(|v| v != "0");
+    let presents_counter = Arc::new(AtomicU64::new(0));
+    if log_presents {
+        let counter = Arc::clone(&presents_counter);
+        let _ = std::thread::Builder::new()
+            .name("wavora-present-report".into())
+            .spawn(move || {
+                let mut previous = 0_u64;
+                loop {
+                    std::thread::sleep(Duration::from_secs(5));
+                    let total = counter.load(Ordering::Relaxed);
+                    let delta = total - previous;
+                    previous = total;
+                    eprintln!(
+                        "[wavora] presents last 5s: {delta} (~{} fps), total {total}",
+                        delta / 5
+                    );
+                }
+            });
+    }
+
+    let mut search_buf = TextBuf::new(256, &app.search);
+    let mut playlist_name_buf = TextBuf::new(128, &app.playlist_name);
+
+    Application::builder(window)
+        .on_start(move |host: StartHost| {
+            let mut ui = host.ui();
+            start_icons.set(Icons::register(&mut ui));
+            *start_device.borrow_mut() = Some(host.optics_gfx_device());
+            true
+        })
+        .on_stop(move |host: StopHost| {
+            let mut ui = host.ui();
+            stop_icons.get().unregister(&mut ui);
+            stop_icons.set(Icons::EMPTY);
+            stop_audio.stop();
+            stop_artwork.borrow_mut().release();
+            stop_playlist_artwork.borrow_mut().release();
+            stop_queue_artwork.borrow_mut().release();
+            stop_album_artwork.borrow_mut().release();
+            stop_visual_renderer.borrow_mut().release();
+            *stop_device.borrow_mut() = None;
+        })
+        .on_record(move |mut host: RecordHost| {
+            presents_counter.fetch_add(1, Ordering::Relaxed);
+            let artwork = paint_artwork.borrow().texture();
+            let encoder = host.encoder();
+            paint_visual_renderer.borrow_mut().paint(
+                &encoder,
+                host.scale(),
+                &paint_visuals,
+                artwork,
+            );
+        })
+        .run(move |frame, input| {
+            let (width, height) = input.display_size();
+            app.set_display_size(width, height);
+            let (_, scroll_y) = input.scroll();
+            let (_, scroll_pixels_y) = input.scroll_pixels();
+            app.set_wheel_scroll_y(scroll_y + scroll_pixels_y / 40.0);
+            if !app.text_input_focused && input.mods() == 0 {
+                for event in input.pressed_keys() {
+                    if !event.repeat
+                        && let Some(action) = shortcut_action(event.key)
+                    {
+                        app.handle_action(action);
+                    }
+                }
+            }
+            app.tick();
+            crate::ui::style::set_system_prefers_dark(Application::prefers_dark());
+            let is_lyrics_immersive = app.view == View::Lyrics && width >= 720.0;
+            let show_sidebar = width >= 760.0 && !is_lyrics_immersive;
+            let optics = build_device.borrow();
+            let optics = optics.as_ref();
+            let artwork = {
+                let mut cache = build_artwork.borrow_mut();
+                cache.select(app.current_track().map(|track| track.uri.as_str()));
+                if let Some(device) = optics {
+                    cache.prepare(device);
+                }
+                cache.texture()
+            };
+            if let Some(device) = optics {
+                build_visual_renderer
+                    .borrow_mut()
+                    .prepare(device, &build_visuals);
+            }
+            if (app.view == View::Playlists
+                && !app.playlist_detail_open()
+                && app.playlist_display() == PlaylistDisplay::Covers)
+                || show_sidebar
+            {
+                let mut gallery = build_playlist_artwork.borrow_mut();
+                gallery.synchronize(
+                    app.playlist_previews()
+                        .iter()
+                        .map(|preview| (preview.playlist_id, preview.cover_candidates.as_slice())),
+                );
+                gallery.set_active(true);
+                if let Some(device) = optics {
+                    gallery.prepare(device);
+                }
+            } else {
+                build_playlist_artwork.borrow_mut().set_active(false);
+            }
+            if app.queue_panel_progress() > f32::EPSILON {
+                let mut gallery = build_queue_artwork.borrow_mut();
+                app.queue_items();
+                let tracks = app.tracks();
+                let queue_items = app.derived_queue();
+                gallery.synchronize(queue_items.iter().filter_map(|(_, track_index)| {
+                    tracks
+                        .get(*track_index)
+                        .map(|track| (track.id, std::slice::from_ref(&track.uri)))
+                }));
+                gallery.set_active(true);
+                if let Some(device) = optics {
+                    gallery.prepare(device);
+                }
+            } else {
+                build_queue_artwork.borrow_mut().set_active(false);
+            }
+            let current_icons = build_icons.get();
+            {
+                let playlist_gallery = build_playlist_artwork.borrow();
+                let queue_gallery = build_queue_artwork.borrow();
+                let album_gallery = build_album_artwork.borrow();
+                crate::ui::build(
+                    &mut app,
+                    frame,
+                    &current_icons,
+                    width,
+                    height,
+                    crate::ui::Galleries {
+                        current: artwork,
+                        playlists: &playlist_gallery,
+                        queue: &queue_gallery,
+                        albums: &album_gallery,
+                    },
+                    &mut search_buf,
+                    &mut playlist_name_buf,
+                );
+            }
+            // Covers the views drew this frame: reconcile the album gallery
+            // with exactly that set (decodes land on a later frame).
+            {
+                let requests = crate::ui::take_album_requests();
+                let mut gallery = build_album_artwork.borrow_mut();
+                if requests.is_empty() {
+                    gallery.set_active(false);
+                } else {
+                    let candidates: Vec<(u64, [String; 1])> = requests
+                        .into_iter()
+                        .map(|(token, uri)| (token, [uri]))
+                        .collect();
+                    gallery.synchronize(
+                        candidates
+                            .iter()
+                            .map(|(token, uri)| (*token, uri.as_slice())),
+                    );
+                    gallery.set_active(true);
+                    if let Some(device) = optics {
+                        gallery.prepare(device);
+                    }
+                }
+            }
+            if let Some(path) = app.take_path_clipboard_request() {
+                frame.copy(&path);
+            }
+            let streaming = app.animation_pending()
+                || build_artwork.borrow().is_pending()
+                || build_album_artwork.borrow().is_pending()
+                || build_playlist_artwork.borrow().is_pending()
+                || build_queue_artwork.borrow().is_pending();
+            if streaming {
+                request_animation_frame();
+            }
+            match app.presentation_decision(streaming) {
+                PresentationDecision::Present => {}
+                PresentationDecision::SkipRender => request_frame_skip_render(),
+                PresentationDecision::MarkStatic => record_mark_static(),
+            }
+        })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optics_floor_accepts_the_pinned_release_and_newer() {
+        assert!(optics_version_supported((0, 0, 96)));
+        assert!(optics_version_supported((0, 0, 97)));
+        assert!(optics_version_supported((0, 1, 0)));
+    }
+
+    #[test]
+    fn optics_floor_refuses_older_releases() {
+        assert!(!optics_version_supported((0, 0, 95)));
+        assert!(!optics_version_supported((0, 0, 79)));
+        assert!(!optics_version_supported((0, 0, 1)));
+        assert!(!optics_version_supported((1, 0, 0)));
+    }
+
+    #[test]
+    fn optics_version_parses_the_reported_spelling_only() {
+        assert_eq!(parse_optics_version("0.0.96"), Some((0, 0, 96)));
+        assert_eq!(parse_optics_version(" 0.1.0 "), Some((0, 1, 0)));
+        assert_eq!(parse_optics_version("0.0"), None);
+        assert_eq!(parse_optics_version("0.0.96.1"), None);
+        assert_eq!(parse_optics_version("0.0.x"), None);
+    }
+
+    #[test]
+    fn every_linked_library_reports_the_version_shape_the_host_reads() {
+        for (library, version) in [
+            ("liboptics_window", optics_window::version()),
+            ("liboptics_ui", optics_ui::version()),
+            ("liboptics_gfx", optics_gfx::version()),
+        ] {
+            let parsed = parse_optics_version(version);
+            assert!(
+                parsed.is_some(),
+                "{library} reports `{version}`, which is not major.minor.patch"
+            );
+            assert_eq!(
+                parsed.map(|parsed| parsed.0),
+                Some(MINIMUM_LINKED_OPTICS.0),
+                "{library} reports `{version}`; a different major is a different ABI"
+            );
+        }
+    }
+
+    #[test]
+    fn the_refusal_names_the_library_and_the_floor() {
+        let message = UiError::OpticsTooOld {
+            library: "liboptics_ui",
+            found: "0.0.95".to_owned(),
+        }
+        .to_string();
+        assert!(message.contains("liboptics_ui"), "{message}");
+        assert!(message.contains("0.0.95"), "{message}");
+        assert!(
+            message.contains("needs Optics 0.0.96 or newer"),
+            "the message must name the floor it enforces: {message}"
+        );
+    }
+
+    #[test]
+    fn shortcut_action_maps_transport_keys() {
+        assert_eq!(
+            shortcut_action(i32::from(b' ')),
+            Some(ShortcutAction::TogglePlayback)
+        );
+        assert_eq!(shortcut_action(key::LEFT), Some(ShortcutAction::Previous));
+        assert_eq!(shortcut_action(key::RIGHT), Some(ShortcutAction::Next));
+        assert_eq!(shortcut_action(key::UP), Some(ShortcutAction::VolumeUp));
+        assert_eq!(shortcut_action(key::DOWN), Some(ShortcutAction::VolumeDown));
+        assert_eq!(
+            shortcut_action(i32::from(b'm')),
+            Some(ShortcutAction::ToggleMute)
+        );
+        assert_eq!(
+            shortcut_action(i32::from(b'f')),
+            Some(ShortcutAction::ToggleFavorite)
+        );
+        assert_eq!(
+            shortcut_action(i32::from(b'[')),
+            Some(ShortcutAction::CyclePlaybackSpeedReverse)
+        );
+        assert_eq!(
+            shortcut_action(i32::from(b']')),
+            Some(ShortcutAction::CyclePlaybackSpeed)
+        );
+    }
+
+    #[test]
+    fn shortcut_action_ignores_unbound_keys() {
+        assert_eq!(shortcut_action(i32::from(b'x')), None);
+        assert_eq!(shortcut_action(key::RETURN), None);
+        assert_eq!(shortcut_action(key::TAB), None);
+    }
+}

@@ -1,0 +1,17 @@
+# Architectural Decision Records
+
+This directory records the durable architectural decisions, structural red-lines, and negative knowledge of the Wavora project. Architectural decision authoring and lifecycle management follow the [ADR Standards](../dev/standards/adr.md).
+
+---
+
+## Architectural Ledger
+
+| ID | Title | Status | Scope | Decision Summary & Primary Invariant | Date |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **[0001](0001-code-as-single-source-of-truth.md)** | Code as the Single Source of Truth for Declared Capabilities | Accepted | media/wavora-media, packaging/desktop, docs/reference | Enforce code constants as authoritative truth for audio formats and MIME types; verify agreement via automated packaging sync tests [INV-MEDIA-01] | 2026-08-26 |
+| **[0002](0002-event-driven-indexing-and-drift-elimination.md)** | Event-Driven Reactive Indexing and Comprehensive Drift Elimination | Proposed | catalog/wavora-library, media/wavora-media, scanner/events | Reactive filesystem watcher, two-phase L1/L2 scanning, acoustic Chromaprint identity reconciliation across moves, and tombstoned missing records | 2026-08-27 |
+| **[0003](0003-persistent-content-addressed-artwork-cache.md)** | Persistent Content-Addressed Artwork Thumbnail Cache | Accepted | ui/wavora-ui, media/wavora-media, catalog/wavora-library, storage/cache | SQLite BLOB persistent thumbnail cache, album-level content deduplication, and sub-millisecond cover retrieval for UI and visual stages | 2026-08-28 |
+| **[0004](0004-docgov-decoupling-and-documentation-topology-modernization.md)** | DocGov Decoupling, Invariant Realism, and Documentation Topology Modernization | Accepted | architecture/governance, docs/dev, docs/tutorials | Retire nested docgov meta-framework for flat `docs/dev/standards/`, establish full four-quadrant Diátaxis with tutorials, and enforce strict public/internal firewalls | 2026-10-17 |
+| **[0005](0005-optics-presentation-adoption-contract.md)** | Optics Presentation Adoption: Pin Discipline, Damage Sets, and Transient Ownership | Accepted | ui/wavora-ui, app/wavora-app, presentation/optics | One immutable Optics release tag reproduced from the committed lockfile (nine `source` lines, asserted by `tests/optics_pin.rs`), a startup floor on the *linked* libraries because `pkg-config` is not the pin, the record-only host canvas with frame damage consumed as a set, the `DevTools` activation policy that replaced the inspector flag, and popup open state reconciled from the materialized transient because `optics-ui` dismisses after the build | 2026-11-14 |
+| **[0006](0006-catalog-commit-boundaries.md)** | Catalog Commit Boundaries: Scan Scope Sets, Batched Observations, and Bounded Reconciliation Cost | Accepted | catalog/wavora-library, media/wavora-media, app/wavora-app, scanner/events | A scan session covers a scope set committed once per user intent, and `App::tick` applies one batched catalog page so whole-library refreshes are constant per frame instead of proportional to events [INV-ARCH-05, INV-ARCH-06] | 2026-11-06 |
+| **[0007](0007-presentation-follows-visible-change.md)** | Presentation Follows Visible Change, Not Transport State | Accepted | app/wavora-app, ui/wavora-ui, presentation/optics | An active transport declares a quantized due-present instead of an unconditional present, so playback no longer forces a full-window repaint per display refresh [INV-ARCH-07] | 2026-11-06 |

@@ -12,7 +12,7 @@ fn main() {
             return;
         }
     }
-    if let Err(error) = wavora::app::run() {
+    if let Err(error) = wavora_ui::run() {
         eprintln!("Wavora failed to start: {error}");
         std::process::exit(1);
     }

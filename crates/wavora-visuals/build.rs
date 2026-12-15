@@ -1,22 +1,23 @@
-use std::path::PathBuf;
+//! Relay Optics GFX development rpaths to this crate's test binaries.
+//! Installed system libraries and static builds need no entry; custom prefixes
+//! and sibling Meson build trees are published by `optics-gfx` as `links`
+//! metadata.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    let Ok(manifest) = std::env::var("CARGO_MANIFEST_DIR") else {
+    println!("cargo:rerun-if-env-changed=DEP_OPTICS_GFX_RS_RPATHS");
+    let Ok(rpaths) = std::env::var("DEP_OPTICS_GFX_RS_RPATHS") else {
         return;
     };
-    let Some(projects) = PathBuf::from(manifest)
-        .ancestors()
-        .nth(3)
-        .map(PathBuf::from)
-    else {
+    let dirs: Vec<&str> = rpaths.split(';').filter(|path| !path.is_empty()).collect();
+    if dirs.is_empty() {
         return;
-    };
-    let build = projects.join("optics/build/libs");
-    for component in ["iris", "lens", "flux"] {
-        let directory = build.join(component);
-        if directory.exists() {
-            println!("cargo:rustc-link-arg=-Wl,-rpath,{}", directory.display());
-        }
+    }
+
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
+    }
+    for dir in dirs {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
     }
 }

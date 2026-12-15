@@ -11,7 +11,7 @@ description = "Persistent local-media identity and playlist catalog for Wavora"
 rusqlite.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
-wavora-core.workspace = true
+wavora-domain.workspace = true
 wavora-media.workspace = true
 
 [lints.rust]

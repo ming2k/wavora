@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml"
+    xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
+    xmlns:ttp="http://www.w3.org/ns/ttml#parameter"
+    xmlns:itunes="http://music.apple.com/lyric-ttml"
+    ttp:timeBase="media"
+    xml:lang="en">
+  <head>
+    <metadata>
+      <ttm:title>Shenandoah</ttm:title>
+      <ttm:agent xml:id="v1" type="person" role="main">
+        <ttm:name>USAF Singing Sergeants</ttm:name>
+      </ttm:agent>
+      <ttm:copyright>Public Domain (USAF Band)</ttm:copyright>
+      <itunes:duration>00:02:11.666</itunes:duration>
+    </metadata>
+  </head>
+  <body>
+    <div>
+      <p begin="00:00:01.800" end="00:00:18.500" ttm:agent="v1">
+        <span begin="00:00:01.800" end="00:00:03.500">Oh </span>
+        <span begin="00:00:03.500" end="00:00:08.500">Shenandoah, </span>
+        <span begin="00:00:08.500" end="00:00:10.500">I </span>
+        <span begin="00:00:10.500" end="00:00:13.500">long </span>
+        <span begin="00:00:13.500" end="00:00:15.500">to </span>
+        <span begin="00:00:15.500" end="00:00:17.000">hear </span>
+        <span begin="00:00:17.000" end="00:00:18.500">you</span>
+      </p>
+      <p begin="00:00:01.800" end="00:00:18.500" xml:lang="zh-Hans">噢，雪兰多，我多想听到你的声音</p>
+
+      <p begin="00:00:18.800" end="00:00:32.500" ttm:agent="v1">
+        <span begin="00:00:18.800" end="00:00:23.000">Away, </span>
+        <span begin="00:00:23.000" end="00:00:25.000">you </span>
+        <span begin="00:00:25.000" end="00:00:28.500">rolling </span>
+        <span begin="00:00:28.500" end="00:00:32.500">river</span>
+      </p>
+      <p begin="00:00:18.800" end="00:00:32.500" xml:lang="zh-Hans">奔流不息的江河啊</p>
+
+      <p begin="00:00:33.200" end="00:00:49.500" ttm:agent="v1">
+        <span begin="00:00:33.200" end="00:00:35.000">Oh </span>
+        <span begin="00:00:35.000" end="00:00:40.000">Shenandoah, </span>
+        <span begin="00:00:40.000" end="00:00:42.000">I </span>
+        <span begin="00:00:42.000" end="00:00:45.000">long </span>
+        <span begin="00:00:45.000" end="00:00:47.000">to </span>
+        <span begin="00:00:47.000" end="00:00:48.500">hear </span>
+        <span begin="00:00:48.500" end="00:00:49.500">you</span>
+      </p>
+      <p begin="00:00:33.200" end="00:00:49.500" xml:lang="zh-Hans">噢，雪兰多，我深深地眷恋着你</p>
+
+      <p begin="00:00:50.000" end="00:01:09.500" ttm:agent="v1">
+        <span begin="00:00:50.000" end="00:00:54.000">Away, </span>
+        <span begin="00:00:54.000" end="00:00:56.500">I'm </span>
+        <span begin="00:00:56.500" end="00:00:59.500">bound </span>
+        <span begin="00:00:59.500" end="00:01:03.000">away, </span>
+        <span begin="00:01:03.000" end="00:01:05.500">'cross </span>
+        <span begin="00:01:05.500" end="00:01:07.000">the </span>
+        <span begin="00:01:07.000" end="00:01:08.500">wide </span>
+        <span begin="00:01:08.500" end="00:01:09.500">Missouri</span>
+      </p>
+      <p begin="00:00:50.000" end="00:01:09.500" xml:lang="zh-Hans">我即将启程远行，横渡浩瀚的密苏里河</p>
+
+      <p begin="00:01:10.500" end="00:01:23.500" ttm:agent="v1">
+        <span begin="00:01:10.500" end="00:01:12.500">Oh </span>
+        <span begin="00:01:12.500" end="00:01:16.500">Shenandoah, </span>
+        <span begin="00:01:16.500" end="00:01:18.500">I </span>
+        <span begin="00:01:18.500" end="00:01:21.000">love </span>
+        <span begin="00:01:21.000" end="00:01:22.500">your </span>
+        <span begin="00:01:22.500" end="00:01:23.500">daughter</span>
+      </p>
+      <p begin="00:01:10.500" end="00:01:23.500" xml:lang="zh-Hans">噢，雪兰多，我深爱你的女儿</p>
+
+      <p begin="00:01:23.800" end="00:01:30.800" ttm:agent="v1">
+        <span begin="00:01:23.800" end="00:01:26.500">Away, </span>
+        <span begin="00:01:26.500" end="00:01:28.000">you </span>
+        <span begin="00:01:28.000" end="00:01:29.500">rolling </span>
+        <span begin="00:01:29.500" end="00:01:30.800">river</span>
+      </p>
+      <p begin="00:01:23.800" end="00:01:30.800" xml:lang="zh-Hans">奔流不息的江河啊</p>
+
+      <p begin="00:01:31.200" end="00:01:45.500" ttm:agent="v1">
+        <span begin="00:01:31.200" end="00:01:33.500">For </span>
+        <span begin="00:01:33.500" end="00:01:35.500">her </span>
+        <span begin="00:01:35.500" end="00:01:37.500">I'd </span>
+        <span begin="00:01:37.500" end="00:01:40.500">cross </span>
+        <span begin="00:01:40.500" end="00:01:42.500">the </span>
+        <span begin="00:01:42.500" end="00:01:44.000">rolling </span>
+        <span begin="00:01:44.000" end="00:01:45.500">water</span>
+      </p>
+      <p begin="00:01:31.200" end="00:01:45.500" xml:lang="zh-Hans">为了她我愿渡过这浩渺水波</p>
+
+      <p begin="00:01:46.000" end="00:02:00.500" ttm:agent="v1">
+        <span begin="00:01:46.000" end="00:01:49.000">Away, </span>
+        <span begin="00:01:49.000" end="00:01:51.500">I'm </span>
+        <span begin="00:01:51.500" end="00:01:54.000">bound </span>
+        <span begin="00:01:54.000" end="00:01:57.000">away, </span>
+        <span begin="00:01:57.000" end="00:01:58.500">'cross </span>
+        <span begin="00:01:58.500" end="00:01:59.500">the </span>
+        <span begin="00:01:59.500" end="00:02:00.000">wide </span>
+        <span begin="00:02:00.000" end="00:02:00.500">Missouri</span>
+      </p>
+      <p begin="00:01:46.000" end="00:02:00.500" xml:lang="zh-Hans">我即将启程远行，横渡浩瀚的密苏里河</p>
+
+      <p begin="00:02:01.000" end="00:02:11.500" ttm:agent="v1">
+        <span begin="00:02:01.000" end="00:02:04.000">'Cross </span>
+        <span begin="00:02:04.000" end="00:02:06.500">the </span>
+        <span begin="00:02:06.500" end="00:02:09.000">wide </span>
+        <span begin="00:02:09.000" end="00:02:11.500">Missouri...</span>
+      </p>
+      <p begin="00:02:01.000" end="00:02:11.500" xml:lang="zh-Hans">横渡浩瀚的密苏里河……</p>
+    </div>
+  </body>
+</tt>
