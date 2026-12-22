@@ -1,98 +1,70 @@
 # Visual Design
 
-Wavora presents playback as an immersive stage rather than a collection of
-independent dashboard panels. Its direction draws on Mineradio's stage, lyric
-hierarchy, and warm golden-glass aesthetic without reproducing Mineradio's
-Electron page structure. The visual system uses depth, restrained materials,
-and audio-responsive motion to reinforce the music while keeping playback
-controls predictable.
+Wavora treats playback as an optional, immersive visual stage rather than a
+constantly animated dashboard. The visual system pairs dark, high-contrast
+surfaces with restrained, audio-responsive motion while keeping core playback
+controls predictable and quiescent when the stage is closed.
 
-For the built-in subject effects, tuning ranges, and exact rendering behavior,
-use the [Visual Reference](../reference/visuals.md).
+For bundled themes, subject effects, tuning ranges, and exact rendering rules,
+see the [Visual Reference](../reference/visuals.md).
 
-## Stable Stage
+## Full-Bleed Stage vs. Quiet Shell
 
-The playback console is the stable visual anchor. Changing a subject
-effect alters the visual character but not the location or behavior of
-play, pause, track navigation, and visual controls. This continuity
-lets the stage feel dynamic without making routine playback harder to
-operate.
+Wavora separates the everyday library shell from the Visual Stage:
 
-The Visual Stage follows an editor layout rather than a long settings form. A
-minimum-width preview remains the primary surface, while a tabbed inspector
-separates subject decisions from ambient construction. Inspector cards
-group settings by responsibility, and the tab bar stays visible while
-its content scrolls. When the window cannot preserve a useful preview
-width, the inspector stacks below the preview instead of compressing
-both columns. The stacked preview uses a compact information density
-rather than allowing desktop cards to overflow a shorter stage.
-Inspector and popup surfaces remain opaque; the ambient field is visible
-around the editing surfaces, never through their content.
+- **Content pages** (Home, Recent, Library, Albums, Favorites, Playlists,
+  Folders, Lyrics, Settings) sit on a single static night gradient — no
+  starfield, no continuous animation, and no time-driven background pixels.
+  This keeps text contrast crisp and lets the host skip redundant frames
+  during ordinary listening
+  ([ADR-0007](../adr/0007-presentation-follows-visible-change.md)).
+- **The Visual Stage** expands bottom-up from the player bar to fill the
+  content area above the persistent playback console. A floating status card,
+  horizontal theme rail, and collapsible fine-tune panel sit along its bottom
+  edge so the stage remains unobstructed while controls stay within reach.
 
-The enabled subject and ambient modules render behind every content page.
-The visual page moves the same renderer into a bounded viewport beside a
-dense control rail; it does not replace the scene with a separate
-ambient interpretation. Palette, animation phase, tuning, audio state,
-transition, and geometry therefore remain continuous across navigation.
-Stage geometry uses local coordinates and cannot draw outside its
-viewport. Content pages preserve readability through UI-owned
-translucent surfaces rather than a second, independently maintained
-background renderer.
+Even when the Visual Stage is closed, the audio perception pipeline continues
+updating spectrum, pitch, loudness, bands, and transient envelopes in the
+background so opening the stage mid-track resumes immediately with live
+envelopes.
 
-## Subject and Ambient Modules
+## Bundled Themes, Subject, and Ambient Modules
 
-Subject is the attention-carrying effect; Ambient light is the environment
-beneath it. The two modules are independent by design: changing or
-disabling the subject does not reset light placement or its material, and
-disabling ambient light preserves a clean subject on the dark base. A
-light source may follow the subject palette when a coordinated result is
-preferred, or stand alone when the subject is off.
+Each bundled theme pairs a **subject effect** (the primary attention-carrying
+layer) with authored response tuning and a matching **ambient light field**
+beneath it. Selecting a theme applies the whole coherent set; opening the
+fine-tune panel edits the active theme's tuning and light sources in place.
 
-Keeping these concerns separate is what lets the stage combine freely —
-an ambient-only listening space, a clean subject, or both together —
-without one module's state clobbering the other's.
+Keeping subject and ambient modules independent allows any combination —
+the pure drifting starfield (`Clear Night`), an ambient-only listening space,
+a clean subject, or both together — without one layer clobbering the other.
 
-Direct source manipulation belongs in a future stage-canvas interaction
-primitive. The current Lens widget surface does not provide a transparent
-custom drag region with current-frame geometry, so source positions use
-explicit normalized controls rather than a parallel input path with
-ambiguous hit testing.
-
-For the coordinate model, material kinds, source properties, and the
-Cover Relief projection, see the
-[Visual Reference](../reference/visuals.md).
+Ambient source positions use explicit normalized controls in the fine-tune
+panel rather than an ad-hoc drag overlay, keeping input hit-testing owned
+strictly by `optics-ui`.
 
 ## Material and Contrast
 
-The palette begins near black and reserves brighter accents for spatial light
-and interaction feedback. Large surfaces use restrained transparency, dark
-material depth, edge highlights, and shadows. This produces a glass-like
-surface without reducing text contrast through broad white gradients.
+The stage starts from a near-black floor (`#020406` to `#06090F`) and reserves
+brighter accents for spatial light and interaction feedback. The default theme
+(`Void`) establishes Wavora's signature violet accent across product chrome.
+Floating cards, popups, and inspector panels preserve legibility through
+opaque or tightly controlled dark surfaces rather than washing text out with
+broad light gradients.
 
 ## Legible Audio Response
 
-Audio features map to recognizable spatial properties. Frequency
-regions, pitch, loudness, and transients influence motion, shape, and
-depth in ways that remain consistent within a subject effect. Ordered
-particles and subtle breathing motion preserve structure instead of
-turning every detected change into visual noise.
-
-The visual layer smooths feature changes over time. Attack preserves the
-impact of new energy, while release lets a subject decay naturally during
-a pause instead of freezing on its last frame.
+Audio features map consistently to spatial motion: frequency regions, pitch,
+loudness, and transients drive folding speed, curvature, particle scale, and
+depth without turning every transient into visual noise. Time-based attack and
+release smoothing preserves beat impact while allowing envelopes to decay
+naturally during pause instead of freezing abruptly (unless the user opts into
+`lazy_visuals`).
 
 ## Localization and Performance
 
-Visual names, response descriptions, controls, and live metrics come from the
-localization catalog. Rendering data contains no user-facing language, which
-keeps the entire stage consistent when the language changes.
-
-Normal animation quality remains active while the window is visible.
-Performance work focuses on caching and eliminating redundant computation so
-that optimization does not silently change the visual character.
-
-## Future Layers
-
-Lyrics and three-dimensional media displays can extend the stage as additional
-layers. Any such layer must preserve readable information and keep core
-playback controls unobstructed.
+All theme names, descriptions, and controls resolve through `wavora-i18n`;
+`wavora-visuals` contains no user-facing copy. Stage rendering is capped at
+30 fps (`VISUAL_STAGE_MIN_INTERVAL`), uses logical-pixel coordinates
+independent of HiDPI scale, and caches procedural material textures so
+animation pans an overscanned texture rather than regenerating it every frame.

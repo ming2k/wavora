@@ -1,114 +1,112 @@
 # System Architecture
 
-Wavora separates user interaction, media work, persistence, and rendering
-across Rust channels and the Optics desktop stack so that slow I/O and
-audio processing do not block the interface. The application coordinates
-these parts through commands and small state snapshots rather than allowing
-each subsystem to reach into the others.
+Wavora separates user interaction, audio decoding, library indexing,
+persistence, and GPU rendering across Rust channels and the Optics desktop
+stack so that slow I/O and audio work never block the interface. The
+application coordinates subsystems through typed commands, batched pages, and
+small immutable snapshots rather than shared mutable locks.
 
-For the exact crate responsibilities and dependency direction, use the
+For exact crate responsibilities and dependency edges, see the
 [Workspace Reference](../reference/workspace.md).
 
 ## Boundary Model
 
-The interface runs on the Optics host thread. It owns application state and
-sends commands to dedicated audio and library workers. Those workers return
-events and observations that the application can incorporate on the next UI
-frame.
+The interface runs on the Optics host thread. It owns headless `App` state
+(`wavora-app`), builds the `optics-ui` tree (`wavora-ui`), and dispatches
+commands to dedicated audio, library/watcher, and artwork workers. Workers
+return events and observations that `App::tick` absorbs in bounded per-frame
+passes.
 
 ```text
-user input ──> application state ──> audio worker ──> native audio output
-                    │                    │
-                    │                    └─> audio features
-                    │                              │
-                    ├─> library worker             └─> visual snapshot
-                    │         │                              │
-                    │         └─> media catalog              └─> record callback
+user input ──> App state (wavora-app) ──> audio worker ──> WSOLA stretcher ──> GStreamer output
+                    │                          │
+                    │                          └─> audio features (wavora-audio-analysis)
+                    │                                      │
+                    ├─> library & watcher workers          └─> visual snapshot
+                    │         │                                      │
+                    │         └─> SQLite WAL catalog                 └─> optics-gfx RecordHost
+                    │               ├── tracks, playlists, history
+                    │               └── content-addressed artworks BLOB cache
                     │
-                    └─> preferences
+                    └─> atomic JSON preferences (config.json)
 ```
 
-This arrangement keeps ownership clear. The interface does not own a
-decoder or scanner, the audio worker does not access the UI or the gfx
-canvas, and the visual layer does not depend on the media layer.
+This separation keeps ownership unambiguous: the interface does not touch
+decoders or filesystem walks, the audio worker does not touch UI or
+`optics-gfx`, and `wavora-visuals` has zero dependency on `wavora-media`.
 
-## Playback and Analysis
+## Playback, WSOLA Speed, and Analysis
 
-The audio worker decodes media into floating-point pulse-code modulation
-(PCM). One branch extracts spectrum, pitch, loudness, frequency bands, and
-transients. The other branch sends the decoded stream through GStreamer for
-format conversion, resampling, volume control, and native output.
+The audio worker decodes audio internally with Symphonia into interleaved
+floating-point PCM so supported formats never depend on system GStreamer codec
+plugins. Decoded PCM passes through an optional pitch-preserving WSOLA
+time-stretcher (`wavora-media::stretcher`, zero-copy passthrough at `1.0×`),
+then branches to:
 
-Decoding remains inside the application, so supported formats do not depend on
-GStreamer codec plugins. GStreamer still owns the output timeline. A seek uses
-that timeline to reposition the decoder, and end-of-stream handling combines
-output events with a position guard.
+1. **Audio analysis** (`wavora-audio-analysis`), extracting 32-band spectrum,
+   pitch, loudness, low/mid/high bands, and transients. Seeking clears
+   transient history so discontinuities never trigger false beats.
+2. **Native output**, pushing PCM into GStreamer (`appsrc`) for format
+   conversion, resampling, volume control, and PipeWire/ALSA output.
 
-Analysis is backend-independent. A seek clears transient history before new
-PCM is analyzed, which prevents the discontinuity from appearing as a false
-beat.
+The playback queue stores durable `TrackId` values and playlist entry positions
+rather than raw paths, preserving duplicate playlist occurrences as distinct
+queue slots.
 
-The playback queue stores stable track identities and playlist positions,
-not paths. This preserves duplicate playlist entries as distinct
-positions. A sequential queue ends at its boundary, repeat-one restarts
-only after a natural end, and shuffle consumes every other position
-before beginning another randomized cycle.
+Synchronized lyrics live outside both the audio stream and catalog: the media
+layer resolves a bounded `.ttml` sidecar beside the audio file and
+`wavora-domain` validates it before display. See the
+[Lyrics Format](../reference/lyrics-format.md).
 
-Synchronized lyrics remain outside both the audio stream and media catalog.
-The media boundary resolves a sidecar next to the current audio file, and
-the domain layer validates it before the interface can display it. This
-keeps malformed or mismatched text away from playback state and lets a
-sidecar move with its audio file. See the
-[Lyrics Format](../reference/lyrics-format.md) reference for the sidecar
-contract and validation rules.
+## Reactive Library, Identity, and Artwork Cache
 
-## Library and Identity
+Library indexing combines a cancellable streaming scanner (`ScanScope`) with a
+kernel-driven filesystem watcher (`notify`, 300 ms trailing debounce, zero
+polling when idle). Both emit events drained by `App::tick` into a batched
+`LibraryPage` so catalog reconciliation cost is bounded per frame rather than
+proportional to burst size
+([ADR-0006](../adr/0006-catalog-commit-boundaries.md)).
 
-The library worker traverses the filesystem as a cancellable stream. It
-validates media with the playback decoder, reads embedded metadata and actual
-duration, and derives exact and fuzzy audio evidence for catalog
-reconciliation.
+Paths, filenames, and embedded tags are treated as mutable observations;
+playlists, favorites, history, and startup selection anchor to immutable
+`TrackId` records reconciled via exact PCM signatures and guarded Chromaprint
+fallback ([Track Identity](track-identity.md)). Missing files remain as
+unavailable tombstones (`scan_epoch` reconciliation) so relationships stay
+visible and repairable.
 
-Paths, filenames, and embedded tags are observations that can change. Durable
-relationships such as playlists, favorites, history, and restart state use a
-stable track identity instead. This allows a file move or metadata edit to
-update the current observation without silently redirecting the user's saved
-relationships. [Track Identity](track-identity.md) explains the reconciliation
-model.
+Album thumbnails are downscaled (256 px max edge JPEG), hashed with BLAKE3,
+and stored once in SQLite's content-addressed `artworks` table
+([ADR-0003](../adr/0003-persistent-content-addressed-artwork-cache.md)). The UI
+artwork worker reads thumbnails concurrently through a read-only WAL
+`CatalogReader` without re-opening audio files or blocking catalog writes.
 
-Missing files remain as unavailable catalog records. Keeping the record makes
-the missing relationship visible and allows a later scan to repair it when the
-match is unambiguous.
+## Presentation and Rendering
 
-## Rendering and Interface
+Wavora's host loop follows **presentation follows visible change**
+([ADR-0007](../adr/0007-presentation-follows-visible-change.md)):
 
-The application publishes a lightweight visual snapshot containing audio
-features, subject/ambient state, tuning, artwork handle, and the
-logical-pixel stage viewport. The gfx record callback reads only that
-snapshot, so it does not lock application state while drawing.
+- On content pages (Library, Albums, Playlists, Lyrics, Settings), the
+  background is a static night gradient. Active playback presents only when
+  transport state changes, elapsed-time text crosses a 1-second boundary, or
+  the playhead moves by at least one logical pixel; idle frames mark
+  themselves static or skip rendering.
+- On the Visual Stage, `App::tick` publishes a lightweight visual snapshot at
+  a 30 fps ceiling (`VISUAL_STAGE_MIN_INTERVAL`). The `optics-gfx` record
+  callback reads only that snapshot without locking `App`.
 
-The local viewport excludes the control rail from subject effects and
-keeps stage coordinates independent of device scale. Table rendering follows
-the same separation: `optics-ui` virtualizes visible rows and clips the
-header, body, and individual cells, while the Optics window layer normalizes
-the platform scroll axis at the Wayland boundary.
-
-General-purpose graphics and interface capabilities belong to Optics. Wavora
-organizes them in `wavora-ui`, a dedicated presentation crate containing
-design tokens, theme recipes, stateless component compositions (`ui_widgets`),
-and page surfaces (`ui/`). Headless business logic, state machines, and
-persistence live in `wavora-app`, keeping presentation decoupled from application
-behavior. This prevents UI framework dependencies from leaking into headless
-player and catalog operations while allowing UI presentation to evolve independently.
+General-purpose UI mechanics belong to Optics (`optics-ui`, `optics-gfx`,
+`optics-window`). `wavora-ui` composes product pages (`ui/`) and design tokens
+(`ui_widgets/`) on top of Optics while `wavora-app` owns all headless state
+machines.
 
 ## Persistence
 
-Two storage backends serve different lifetimes. Durable relationships —
-the catalog, playlists, favorites, and history — live in SQLite so they
-survive interruption with transactional integrity. Ephemeral user
-preferences live in JSON so they stay independent of the library catalog.
+Two storage backends serve distinct lifetimes:
 
-Both backends share one rule: an interrupted write must not expose
-partially updated user state. The exact storage layout, corruption
-recovery, and legacy migration are listed in the
-[Configuration Reference](../reference/configuration.md).
+- **SQLite WAL (`library.sqlite3`)**: Durable catalog, track identities,
+  playlists, favorites, playback history, and content-addressed artwork cache.
+- **Atomic JSON (`config.json`)**: User preferences written via temp-file +
+  `fsync` + rename with `0600` permissions and automatic corruption recovery.
+
+See the [Configuration Reference](../reference/configuration.md) for paths,
+defaults, and legacy migration.

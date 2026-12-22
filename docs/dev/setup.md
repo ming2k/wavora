@@ -1,184 +1,124 @@
 # Development Setup
 
-This page covers building and running Wavora from a source checkout. The
-Optics install path follows from which track you want:
-
-- **Development loop** — build Optics once, then iterate with `cargo run`
-  without reinstalling or setting environment variables each time. This is
-  the default workflow for contributors.
-- **Release build** — produce a static binary matching the artifacts in
-  [Releases](https://github.com/ming2k/wavora/releases). This path mirrors
-  the end-user commands in [README](../../README.md).
-
-For the quick-start commands shown to end users, see
-[README](../../README.md).
+This page covers building, testing, and iterating on Wavora from a source
+checkout. For end-user release installation and static source builds, see
+[How to Build, Install, and Run Wavora](../how-to/build-and-run.md).
 
 ## Prerequisites
 
-| Dependency | Minimum version |
-|------------|-----------------|
-| Rust | 1.92 |
-| meson | any recent release |
-| Vulkan | 1.3 |
-| Wayland | development headers |
-| GStreamer | 1.20 |
-| pkg-config | any |
+| Dependency | Minimum / Requirement |
+| :--- | :--- |
+| Rust | 1.92+ (Edition 2024), `rustfmt`, `clippy` |
+| `cargo-nextest` | Standard workspace test runner (`cargo install cargo-nextest --locked`) |
+| GCC | GCC 15+ (`CC=gcc-15` for Optics `--embed-dir`) |
+| Meson & Ninja | Meson 1.8.0+ |
+| `pkg-config` | Required by Optics `-sys` crates |
+| Graphics & Wayland | Vulkan 1.3 (`libvulkan-dev`, `glslang-tools`), `libwayland-dev`, `wayland-protocols`, `libxkbcommon-dev` |
+| Fonts | `fontconfig`, `freetype2`, `harfbuzz`, `fribidi` dev packages |
+| Audio & System | GStreamer 1.20+ (`base`, `good`, `pipewire`), `libpipewire-0.3-dev`, `libsystemd-dev` |
+
+Enable the repository's pre-commit hook once per clone so sync guards and
+local-patch lockfile protection run automatically:
+
+```bash
+git config core.hooksPath .githooks
+```
 
 ## Optics Graphics Stack
 
-Wavora depends on the Optics C libraries (`iris`, `lens`, `flux`). The
-Rust `-sys` crates locate them through `pkg-config` at build time. There
-are two ways to make the libraries visible.
+Wavora declares four safe Optics wrappers in `Cargo.toml` (`optics-app`,
+`optics-gfx`, `optics-ui`, `optics-window`) pinned to one immutable release
+tag with `features = ["static"]`. Together with their `-sys` crates and
+`optics-build`, `Cargo.lock` resolves 9 Optics packages at that release
+(enforced by `tests/optics_pin.rs`; see
+[ADR-0005](../adr/0005-optics-presentation-adoption-contract.md)).
 
-### System install
+### Canonical Static Build (Primary Worktree)
 
-Build and install Optics into a system prefix so `pkg-config` finds the
-`.pc` files automatically. Use this for a global install, or for release
-builds:
-
-```bash
-git clone https://github.com/ming2k/optics.git && cd optics
-meson setup build --prefix=/usr/local \
-    -Ddefault_library=static -Dexamples=false
-meson compile -C build && sudo meson install -C build
-```
-
-After this step, `pkg-config --libs iris` succeeds without extra
-environment variables.
-
-### Development build (no install)
-
-Build Optics without installing it. This is the recommended path for the
-development loop, because the local checkout can drive both the Wavora
-build and the optics crates themselves:
+Build and install the exact Optics tag pinned in `Cargo.toml`:
 
 ```bash
-git clone https://github.com/ming2k/optics.git && cd optics
-meson setup build -Dexamples=false
-meson compile -C build
+OPTICS_TAG=$(grep -oP 'https://github\.com/ming2k/optics",\s*tag\s*=\s*"\K[^"]+' Cargo.toml | head -1)
+git clone --depth 1 --branch "$OPTICS_TAG" https://github.com/ming2k/optics.git /tmp/optics
+CC=gcc-15 meson setup /tmp/optics/build /tmp/optics \
+    --prefix=/usr/local \
+    --libdir=lib \
+    -Ddefault_library=static \
+    -Dexamples=false \
+    -Dtests=false
+meson compile -C /tmp/optics/build
+sudo meson install -C /tmp/optics/build
 ```
 
-The `meson-uninstalled/` directory inside the build tree contains `.pc`
-files that reference headers and libraries in place, so `pkg-config`
-resolves them without an install step.
-
-## Development Loop
-
-With the development build of Optics in place, a one-time Cargo
-configuration makes the loop frictionless: `cargo run` then needs no
-environment variables and no `sudo meson install`.
-
-### Cargo configuration
-
-Copy the example config and point `PKG_CONFIG_PATH` at the meson
-uninstalled directory:
+Then build and test Wavora:
 
 ```bash
-cp .cargo/config.toml.example .cargo/config.toml
+OPTICS_STATIC=1 cargo nextest run --locked --workspace
+OPTICS_STATIC=1 cargo build --workspace --release --locked
 ```
 
-Edit `.cargo/config.toml` and set `PKG_CONFIG_PATH` to the absolute path
-of the `meson-uninstalled` directory in your Optics build tree:
+### Dynamic Iteration Against a Sibling Optics Checkout
 
-```toml
-[env]
-PKG_CONFIG_PATH = "/path/to/optics/build/meson-uninstalled"
-```
+If you are iterating on Optics alongside Wavora, use a dedicated linked
+worktree with `.cargo/optics-local.toml` (`OPTICS_DYNAMIC=1`) so `main` keeps
+the canonical `Cargo.lock`. See [Local Optics Worktree](local-worktree.md).
 
-`.cargo/config.toml` is gitignored because it holds machine-specific
-paths. The example file also contains an optional `[patch]` block that
-overrides the optics crates pinned in `Cargo.toml` with the local
-checkout; enable it when editing Optics alongside Wavora.
+In dynamic development builds, `crates/wavora-ui/build.rs` and
+`crates/wavora-visuals/build.rs` relay the `DEP_OPTICS_APP_RS_RPATHS` and
+`DEP_OPTICS_GFX_RS_RPATHS` rpaths so binaries and test executables locate the
+uninstalled Optics shared libraries without `LD_LIBRARY_PATH`.
 
-### Committing `Cargo.lock`
-
-The committed `Cargo.lock` must keep a `source =` line on every Optics
-package (`flux`, `flux-sys`, `lens`, `lens-sys`, `iris`, `iris-sys`).
-Without it, `cargo build --locked` — used by distro packagers, CI, and
-any consumer that does not have the local `[patch]` override — cannot
-reproduce the git dependencies and fails.
-
-A local `[patch]` override does not remove those lines on its own, but
-regenerating the lock while it is active can. Before committing
-`Cargo.lock` after touching the patch block, verify the six sources are
-present:
+## Daily Iteration Loop
 
 ```bash
-grep -c 'source = "git+https://github.com/ming2k/optics' Cargo.lock
-```
+# Fast type check for one crate
+cargo check -p wavora-app
 
-This must print `6`. If it prints `0`, regenerate the lock with the
-`[patch]` block removed, then commit it.
+# Targeted unit tests
+cargo nextest run -p wavora-media --lib
 
-### Run
-
-```bash
+# Run the app in debug mode
 cargo run -- ~/Music
-cargo run -- --visuals --preset=0
+
+# Verify sync guards (no Rust compilation required)
+bash scripts/check-packaging-sync.sh
+bash scripts/check-nfr-sync.sh
+
+# Full pre-delivery check
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo nextest run --workspace --all-targets
+cargo test --doc --workspace
 ```
 
-No `--release` is needed for everyday iteration. Add `--release` only
-when working on performance-sensitive paths such as the visual stage,
-where the optimized build behaves differently.
+## Contributor Environment Variables
 
-### Runtime library resolution
+| Variable | Scope | Effect |
+| :--- | :--- | :--- |
+| `WAVORA_DEV_VIEW` | Debug builds only | Opens a specific view on startup (`home`, `recent`, `library`, `albums`, `favorites`, `playlists`, `folders`, `lyrics`, `visuals`, `settings`) |
+| `WAVORA_LOG_PRESENTS` | Any build | When set to anything other than `0`, logs 5-second present counts and effective fps to `stderr` |
+| `OPTICS_DEVTOOLS` | Release builds (`DevtoolsMode::Env`) | Set to `1` or `open` to enable Optics DevTools (`Ctrl+Shift+I`) when linked against an Optics built with `-Ddevtools=enabled`; debug builds enable DevTools automatically (`DevtoolsMode::On`) |
+| `OPTICS_DYNAMIC` | Build time | Set to `1` in `.cargo/optics-local.toml` to override `features = ["static"]` during sibling-checkout iteration; pass `OPTICS_DYNAMIC=0` to verify static linking |
+| `OPTICS_STATIC` | Build time | Set to `1` in CI / canonical release builds to force static Optics linking |
 
-`build.rs` relays the rpath that the `iris` safe wrapper crate publishes
-through its `links = "iris_rs"` metadata. The rpath points at the meson
-build tree, so the dynamic loader finds `libiris`, `liblens`, and
-`libflux` without `LD_LIBRARY_PATH` or an install step. This applies only
-to dynamic development builds; static release builds are self-contained.
+## Common Build and Runtime Errors
 
-## Release Build
+### `OpticsTooOld` on startup
 
-For a static binary matching the shipped artifacts, use the system
-install of Optics above together with the static link flag:
+Wavora checks `optics_window::version()`, `optics_ui::version()`, and
+`optics_gfx::version()` against `runner::MINIMUM_LINKED_OPTICS` (`0.0.96`) at
+startup. Rebuild and reinstall Optics at the tag pinned in `Cargo.toml`.
 
-```bash
-PKG_CONFIG_ALL_STATIC=1 cargo build --release --locked
-```
+### `tests/optics_pin.rs` fails
 
-This mirrors the commands in [README](../../README.md).
+`Cargo.lock` must keep `source = "git+https://github.com/ming2k/optics?tag=..."`
+for all 9 Optics packages when no local `[patch]` is active. If a local patch
+was removed, restore `Cargo.lock` and re-run `cargo nextest run --test optics_pin`.
 
-## Common Errors
+### Stale sibling Optics build
 
-### `Package 'iris' not found` / `Package 'lens' not found`
-
-`pkg-config` cannot locate the Optics `.pc` files. Either install Optics
-system-wide or set `PKG_CONFIG_PATH` in `.cargo/config.toml` as described
-above.
-
-Verify the fix:
+After pulling new commits in `../optics`, recompile its Meson build tree:
 
 ```bash
-pkg-config --libs iris lens flux
-```
-
-### `error while loading shared libraries: libiris.so`
-
-The dev binary cannot find the Optics libraries at runtime. The rpath
-from `build.rs` was not applied — usually because Optics was built in a
-tree other than the one the `iris` crate reported, or the build tree
-moved. Rebuild Wavora from the checkout adjacent to `../optics`:
-
-```bash
-cargo build
-```
-
-If the checkout lives elsewhere, rebuild Optics where `build.rs` can
-discover it, or fall back to the system install path.
-
-### Stale build tree after Optics update
-
-After pulling new Optics commits, recompile the build tree:
-
-```bash
-cd ../optics && meson compile -C build
-```
-
-If the meson configuration changed, reconfigure first:
-
-```bash
-meson setup build --reconfigure -Dexamples=false
-meson compile -C build
+meson compile -C ../optics/build
 ```

@@ -1,8 +1,18 @@
-# ADR-0001: Code as the Single Source of Truth for Declared Capabilities
+---
+id: ADR-0001
+title: "Code as the Single Source of Truth for Declared Capabilities"
+status: accepted
+date: 2026-08-26
+scope: media/wavora-media, packaging/desktop, docs/reference
+superseded_by: null
+negative_knowledge: true
+---
+
+# 0001. Code as the Single Source of Truth for Declared Capabilities
 
 - Status: Accepted
 - Date: 2026-08-26
-- Deciders: maintainer
+- Deciders: Wavora Maintainers
 
 ## Context
 
@@ -43,6 +53,14 @@ the only thing that kept them aligned, and it failed exactly as expected.
 4. Update procedure (single direction, no exceptions): change the constant
    first, then every derived surface in the same commit.
 
+### Invariants & Behavioral Boundaries
+
+- `[INV-MEDIA-01] Code as Single Source of Truth`: `SUPPORTED_AUDIO_EXTENSIONS`,
+  `SUPPORTED_AUDIO_MIME_TYPES`, and anchored NFR constants in Rust source are
+  the sole authority for declared audio capabilities and numeric operational
+  bounds, enforced mechanically by `crates/wavora-media/tests/packaging_sync.rs`,
+  `scripts/check-packaging-sync.sh`, and `scripts/check-nfr-sync.sh`.
+
 ## Alternatives considered
 
 - **Manual diligence / review checklist.** Status quo that produced both
@@ -73,7 +91,6 @@ the only thing that kept them aligned, and it failed exactly as expected.
 
 ## Compliance
 
-This ADR follows the repository ADR workflow
-([docs/dev/documentation/adr-workflow.md](../dev/documentation/adr-workflow.md)):
-durable architectural decision, one location, statuses from the canonical
-set.
+This ADR follows the repository [ADR Standards](../dev/standards/adr.md):
+durable architectural decision, YAML frontmatter, canonical status, and
+mechanical verification.

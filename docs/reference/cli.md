@@ -1,8 +1,7 @@
-# CLI Reference
+# CLI & Shortcuts Reference
 
-The `wavora` command-line interface accepts flags to open specific
-views, configure visual effects, and accepts file or directory paths to
-queue audio or scan for music.
+The `wavora` command-line interface accepts startup view/preset flags and
+audio file or music directory paths.
 
 ## Synopsis
 
@@ -13,28 +12,44 @@ wavora [OPTIONS] [AUDIO_FILE | MUSIC_DIRECTORY]...
 ## Options
 
 | Flag | Description |
-|---|---|
-| `-h`, `--help` | Show this help. |
-| `-V`, `--version` | Show the version. |
-| `--visuals` | Opens Visuals view on startup. |
-| `--library` | Opens Library view on startup. |
-| `--playlists` | Opens Playlists view on startup. |
-| `--lyrics` | Opens Lyrics view on startup. |
-| `--preset=<N>` | Selects subject effect preset (wraps modulo 11). |
+| :--- | :--- |
+| `-h`, `--help` | Print usage and exit (when passed as the first argument). |
+| `-V`, `--version` | Print `wavora <version>` and exit (when passed as the first argument). |
+| `--visuals` | Open the Visual Stage on startup. |
+| `--lyrics` | Open the Lyrics view on startup. |
+| `--preset=<N>` | Select subject effect preset `N` (wraps modulo 11) and activate its matching bundled visual theme on startup. |
 
 ## Positional Arguments
 
-- `AUDIO_FILE`: Path or `file://` URI to an audio file. Must exist on
-  disk. Queued for playback.
-- `MUSIC_DIRECTORY`: Path or `file://` URI to a directory. Must exist
-  on disk. Scanned for music.
+- `AUDIO_FILE`: Path or `file://` URI to an existing audio file. Queued for
+  playback on startup.
+- `MUSIC_DIRECTORY`: Path or `file://` URI to an existing directory. Scanned
+  for supported music files on startup.
+
+## Keyboard Shortcuts
+
+Transport and stage shortcuts active in the Wavora window
+(`wavora_ui::runner::shortcut_action`):
+
+| Key | Action |
+| :--- | :--- |
+| `Space` | Play / pause |
+| `Left` | Previous track |
+| `Right` | Next track |
+| `Up` | Volume up |
+| `Down` | Volume down |
+| `m` | Toggle mute |
+| `f` | Toggle favorite on the current track |
+| `[` | Step playback speed down (`2×` → `1.5×` → `1.25×` → `1×` → `0.75×` → `0.5×`) |
+| `]` | Step playback speed up (`0.5×` → `0.75×` → `1×` → `1.25×` → `1.5×` → `2×`) |
+| `Esc` | Collapse the Visual Stage fine-tune panel, or leave the Visual Stage |
 
 ## Examples
 
-Open the visuals view directly:
+Open the Visual Stage directly with effect preset `3`:
 
 ```bash
-wavora --visuals
+wavora --visuals --preset=3
 ```
 
 Queue an audio file for playback on startup:
@@ -43,8 +58,8 @@ Queue an audio file for playback on startup:
 wavora /path/to/music.flac
 ```
 
-Scan a directory for music and select a visual preset:
+Scan a music directory on startup:
 
 ```bash
-wavora --preset=4 ~/Music
+wavora ~/Music
 ```

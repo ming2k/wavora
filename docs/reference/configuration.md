@@ -1,105 +1,90 @@
 # Configuration Reference
 
-Wavora stores preferences and state across multiple JSON files. The settings
-interface displays the exact path for the current system. Files are replaced
-atomically and use private user-only permissions on Unix.
+Wavora stores preferences and catalog state under platform-native XDG
+directories. All JSON files are replaced atomically with `fsync` and private
+user-only permissions (`0700` directories, `0600` files on Unix).
 
-## File locations
+## File Locations
 
-Wavora uses a configuration file, a session-state file, and a SQLite
-catalog, located in the platform-native directories. On Linux, these
-honor the XDG Base Directory Specification. Older releases also wrote a
-`favorites.json`; it is still read for migration but no longer written.
-
-The project ID is `io.github.ming2k.Wavora`.
+The application ID is `io.github.ming2k.Wavora`.
 
 | File | Location | Content |
-|---|---|---|
-| `config.json` | Platform config dir (`XDG_CONFIG_HOME` on Linux) | User preferences |
-| `state.json` | Platform state dir (`XDG_STATE_HOME` on Linux) | Session recovery (legacy) |
-| `library.sqlite3` | Platform data dir (`XDG_DATA_HOME` on Linux) | Music catalog, playlists, favorites, playback state |
+| :--- | :--- | :--- |
+| `config.json` | Platform config dir (`XDG_CONFIG_HOME`) | User preferences (`CONFIG_VERSION = 9`) |
+| `state.json` | Platform state dir (`XDG_STATE_HOME`) | Legacy session recovery (`STATE_VERSION = 1`, read for migration) |
+| `favorites.json` | Platform data dir (`XDG_DATA_HOME`) | Legacy favorites (`USER_DATA_VERSION = 1`, read for migration) |
+| `library.sqlite3` | Platform data dir (`XDG_DATA_HOME`) | SQLite WAL catalog: tracks, playlists, favorites, history, artwork cache |
 
-Favorites, playlists, and the most-recently-played track live in the
-SQLite catalog, not in JSON. See the
-[Track Identity Reference](track-identity.md) for how favorites, recent
-history, and session recovery are keyed on durable track identities.
-
-## config.json
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `library_roots` | `PathBuf[]` | `[]` | Scanned music directories |
-| `volume` | `f32` | `0.72` | Range `0.0`–`1.0` |
-| `playback_mode` | `enum` | `sequential` | `sequential` \| `repeat-one` \| `shuffle` |
-| `language` | `enum` | `system` | `system` \| `english` \| `simplified-chinese` |
-| `playlist_display` | `enum` | `list` | `list` \| `covers` |
-| `visual_stage` | `object` | (See below) | Audio-reactive stage settings |
-
-## state.json (legacy)
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `recent_uris` | `String[]` | `[]` | Up to 40 played URIs; read only for migration |
-| `last_track_uri` | `String` | `null` | Last-played URI; read only for migration |
-
-These fields are read from older installs to migrate state into the
-catalog. They are not written in the current release. The active
-session-recovery and recent-history mechanisms are catalog-keyed; see
-the [Track Identity Reference](track-identity.md).
-
-## favorites.json (legacy)
-
-Older releases stored favorite track URIs in a JSON file. Current
-releases read this file once to migrate entries into the catalog's
-favorites system playlist, then no longer write it. Favorites now live
-in `library.sqlite3`; see the
+Favorites, playlists, playback history, and last-played track state live in
+`library.sqlite3`, keyed by durable `TrackId`. See the
 [Track Identity Reference](track-identity.md).
 
-## Corruption recovery
+## `config.json`
 
-If a JSON file is corrupted, Wavora renames it to `<name>.json.invalid` (or
-`<name>.json.invalid.<N>`) and starts with defaults for that specific file.
-This prevents a malformed configuration from permanently breaking startup.
+| Field | Type | Default | Accepted Values / Notes |
+| :--- | :--- | :--- | :--- |
+| `version` | `u32` | `9` | Schema version (`CONFIG_VERSION`) |
+| `library_roots` | `PathBuf[]` | `[]` | Scanned and watched music directories (sorted and deduplicated on load) |
+| `volume` | `f32` | `0.72` | Clamped to `0.0..=1.0` |
+| `playback_mode` | `enum` | `sequential` | `sequential` \| `repeat-one` \| `shuffle` |
+| `playback_speed` | `enum` | `normal` | Pitch-preserving WSOLA speed: `half` (`0.5×`) \| `three-quarters` (`0.75×`) \| `normal` (`1×`) \| `one-and-quarter` (`1.25×`) \| `one-and-half` (`1.5×`) \| `double` (`2×`) |
+| `language` | `enum` | `system` | `system` \| `english` \| `simplified-chinese` |
+| `playlist_display` | `enum` | `list` | `list` \| `covers` |
+| `lazy_visuals` | `bool` | `false` | When `true`, freezes the animated starfield/background while playback is paused |
+| `scan_policy` | `enum` | `startup` | `startup` \| `manual` |
+| `appearance` | `enum` | `system` | `system` \| `light` \| `dark` |
+| `visual_stage` | `object` | Theme `0` (Void) | Bundled theme index, subject layer, and ambient layer; see [Visual Reference](visuals.md) |
 
-## Environment variables
+Legacy top-level fields (`visual_preset`, `visual_intensity`, `visual_motion`,
+`visual_depth`, `visual_glow`, `atmosphere`, `recent_uris`, `favorite_uris`,
+`last_track_uri`) are accepted on load for migration and omitted when writing
+`config.json`.
 
-The following environment variables influence behavior on Linux:
+## Legacy Migration Files
 
-| Variable | Description |
-|---|---|
-| `XDG_CONFIG_HOME` | Overrides the platform configuration directory |
-| `XDG_STATE_HOME` | Overrides the platform state directory |
-| `XDG_DATA_HOME` | Overrides the platform data directory |
+- **`state.json`**: Older releases stored `recent_uris` (up to 40 URIs) and
+  `last_track_uri`. Current releases read them once to migrate into
+  `library.sqlite3`.
+- **`favorites.json`**: Older releases stored `favorite_uris`. Current releases
+  read them once to migrate into the catalog's favorites system playlist.
 
-When `language` is set to `system`, Wavora evaluates the following locale
-variables in priority order: `LC_ALL`, `LC_MESSAGES`, `LANGUAGE`, and `LANG`.
+## Corruption Recovery
 
-## Playlist presentation
+If a JSON file fails to parse, Wavora renames it to `<name>.json.invalid` (or
+`<name>.json.invalid.<N>`) and falls back to defaults for that file so startup
+is never permanently blocked.
 
-`playlist_display` controls the selector shown on the Playlists page.
+## Environment Variables
+
+| Variable | Effect |
+| :--- | :--- |
+| `XDG_CONFIG_HOME` | Overrides the configuration directory for `config.json` |
+| `XDG_STATE_HOME` | Overrides the state directory for legacy `state.json` |
+| `XDG_DATA_HOME` | Overrides the data directory for `library.sqlite3` and legacy `favorites.json` |
+| `LC_ALL`, `LC_MESSAGES`, `LANGUAGE`, `LANG` | Evaluated in priority order when `language` is `system` |
+
+## Playlist Presentation
+
+`playlist_display` selects the playlist collection layout:
 
 | Value | Behavior |
-|-------|----------|
-| `list` | Compact dropdown selector and full track table |
-| `covers` | Local-artwork card selector and full track table |
+| :--- | :--- |
+| `list` | Compact selector list with full track table |
+| `covers` | Local-artwork cover card grid with full track table |
 
-The default is `list`. Existing configurations that predate this field receive
-that default during normalization. Changing the selector in the interface
-updates the preference automatically.
+## Visual Stage Example
 
-## Visual stage
-
-`visual_stage` is one persisted object with two independent modules,
-`subject` and `ambient`. The full field ranges, material kinds, source
-properties, and the pre-version-9 migration are listed in the
-[Visual Reference](visuals.md). A representative configuration:
+`visual_stage` persists the selected theme index together with its expanded
+`subject` and `ambient` modules. See [Visual Reference](visuals.md) for all
+ranges, material kinds, and migration rules.
 
 ```json
 {
   "visual_stage": {
+    "theme": 0,
     "subject": {
       "enabled": true,
-      "effect": 0,
+      "effect": 3,
       "tuning": {
         "intensity": 1.0,
         "motion": 1.0,
@@ -110,7 +95,7 @@ properties, and the pre-version-9 migration are listed in the
     "ambient": {
       "enabled": true,
       "field": {
-        "kind": "none"
+        "kind": "nebula"
       },
       "sources": []
     }

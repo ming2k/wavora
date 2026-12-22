@@ -1,8 +1,19 @@
-# ADR-0002: Event-Driven Reactive Indexing and Comprehensive Drift Elimination
+---
+id: ADR-0002
+title: "Event-Driven Reactive Indexing and Comprehensive Drift Elimination"
+status: accepted
+date: 2026-08-27
+scope: catalog/wavora-library, media/wavora-media, scanner/events
+superseded_by: null
+negative_knowledge: true
+---
 
-- Status: Proposed
+# 0002. Event-Driven Reactive Indexing and Comprehensive Drift Elimination
+
+- Status: Accepted
 - Date: 2026-08-27
-- Deciders: maintainer
+- Deciders: Wavora Maintainers
+- Extended by: [ADR-0006](0006-catalog-commit-boundaries.md) — canonical `ScanScope` sets and bounded per-frame `LibraryPage` commits
 
 ## Context
 
@@ -288,7 +299,7 @@ concurrency:
 
 ## Compliance
 
-This ADR follows the repository ADR workflow
-([docs/dev/documentation/adr-workflow.md](../dev/documentation/adr-workflow.md)):
-durable architectural decision, status `Proposed`, registered in
-`docs/adr/index.md`.
+This ADR follows the repository [ADR Standards](../dev/standards/adr.md):
+durable architectural decision, status `accepted` (implemented via
+`wavora_media::watcher::LibraryWatcher`, `scan_epoch` in `wavora-library`,
+and `CachedAudioEvidence`), registered in [ADR Index](index.md).

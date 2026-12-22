@@ -1,13 +1,17 @@
 # Contributor Documentation
 
-Contributor documentation covers repository maintenance and project-internal
-workflows. User-facing pages must not link into this directory.
+Contributor-only documentation for Wavora. User-facing material lives under
+the public `docs/` sections; see the [documentation index](../index.md).
+Public documentation must never link into this directory.
 
-- [Development Setup](setup.md) covers prerequisites, the Optics
-  setup options, the `cargo run` development loop, the release build,
-  and common build errors.
-- [Cross-Repository Development](cross-repository-development.md) covers
-  the long-lived `dev` worktree that patches Wavora against a sibling
-  Optics checkout while `main` keeps the canonical pinned dependency graph.
-- [Documentation Governance](documentation/index.md) defines documentation
-  routing, writing style, update rules, and review requirements.
+## Pages
+
+| Page | Purpose |
+| :--- | :--- |
+| [Development Setup](setup.md) | Prerequisites, pinned Optics build, `cargo nextest` loop, dev environment variables, and troubleshooting |
+| [Local Optics Worktree](local-worktree.md) | Developing against a sibling `../optics` checkout via `.cargo/optics-local.toml`, pre-commit hooks, and release promotion |
+| [Project Layout](project-layout.md) | 9-crate workspace map, root configuration files, and crate ownership rules |
+| [System Invariants](invariants.md) | Invariant admissibility matrix, active `[INV-*]` anchors, and tag discipline |
+| [Workflow & Review Gates](workflow.md) | Code-to-documentation trigger matrix, CI/pre-commit mechanical gates, and release hygiene |
+| [Postmortems](postmortems/0001-opus-mime-overclaim.md) | Blameless incident analyses and resulting structural safeguards |
+| [Engineering Standards](standards/README.md) | Meta-standards for documentation taxonomy, ADRs, automated testing, postmortems, and style |
