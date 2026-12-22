@@ -531,6 +531,7 @@ pub fn build(
                     presentation,
                     galleries.current.is_some(),
                     app.fullscreen_chrome_opacity(),
+                    frame.reduced_motion(),
                     px,
                     py,
                 );
@@ -580,6 +581,7 @@ pub fn build(
                                 presentation,
                                 galleries.current.is_some(),
                                 app.fullscreen_chrome_opacity(),
+                                frame.reduced_motion(),
                                 px,
                                 py,
                             ));

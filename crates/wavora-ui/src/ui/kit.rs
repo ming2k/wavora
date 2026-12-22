@@ -1307,45 +1307,49 @@ fn underline_segmented(
                 let bar_right = anim_right.clamp(bar_left + 6.0, track_w.max(bar_left + 6.0));
                 let bar_w = (bar_right - bar_left).max(0.0);
 
-                frame.stack().width(track_w).height(3.0).show(|frame| {
-                    if let Some(baseline) = baseline_color {
+                frame
+                    .stack()
+                    .width(track_w)
+                    .height(control::TAB_INDICATOR)
+                    .show(|frame| {
+                        if let Some(baseline) = baseline_color {
+                            frame
+                                .row()
+                                .width(track_w)
+                                .height(control::TAB_INDICATOR)
+                                .items_center()
+                                .show(|frame| {
+                                    frame
+                                        .row()
+                                        .width(track_w)
+                                        .height(1.5)
+                                        .bg(baseline)
+                                        .corner_radii(radius::PILL)
+                                        .show(|_| {});
+                                });
+                        }
                         frame
                             .row()
                             .width(track_w)
-                            .height(3.0)
+                            .height(control::TAB_INDICATOR)
                             .items_center()
                             .show(|frame| {
+                                if bar_left > 0.0 {
+                                    frame.spacer(bar_left);
+                                }
                                 frame
                                     .row()
-                                    .width(track_w)
-                                    .height(1.5)
-                                    .bg(baseline)
+                                    .width(bar_w)
+                                    .height(2.5)
+                                    .bg(p.accent)
                                     .corner_radii(radius::PILL)
                                     .show(|_| {});
                             });
-                    }
-                    frame
-                        .row()
-                        .width(track_w)
-                        .height(3.0)
-                        .items_center()
-                        .show(|frame| {
-                            if bar_left > 0.0 {
-                                frame.spacer(bar_left);
-                            }
-                            frame
-                                .row()
-                                .width(bar_w)
-                                .height(2.5)
-                                .bg(p.accent)
-                                .corner_radii(radius::PILL)
-                                .show(|_| {});
-                        });
-                });
+                    });
             } else {
                 // First mount frame: reserve indicator height and request one
                 // immediate follow-up frame once Optics commits item rects.
-                frame.spacer(3.0);
+                frame.spacer(control::TAB_INDICATOR);
                 mark_animation_pending();
             }
 
@@ -1357,7 +1361,7 @@ fn underline_segmented(
     changed
 }
 
-/// Default app-level horizontal hardware-fader slider: recessed milled groove,
+/// Default app-level horizontal hardware-fader slider: tonal groove,
 /// unipolar or bipolar accent fill, and a tactile rounded-rectangular fader cap
 /// with an etched center indicator hairline. Never hijacks scroll wheel events.
 /// Returns `(changed, animating)`.
@@ -1482,7 +1486,7 @@ pub fn slider(
                     half_cap
                 };
 
-                // Layer 3: Recessed milled horizontal groove.
+                // Layer 3: Tonal horizontal groove.
                 frame
                     .row()
                     .width(width)
@@ -1504,11 +1508,7 @@ pub fn slider(
                 let fill_left = cap_center_x.min(anchor_x);
                 let fill_w = (cap_center_x - anchor_x).abs();
                 if fill_w > 0.75 {
-                    let fill_color = if opts.enabled {
-                        p.accent.lerp(p.accent_ink, emphasis * 0.35)
-                    } else {
-                        p.text_tertiary.with_alpha(120)
-                    };
+                    let fill_color = p.console_fader_fill(opts.enabled, emphasis);
                     frame
                         .row()
                         .width(width)
@@ -1585,7 +1585,7 @@ pub fn slider(
 }
 
 /// Default app-level vertical hardware-fader slider (e.g. Volume popover):
-/// milled vertical groove, bottom-to-cap accent fill, and a tactile horizontal
+/// tonal vertical groove, bottom-to-cap accent fill, and a tactile horizontal
 /// fader cap with an etched center indicator hairline.
 #[allow(clippy::too_many_arguments)]
 pub fn vertical_slider(
@@ -1653,7 +1653,7 @@ pub fn vertical_slider(
                     .bg(opts.backdrop)
                     .show(|_| {});
 
-                // Layer 2: Recessed milled vertical groove.
+                // Layer 2: Tonal vertical groove.
                 frame
                     .column()
                     .width(box_w)
@@ -1673,11 +1673,7 @@ pub fn vertical_slider(
                 // Layer 3: Bottom-to-cap accent fill.
                 let fill_h = (bottom_y - cap_center_y).max(0.0);
                 if fill_h > 0.75 {
-                    let fill_color = if opts.enabled {
-                        p.accent.lerp(p.accent_ink, emphasis * 0.35)
-                    } else {
-                        p.text_tertiary.with_alpha(120)
-                    };
+                    let fill_color = p.console_fader_fill(opts.enabled, emphasis);
                     frame
                         .column()
                         .width(box_w)
@@ -1764,12 +1760,9 @@ pub struct SegmentedOpts {
     pub item_height: f32,
     /// Label typography size.
     pub text_size: f32,
-    /// Uniform inset padding between the outer recessed trough and the sliding
+    /// Uniform inset padding between the outer tonal track and the sliding
     /// capsule.
     pub track_pad: f32,
-    /// Optional override for the recessed trough background (e.g.
-    /// `Palette::segmented_track_on_sunken()` when placed on `surface_sunken`).
-    pub track_bg: Option<Color>,
 }
 
 impl Default for SegmentedOpts {
@@ -1783,19 +1776,18 @@ impl Default for SegmentedOpts {
             item_height: control::SM - track_pad * 2.0,
             text_size: type_scale::CAPTION,
             track_pad,
-            track_bg: None,
         }
     }
 }
 
-/// A compact inline segmented control with a recessed tonal pill trough and
+/// A compact inline segmented control with a tonal pill trough and
 /// an elastic dual-spring neutral elevated sliding capsule.
 pub fn segmented(frame: &mut Frame, id: &str, selected: &mut usize, labels: &[&str]) -> bool {
     segmented_with(frame, id, selected, labels, SegmentedOpts::default())
 }
 
 /// Configurable segmented control supporting fixed equal-width layouts (e.g.
-/// Queue header, Settings, Visuals inspector) and sunken-surface troughs,
+/// Queue header, Settings, Visuals inspector),
 /// all sharing a borderless neutral elevated sliding capsule.
 pub fn segmented_with(
     frame: &mut Frame,
@@ -1818,7 +1810,7 @@ pub fn segmented_with(
     };
     let track_pad = opts.track_pad.max(2.0);
     let item_height = opts.item_height.max(20.0);
-    let track_bg = opts.track_bg.unwrap_or_else(|| p.segmented_track());
+    let track_bg = p.segmented_track();
 
     let mut item_widths = Vec::with_capacity(labels.len());
     let mut item_offsets = Vec::with_capacity(labels.len());
@@ -1899,7 +1891,7 @@ pub fn segmented_with(
                 .height(item_height)
                 .show(|frame| {
                     // Layer 0: Elastic spring-animated neutral tonal capsule,
-                    // lifted cleanly above the recessed trough without borders.
+                    // lifted cleanly above the tonal track without borders.
                     frame
                         .row()
                         .width(track_w)
@@ -1988,7 +1980,7 @@ pub fn segmented_tabs(
             id,
             selected,
             items,
-            34.0,
+            control::TAB_ITEM,
             space::MD,
             space::XS,
             type_scale::LABEL,
@@ -1996,7 +1988,7 @@ pub fn segmented_tabs(
             Color::TRANSPARENT,
             0.0,
             0.0,
-            Some(p.surface_raised),
+            Some(p.surface_card),
             0.0,
         );
         fill(frame);
@@ -2282,16 +2274,24 @@ pub fn media_row(
     response
 }
 
-/// A resting card surface for grouped content.
-pub fn card<R>(frame: &mut Frame, body: impl FnOnce(&mut Frame) -> R) -> R {
-    let p = palette();
+pub const CARD_PADDING: f32 = space::LG;
+
+/// Scrollable cards put padding inside the scroll area to keep its gutter clear.
+pub fn card_surface<'a, 'frame>(
+    frame: &'a mut Frame<'frame>,
+) -> optics_ui::FlexBuilder<'a, 'frame> {
     frame
         .column()
-        .gap(space::MD)
-        .padding(space::LG)
         .cross(Align::Stretch)
-        .bg(p.surface_raised)
-        .corner_radii(radius::LG)
+        .bg(palette().surface_card)
+        .corner_radii(radius::XL)
+}
+
+/// A resting card surface for grouped content.
+pub fn card<R>(frame: &mut Frame, body: impl FnOnce(&mut Frame) -> R) -> R {
+    card_surface(frame)
+        .gap(space::MD)
+        .padding(CARD_PADDING)
         .show_flat(body)
 }
 

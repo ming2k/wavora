@@ -32,6 +32,19 @@ const STAGE_CHROME_TOP_INSET: f32 = 16.0;
 const STAGE_CHROME_SIDE_INSET: f32 = 24.0;
 const STAGE_CHROME_BUTTON_SIZE: f32 = 34.0;
 const STAGE_FLOATING_SAFE_PAD: f32 = 24.0;
+/// Maximum vertical retraction travel (logical px) for bottom-anchored `dock`
+/// decks during fullscreen idle auto-hide.
+const STAGE_DOCK_COLLAPSE_BOTTOM_TRAVEL: f32 = 40.0;
+/// Maximum upward retraction travel (logical px) for top-anchored `dock` decks,
+/// bounded by `space::SM` so the dock never overlaps the top collapse handle.
+const STAGE_DOCK_COLLAPSE_TOP_TRAVEL: f32 = space::SM;
+/// Subtle downward tuck (logical px) for center-anchored `dock` decks.
+const STAGE_DOCK_COLLAPSE_CENTER_TRAVEL: f32 = 18.0;
+/// Maximum horizontal convergence ratio (fraction of resting width) when a
+/// floating `dock` collapses during fullscreen idle auto-hide.
+const STAGE_DOCK_COLLAPSE_WIDTH_RATIO: f32 = 0.10;
+/// Minimum width floor while converging so inner controls never invert.
+const STAGE_DOCK_COLLAPSE_MIN_WIDTH: f32 = 180.0;
 const STAGE_WIDE_SIDE_PAD: f32 = 28.0;
 const ZEN_FOCUS_DEFAULT_WIDTH: f32 = 380.0;
 const WIDE_STAGE_MAX_WIDTH: f32 = 980.0;
@@ -525,6 +538,49 @@ fn deck_is_floating(presentation: ResolvedPresentation, has_artwork: bool) -> bo
     }
 }
 
+/// Returns the effective opacity factor driving spatial dock collapse
+/// (`1.0` under `reduced_motion` so the dock fades in place without motion).
+#[inline]
+const fn dock_collapse_opacity(chrome_opacity: f32, reduced_motion: bool) -> f32 {
+    if reduced_motion { 1.0 } else { chrome_opacity }
+}
+
+/// Computes the collapsed/converged floating `dock` rect for a given
+/// `chrome_opacity` (`1.0` = fully expanded resting rect, `0.0` = fully
+/// retracted toward its anchor edge and gently converged horizontally).
+pub(super) fn collapse_stage_dock_rect(
+    rest: Rect,
+    placement: SlotPlacement,
+    chrome_opacity: f32,
+) -> Rect {
+    let vis = chrome_opacity.clamp(0.0, 1.0);
+    let eased = vis * vis * (3.0 - 2.0 * vis);
+    let collapse = 1.0 - eased;
+    if collapse <= 1e-4 {
+        return rest;
+    }
+
+    let min_w = STAGE_DOCK_COLLAPSE_MIN_WIDTH.min(rest.w);
+    let target_w = (rest.w * (1.0 - STAGE_DOCK_COLLAPSE_WIDTH_RATIO)).max(min_w);
+    let w = rest.w + (target_w - rest.w) * collapse;
+    let dx = match placement.align_x {
+        AlignX::Start => 0.0,
+        AlignX::Center => (rest.w - w) * 0.5,
+        AlignX::End => rest.w - w,
+    };
+    let dy = match placement.align_y {
+        AlignY::Start => -STAGE_DOCK_COLLAPSE_TOP_TRAVEL * collapse,
+        AlignY::Center => STAGE_DOCK_COLLAPSE_CENTER_TRAVEL * collapse,
+        AlignY::End => STAGE_DOCK_COLLAPSE_BOTTOM_TRAVEL * collapse,
+    };
+    Rect {
+        x: rest.x + dx,
+        y: rest.y + dy,
+        w,
+        h: rest.h,
+    }
+}
+
 /// Window-space geometry for floating stage controls (`Band::Chrome` overlay).
 /// Computed once from `(width, height, curtain_offset_y, presentation)` and
 /// shared as the single source of truth between floating chrome rendering and
@@ -533,8 +589,11 @@ fn deck_is_floating(presentation: ResolvedPresentation, has_artwork: bool) -> bo
 pub(super) struct StageFloatingChromeGeometry {
     pub(super) collapse: Rect,
     pub(super) fullscreen: Rect,
-    /// Floating deck rect (any `Dock` deck, or an `Airy` deck in `Overlay`/`Cinema` layout).
+    /// Floating deck resting rect (any `Dock` deck, or an `Airy` deck in `Overlay`/`Cinema` layout).
     pub(super) floating_deck: Option<Rect>,
+    /// Anchor placement for a floating `Dock` deck so fullscreen idle auto-hide
+    /// collapses and converges it smoothly toward its anchor edge.
+    dock_placement: Option<SlotPlacement>,
 }
 
 impl StageFloatingChromeGeometry {
@@ -562,18 +621,22 @@ impl StageFloatingChromeGeometry {
             h: btn,
         };
 
+        let mut dock_placement = None;
         let floating_deck = if deck_is_floating(presentation, has_artwork) {
             let placement = presentation.resolved_deck_placement();
             let default_w = presentation.default_deck_width();
             match presentation.deck.style {
-                DeckStyle::Dock(_) => Some(resolve_floating_slot_rect(
-                    width,
-                    height,
-                    curtain_offset_y,
-                    placement,
-                    default_w,
-                    STAGE_DOCK_HEIGHT,
-                )),
+                DeckStyle::Dock(_) => {
+                    dock_placement = Some(placement);
+                    Some(resolve_floating_slot_rect(
+                        width,
+                        height,
+                        curtain_offset_y,
+                        placement,
+                        default_w,
+                        STAGE_DOCK_HEIGHT,
+                    ))
+                }
                 DeckStyle::Airy(cfg) => {
                     let safe_x = STAGE_FLOATING_SAFE_PAD.min(width * 0.1);
                     let inner_w = (width - safe_x * 2.0).max(1.0);
@@ -609,19 +672,37 @@ impl StageFloatingChromeGeometry {
             collapse,
             fullscreen,
             floating_deck,
+            dock_placement,
+        }
+    }
+
+    /// Returns the floating deck rect at the current `chrome_opacity`. For a
+    /// `Dock` deck, smoothly collapses and converges toward its anchor edge as
+    /// `chrome_opacity` drops from `1.0` toward `0.0` in fullscreen mode.
+    pub(super) fn floating_deck_at(&self, chrome_opacity: f32) -> Option<Rect> {
+        let rect = self.floating_deck?;
+        match self.dock_placement {
+            Some(placement) => Some(collapse_stage_dock_rect(rect, placement, chrome_opacity)),
+            None => Some(rect),
         }
     }
 
     /// Returns `true` when `(px, py)` hits any visible floating stage control,
     /// preventing pointer presses on floating chrome from starting a lyrics drag.
-    pub(super) fn hit_contains(&self, px: f32, py: f32, chrome_opacity: f32) -> bool {
+    pub(super) fn hit_contains(
+        &self,
+        px: f32,
+        py: f32,
+        chrome_opacity: f32,
+        reduced_motion: bool,
+    ) -> bool {
         if chrome_opacity <= 0.01 {
             return false;
         }
         rect_contains(self.collapse, px, py)
             || rect_contains(self.fullscreen, px, py)
             || self
-                .floating_deck
+                .floating_deck_at(dock_collapse_opacity(chrome_opacity, reduced_motion))
                 .is_some_and(|rect| rect_contains(rect, px, py))
     }
 }
@@ -665,6 +746,7 @@ pub(super) fn lyrics(
 
 /// Returns `true` when `(px, py)` hits any visible floating stage chrome
 /// element (collapse, fullscreen, floating overlay controls, or detached slots).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn floating_chrome_hits_pointer(
     width: f32,
     height: f32,
@@ -672,11 +754,12 @@ pub(super) fn floating_chrome_hits_pointer(
     presentation: ResolvedPresentation,
     has_artwork: bool,
     chrome_opacity: f32,
+    reduced_motion: bool,
     px: f32,
     py: f32,
 ) -> bool {
     StageFloatingChromeGeometry::resolve(width, height, curtain_offset_y, presentation, has_artwork)
-        .hit_contains(px, py, chrome_opacity)
+        .hit_contains(px, py, chrome_opacity, reduced_motion)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -810,11 +893,16 @@ pub(super) fn render_stage_floating_chrome(
         presentation,
         artwork.is_some(),
     );
+    let reduced_motion = frame.reduced_motion();
     let fullscreen = app.stage_fullscreen();
     if fullscreen {
         let (px, py) = app.pointer_pos();
         let in_top_zone = py >= curtain_offset_y && py <= curtain_offset_y + 76.0;
-        if in_top_zone || geom.hit_contains(px, py, chrome_opacity) {
+        let in_dock_zone = geom
+            .floating_deck
+            .is_some_and(|rect| rect_contains(rect, px, py));
+        if in_top_zone || in_dock_zone || geom.hit_contains(px, py, chrome_opacity, reduced_motion)
+        {
             app.mark_fullscreen_chrome_hovered();
         }
     }
@@ -894,7 +982,8 @@ pub(super) fn render_stage_floating_chrome(
     );
 
     // 3. Floating stage deck (`Dock` in any layout, or `Airy` in `Overlay`/`Cinema`).
-    if let Some(deck_rect) = geom.floating_deck {
+    let deck_collapse_opacity = dock_collapse_opacity(chrome_opacity, reduced_motion);
+    if let Some(deck_rect) = geom.floating_deck_at(deck_collapse_opacity) {
         let placement = presentation.resolved_deck_placement();
         let centered = placement.align_x == AlignX::Center;
         let interactive = match presentation.deck.style {
@@ -945,6 +1034,68 @@ pub(super) fn render_stage_floating_chrome(
     }
 }
 
+const STAGE_DOCK_THUMB_SIZE: f32 = 48.0;
+const STAGE_DOCK_MIN_TRACK_WIDTH: f32 = 48.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct StageDockColumns {
+    pub(super) inner_w: f32,
+    pub(super) thumb_size: f32,
+    pub(super) text_w: f32,
+    pub(super) controls_w: f32,
+}
+
+/// Allocates non-overlapping inner column widths for the floating `dock` bar
+/// so cover thumbnail, track metadata, and playback controls always fit
+/// strictly within `inner_w = (dock_w - space::LG * 2.0).max(0.0)` at every
+/// viewport width (including narrow windows and fullscreen collapse).
+pub(super) fn resolve_stage_dock_columns(
+    dock_w: f32,
+    show_cover: bool,
+    show_track: bool,
+    show_controls_col: bool,
+) -> StageDockColumns {
+    let inner_w = (dock_w - space::LG * 2.0).max(0.0);
+    let thumb_size = if show_cover && inner_w >= STAGE_DOCK_THUMB_SIZE {
+        STAGE_DOCK_THUMB_SIZE
+    } else {
+        0.0
+    };
+    let has_thumb = thumb_size > 0.0;
+    let after_thumb = if has_thumb && (show_track || show_controls_col) {
+        (inner_w - thumb_size - space::MD).max(0.0)
+    } else if has_thumb {
+        (inner_w - thumb_size).max(0.0)
+    } else {
+        inner_w
+    };
+
+    let (text_w, controls_w) = match (show_track, show_controls_col) {
+        (true, true) => {
+            let budget = (after_thumb - space::MD).max(0.0);
+            if budget < STAGE_DOCK_MIN_TRACK_WIDTH + 96.0 {
+                (0.0, after_thumb)
+            } else {
+                let controls = (budget * 0.46)
+                    .clamp(112.0, 224.0)
+                    .min((budget - STAGE_DOCK_MIN_TRACK_WIDTH).max(0.0));
+                let text = (budget - controls).max(0.0);
+                (text, controls)
+            }
+        }
+        (true, false) => (after_thumb, 0.0),
+        (false, true) => (0.0, after_thumb),
+        (false, false) => (0.0, 0.0),
+    };
+
+    StageDockColumns {
+        inner_w,
+        thumb_size,
+        text_w,
+        controls_w,
+    }
+}
+
 /// Unified translucent stage dock bar (`deck.style = "dock"`, ADR-0009
 /// borderless tonal surface with configurable opacity, optional compact artwork
 /// thumbnail, track metadata, transport glyphs, and knobless hairline scrubber).
@@ -959,29 +1110,11 @@ fn render_stage_dock_bar(
 ) {
     let p = palette();
     let show_cover = cfg.cover && artwork.is_some();
-    let show_track = cfg.track;
     let show_controls_col = cfg.controls || cfg.progress;
-    let inner_w = (dock_w - space::LG * 2.0).max(120.0);
-    let thumb_size = if show_cover { 48.0 } else { 0.0 };
-    let thumb_take = if show_cover {
-        thumb_size + space::MD
-    } else {
-        0.0
-    };
-    let controls_w = if !show_controls_col {
-        0.0
-    } else if show_track {
-        ((inner_w - thumb_take) * 0.46)
-            .clamp(140.0, 224.0)
-            .min((inner_w - thumb_take - 88.0).max(116.0))
-    } else {
-        (inner_w - thumb_take).max(116.0)
-    };
-    let text_w = if show_controls_col {
-        (inner_w - thumb_take - space::MD - controls_w).max(60.0)
-    } else {
-        (inner_w - thumb_take).max(60.0)
-    };
+    let cols = resolve_stage_dock_columns(dock_w, show_cover, cfg.track, show_controls_col);
+    let render_cover = cols.thumb_size > 0.0;
+    let render_track = cols.text_w > 0.0;
+    let render_controls = cols.controls_w > 0.0;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let bg_alpha = (cfg.clamped().opacity * 255.0).round().clamp(0.0, 255.0) as u8;
 
@@ -996,16 +1129,16 @@ fn render_stage_dock_bar(
         .corner_radii(radius::XL)
         .shadow(p.elevation_popover())
         .show(|frame| {
-            let cover_only = show_cover && !show_track && !show_controls_col;
+            let cover_only = render_cover && !render_track && !render_controls;
             if cover_only {
                 kit::fill(frame);
             }
-            if show_cover {
+            if render_cover {
                 kit::artwork(
                     frame,
                     app_icons,
                     artwork,
-                    thumb_size,
+                    cols.thumb_size,
                     radius::SM,
                     Glyph::Album,
                 );
@@ -1013,15 +1146,15 @@ fn render_stage_dock_bar(
             if cover_only {
                 kit::fill(frame);
             }
-            if show_track {
-                render_stage_track_widget(app, frame, text_w, language, false, true, false);
+            if render_track {
+                render_stage_track_widget(app, frame, cols.text_w, language, false, true, false);
             }
-            if show_controls_col {
+            if render_controls {
                 stage_dock_playback_controls(
                     app,
                     frame,
                     app_icons,
-                    controls_w,
+                    cols.controls_w,
                     language,
                     cfg.controls,
                     cfg.progress,
@@ -1776,7 +1909,7 @@ fn render_lyrics_stream(
     let chrome_opacity = app.fullscreen_chrome_opacity();
     let pointer_in_stream = !mid_slide
         && rect_contains(stream_rect, px, py)
-        && !floating_chrome.hit_contains(px, py, chrome_opacity);
+        && !floating_chrome.hit_contains(px, py, chrome_opacity, frame.reduced_motion());
 
     let mut drag_released_snap = false;
     if app.pointer_left_pressed() && pointer_in_stream {

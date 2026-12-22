@@ -30,6 +30,7 @@ Any precompiled `.spv` compute shader targeting `abi = 1` must satisfy:
   - `binding = 0`: `Texture2D<float4>[]` — sampled 2D float texture array (`VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE`).
   - `binding = 1`: `RWTexture2D<float4>[]` (`rgba8`) — storage 2D image array (`VK_DESCRIPTOR_TYPE_STORAGE_IMAGE`).
   - `binding = 2`: `SamplerState[]` — sampler array (`VK_DESCRIPTOR_TYPE_SAMPLER`).
+  - `binding = 3`: `RWStructuredBuffer<uint>[]` — storage buffer array (`VK_DESCRIPTOR_TYPE_STORAGE_BUFFER`) used by optional `[particles]` pools and HDR atomic splat accumulators.
 - **Push constants (`<= 72` bytes, 18 × `uint32_t`)**:
   `out_handle`, `sampler_handle`, `uniforms_handle`, `audio_handle`, `cover_handle`, `prev_frame_handle`, `backdrop_handle`, `lyric_prev_handle`, `lyric_curr_handle`, `lyric_next_handle`, `width`, `height`, `flags`, `particle_buf_handle`, `accum_buf_handle`, `particle_count`, `lyric_cue_gen`, `track_info_handle`.
   Mask every bindless handle with `handle & 0x0fffffffu` before indexing `set = 0`.
@@ -96,9 +97,14 @@ optional placement (`align_x`, `align_y`, `offset_x`, `offset_y`, `max_width`).
   canvas-blended deck with private options `cover` (`true`), `track` (`true`),
   `progress` (`true`), `controls` (`true`), and `serif` (`true`).
 - `[presentation.deck]` with `style = "dock"` (default in `overlay`):
-  translucent floating dock bar with private options `cover` (`false`),
+  translucent floating dock bar with private options `cover` (`true`),
   `track` (`true`), `progress` (`true`), `controls` (`true`), and `opacity`
-  (`0.82`, clamped to `0.2..=1.0`).
+  (`0.82`, clamped to `0.2..=1.0`). Packs whose shader already showcases the
+  album cover (such as `vinyl-halo` or `holo-card`) can opt out with
+  `cover = false`. During fullscreen idle auto-hide, floating `dock` decks
+  collapse and converge smoothly toward their anchor edge.
+- `[presentation.deck]` controls host UI chrome only and never alters shader
+  inputs, cover textures (`sample_cover`), or GPU passes.
 
 The following keys live under `vfx` in [config.json](configuration.md).
 

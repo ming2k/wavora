@@ -33,6 +33,7 @@ End-to-end profiling and architectural review of Wavora's playback, SFX (`DspCha
 
 - **Domain SSOT**: `LyricsDocument::resolve_lyric_window(position_ms)` in `wavora-domain` is the single source of truth for resolving `prev`, `current`, and `next` cue indices, normalized progress, elapsed/age timings, and next-cue ETA with `doc.offset_ms` applied uniformly. Both 2D and GPU VFX consumers derive from the same semantics.
 - **Unified Display-Rate Audible Clock**: `App::smooth_position_ms()` (anchored to the GStreamer hardware playback clock + `PlaybackSpeed`, frozen when paused, re-anchored on live speed changes, and guarded against `≤ 40 ms` backward poll jitter while honoring real seeks immediately) drives **all** visual lyric consumers—both native 2D lyrics and GPU VFX (`build_vfx_lyric_frame` and `iTime.w`).
+- **Epoch-Fenced Timeline & Seek Settling**: `AudioController::{load, seek}` return a `#[must_use]` monotonic `timeline_epoch: u64` echoed on `AudioEvent::{Position, EndOfStream}`. `App::handle_audio_event` discards any event with `epoch < self.position_epoch`, preventing buffered pre-seek/pre-load polls or EOS from reverting optimistic UI jumps. On the worker side, consecutive queued `Seek` commands coalesce to the latest target, `Playback::query_position_ms()` returns `Option<u64>` (retaining `held_position_ms` on `None` instead of fabricating `0`), and flushing seeks suppress position emission until GStreamer posts `AsyncDone` (or a 500 ms safety fallback).
 
 ### 2. Lookahead-Aligned Audio Analysis & Responsive `appsrc` Budget (`INV-SYNC-02`)
 

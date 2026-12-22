@@ -9,11 +9,15 @@ impl App {
             AudioEvent::Position {
                 position_ms,
                 duration_ms,
+                epoch,
             } => {
                 // Guard against tiny backward jitter (<= 40 ms) when hardware
                 // clock polls arrive slightly behind display-rate extrapolation
                 // during steady playback, while honoring real seeks immediately.
                 const BACKWARD_JITTER_GUARD_MS: u64 = 40;
+                if epoch < self.position_epoch {
+                    return;
+                }
                 let now = Instant::now();
                 let smoothed = self.raw_smooth_position_ms();
                 let effective_pos = if self.playback_state == PlaybackState::Playing
@@ -43,7 +47,11 @@ impl App {
                 }
             }
             AudioEvent::Analysis(features) => self.audio_features = features,
-            AudioEvent::EndOfStream => self.advance_after_end(),
+            AudioEvent::EndOfStream { epoch } => {
+                if epoch >= self.position_epoch {
+                    self.advance_after_end();
+                }
+            }
             AudioEvent::Error(error) => {
                 // A decode/load failure stops the transport outright; a
                 // failed seek leaves playback untouched.
@@ -185,19 +193,6 @@ impl App {
         }
     }
 
-    /// Plays one library track by identity, seeding the queue with the whole
-    /// library exactly as [`App::play_index`] does.
-    ///
-    /// The row menus name a track, not a library position, so this resolves
-    /// through `track_index` and reuses the library queue shape instead of
-    /// duplicating the `play_index` body at every call site.
-    pub fn play_library_track(&mut self, track_id: TrackId) {
-        let Some(&index) = self.track_index.get(&track_id) else {
-            return;
-        };
-        self.play_index(index);
-    }
-
     pub fn play_random(&mut self) {
         if self.tracks.is_empty() {
             return;
@@ -249,7 +244,7 @@ impl App {
         self.seek_ratio = 0.0;
         self.playback_state = PlaybackState::Buffering;
         self.transport_changed = true;
-        self.audio.load(uri.clone());
+        self.position_epoch = self.audio.load(uri.clone());
         self.loaded_uri = Some(uri.clone());
         self.refresh_current_lyrics();
         if let Err(error) = self.catalog.record_played(track_id) {
@@ -301,22 +296,14 @@ impl App {
 
     pub fn previous(&mut self) {
         if self.position_ms > 4_000 {
-            self.position_ms = 0;
-            self.position_synced_at = Instant::now();
-            self.seek_ratio = 0.0;
-            self.transport_changed = true;
-            self.audio.seek(0);
+            self.seek_to_ms(0);
             return;
         }
         if let Some(track_id) = self.playback_queue.previous(self.playback_mode) {
             self.derived.invalidate_queue();
             self.play_track(track_id);
         } else {
-            self.position_ms = 0;
-            self.position_synced_at = Instant::now();
-            self.seek_ratio = 0.0;
-            self.transport_changed = true;
-            self.audio.seek(0);
+            self.seek_to_ms(0);
         }
     }
 
@@ -341,10 +328,11 @@ impl App {
         clippy::cast_precision_loss,
         clippy::cast_sign_loss
     )]
-    pub fn commit_seek(&self) {
+    pub fn seek_to_ratio(&mut self, ratio: f32) {
         if self.duration_ms > 0 {
-            let position = (f64::from(self.seek_ratio) * self.duration_ms as f64) as u64;
-            self.audio.seek(position);
+            let clamped = ratio.clamp(0.0, 1.0);
+            let position = (f64::from(clamped) * self.duration_ms as f64).round() as u64;
+            self.seek_to_ms(position);
         }
     }
 
@@ -354,14 +342,20 @@ impl App {
         clippy::cast_sign_loss
     )]
     pub fn seek_to_ms(&mut self, target_ms: u64) {
-        if self.duration_ms > 0 {
-            let position = target_ms.min(self.duration_ms);
-            self.position_ms = position;
-            self.position_synced_at = Instant::now();
-            self.seek_ratio = (position as f32 / self.duration_ms as f32).clamp(0.0, 1.0);
-            self.transport_changed = true;
-            self.audio.seek(position);
-        }
+        let position = if self.duration_ms > 0 {
+            target_ms.min(self.duration_ms)
+        } else {
+            target_ms
+        };
+        self.position_ms = position;
+        self.position_synced_at = Instant::now();
+        self.seek_ratio = if self.duration_ms > 0 {
+            (position as f32 / self.duration_ms as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.transport_changed = true;
+        self.position_epoch = self.audio.seek(position);
     }
 
     pub fn apply_volume(&mut self) {

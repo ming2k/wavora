@@ -27,19 +27,6 @@ impl App {
         self.track_menu
     }
 
-    pub fn open_playlist_picker(
-        &mut self,
-        track_id: TrackId,
-        anchor: (f32, f32, f32, f32),
-    ) -> bool {
-        if !self.track_index.contains_key(&track_id) {
-            return false;
-        }
-        self.track_menu = None;
-        self.playlist_picker = Some(TrackMenuTarget { track_id, anchor });
-        true
-    }
-
     pub fn close_playlist_picker(&mut self) {
         self.playlist_picker = None;
     }

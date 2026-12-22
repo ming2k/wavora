@@ -45,7 +45,9 @@ pub struct Palette {
     pub canvas: Color,
     /// Shell panels: the content card and the player card.
     pub surface: Color,
-    /// Floating surfaces: popovers, menus, toasts, raised cards.
+    /// Flat groups of related content within a shell panel.
+    pub surface_card: Color,
+    /// Floating surfaces: popovers, menus and toasts.
     pub surface_raised: Color,
     /// Recessed wells inside `surface`: search/text inputs and artwork placeholders.
     /// Strictly deeper in luminance than `surface` in both appearances so inputs
@@ -71,7 +73,7 @@ pub struct Palette {
     pub text_tertiary: Color,
     /// The personalization accent (from the active visual theme).
     pub accent: Color,
-    /// Accent dark/light enough to read as text or an icon on `surface`.
+    /// Accent dark/light enough to read as text or an icon on `surface` and `surface_card`.
     pub accent_ink: Color,
     /// Accent ink shifted for foreground-only hover feedback on active glyphs.
     pub accent_ink_hover: Color,
@@ -150,6 +152,7 @@ impl Palette {
                     appearance,
                     canvas: rgb([236, 238, 241]),
                     surface: rgb(surface),
+                    surface_card: rgb([255, 255, 255]),
                     surface_raised: rgb([255, 255, 255]),
                     surface_sunken: rgb([234, 237, 242]),
                     surface_control: rgb([238, 240, 244]),
@@ -177,11 +180,14 @@ impl Palette {
             }
             Appearance::Dark => {
                 let surface = [21, 23, 28];
-                let accent_ink = ink_for(accent, surface, [255, 255, 255], 4.5);
+                // The lighter card is the stricter background for light ink.
+                let card = [30, 33, 40];
+                let accent_ink = ink_for(accent, card, [255, 255, 255], 4.5);
                 Self {
                     appearance,
                     canvas: rgb([11, 12, 15]),
                     surface: rgb(surface),
+                    surface_card: rgb(card),
                     surface_raised: rgb([30, 33, 40]),
                     surface_sunken: rgb([14, 15, 19]),
                     surface_control: rgb([39, 43, 52]),
@@ -407,18 +413,6 @@ impl Palette {
         }
     }
 
-    /// Default overlay elevation (popovers and menus).
-    #[must_use]
-    pub fn elevation(&self) -> Shadow {
-        self.elevation_popover()
-    }
-
-    /// Subtle elevation for lightweight overlays (tooltips and toasts).
-    #[must_use]
-    pub fn elevation_soft(&self) -> Shadow {
-        self.elevation_tooltip()
-    }
-
     /// Muted foreground label drawn over [`Self::artwork_scrim`] in HUD overlays.
     #[must_use]
     pub fn hud_label(&self) -> Color {
@@ -551,12 +545,20 @@ impl Palette {
         })
     }
 
-    /// Milled recessed groove for a console fader track.
+    /// Thin tracks need a stronger step from the card than full-size controls.
     #[must_use]
-    pub fn console_fader_slot(&self) -> Color {
-        match self.appearance {
-            Appearance::Light => self.text.with_alpha(28),
-            Appearance::Dark => rgb([7, 8, 11]),
+    pub const fn console_fader_slot(&self) -> Color {
+        self.surface_selected
+    }
+
+    /// Keep even pale or very dark personalized accents visible on the track.
+    #[must_use]
+    pub fn console_fader_fill(&self, enabled: bool, emphasis: f32) -> Color {
+        if enabled {
+            self.accent_ink
+                .lerp(self.accent_ink_hover, emphasis.clamp(0.0, 1.0) * 0.35)
+        } else {
+            self.text_tertiary.with_alpha(120)
         }
     }
 
@@ -572,17 +574,16 @@ impl Palette {
         self.text.with_alpha(alpha)
     }
 
-    /// Tactile rounded-rectangular console fader cap surface.
-    ///
-    /// Tuned to maintain clear tonal separation from `surface_raised`,
-    /// `surface`, and `surface_sunken` in both appearances.
+    /// Increase contrast with the track as the pointer engages the cap.
     #[must_use]
     pub fn console_fader_cap(&self, emphasis: f32) -> Color {
+        // Optics interpolates in linear light, so dark caps need a smaller lift.
         let t = emphasis.clamp(0.0, 1.0);
-        match self.appearance {
-            Appearance::Light => rgb([214, 219, 228]).lerp(rgb([196, 203, 215]), t),
-            Appearance::Dark => rgb([46, 51, 62]).lerp(rgb([64, 71, 86]), t),
-        }
+        let strength = match self.appearance {
+            Appearance::Light => 0.30 + 0.12 * t,
+            Appearance::Dark => 0.05 + 0.04 * t,
+        };
+        self.console_fader_slot().lerp(self.text, strength)
     }
 
     /// Center indicator hairline etched across a console fader cap.
@@ -594,11 +595,12 @@ impl Palette {
         emphasis: f32,
     ) -> Color {
         let t = emphasis.clamp(0.0, 1.0);
-        if enabled && (active_value || t > 0.05) {
-            self.accent_ink.lerp(self.accent_ink_hover, t * 0.5)
+        if !enabled {
+            self.text.with_alpha(95)
+        } else if active_value || t > 0.05 {
+            self.text
         } else {
-            self.text_secondary
-                .with_alpha(if enabled { 170 } else { 95 })
+            self.text.with_alpha(190)
         }
     }
 
@@ -639,59 +641,18 @@ impl Palette {
         })
     }
 
-    /// Hardware status LED core color (Limiter / active indicator).
-    #[must_use]
-    pub fn console_led(&self, active: bool) -> Color {
-        if active {
-            self.accent_ink
-        } else {
-            self.text_tertiary.with_alpha(72)
-        }
-    }
-
-    /// Subtle ambient halo ring around an illuminated hardware status LED.
-    #[must_use]
-    pub fn console_led_glow(&self, active: bool) -> Color {
-        if active {
-            self.accent.with_alpha(match self.appearance {
-                Appearance::Light => 46,
-                Appearance::Dark => 56,
-            })
-        } else {
-            Color::TRANSPARENT
-        }
-    }
-
-    // ---- Segmented control (recessed pill trough + neutral sliding capsule) -
-
-    /// Recessed tonal trough behind a segmented control (`kit::segmented`),
-    /// sitting deeper than both `surface` and `surface_raised` in both
-    /// appearances so the control reads as a cohesive milled well without
-    /// borders.
+    /// Use the same resting tone as dropdowns on every settings card.
     #[must_use]
     pub const fn segmented_track(&self) -> Color {
-        self.surface_sunken
+        self.surface_control
     }
 
-    /// Deeper recessed trough for segmented controls resting directly on a
-    /// `surface_sunken` panel (such as the Visuals inspector), keeping clear
-    /// figure–ground separation in both appearances.
+    /// A white capsule on light controls and a lighter neutral on dark controls.
     #[must_use]
-    pub fn segmented_track_on_sunken(&self) -> Color {
-        match self.appearance {
-            Appearance::Light => rgb([220, 224, 232]),
-            Appearance::Dark => rgb([9, 10, 14]),
-        }
-    }
-
-    /// Neutral elevated sliding capsule fill for the active segment, lifted
-    /// cleanly above [`Self::segmented_track`] purely through semantic tonal
-    /// luminance without borders, glow rims, or accent tinting (ADR-0009).
-    #[must_use]
-    pub const fn segmented_thumb(&self) -> Color {
+    pub fn segmented_thumb(&self) -> Color {
         match self.appearance {
             Appearance::Light => self.surface_raised,
-            Appearance::Dark => self.surface_selected,
+            Appearance::Dark => self.surface_selected.lerp(self.text, 0.035),
         }
     }
 
@@ -777,11 +738,13 @@ mod tests {
         ] {
             for appearance in [Appearance::Light, Appearance::Dark] {
                 let p = Palette::new(appearance, accent);
-                let ratio = contrast(rgb_of(p.accent_ink), rgb_of(p.surface));
-                assert!(
-                    ratio >= 4.5,
-                    "{appearance:?} {accent:?}: accent ink {ratio:.2}:1"
-                );
+                for bg in [p.surface, p.surface_card] {
+                    let ratio = contrast(rgb_of(p.accent_ink), rgb_of(bg));
+                    assert!(
+                        ratio >= 4.5,
+                        "{appearance:?} {accent:?}: accent ink {ratio:.2}:1"
+                    );
+                }
             }
         }
     }
@@ -884,11 +847,52 @@ mod tests {
     }
 
     #[test]
+    fn flat_cards_separate_from_shell_and_controls() {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let p = Palette::new(appearance, [112, 246, 218]);
+            let card = luminance(rgb_of(p.surface_card));
+            assert!(card > luminance(rgb_of(p.surface)));
+            let control = luminance(rgb_of(p.surface_control));
+            let selected = luminance(rgb_of(p.surface_selected));
+            match appearance {
+                Appearance::Dark => {
+                    assert!(control > card);
+                    assert!(selected > control);
+                }
+                Appearance::Light => {
+                    assert!(control < card);
+                    assert!(selected < control);
+                }
+            }
+            let control_selected_delta = rgb_of(p.surface_control)
+                .into_iter()
+                .zip(rgb_of(p.surface_selected))
+                .map(|(a, b)| a.abs_diff(b))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                control_selected_delta >= 7,
+                "{appearance:?}: surface_control vs surface_selected channel delta {control_selected_delta} is too small"
+            );
+            assert!(
+                contrast(rgb_of(p.text), rgb_of(p.surface_selected)) >= 7.0,
+                "{appearance:?}: text must meet 7.0:1 on surface_selected"
+            );
+            assert!(
+                contrast(rgb_of(p.text_secondary), rgb_of(p.surface_selected)) >= 3.0,
+                "{appearance:?}: secondary icon/text must meet 3.0:1 on surface_selected"
+            );
+        }
+    }
+
+    #[test]
     fn body_text_meets_contrast_in_both_appearances() {
         for appearance in [Appearance::Light, Appearance::Dark] {
             let p = Palette::new(appearance, [112, 246, 218]);
-            assert!(contrast(rgb_of(p.text), rgb_of(p.surface)) >= 7.0);
-            assert!(contrast(rgb_of(p.text_secondary), rgb_of(p.surface)) >= 4.5);
+            for bg in [p.surface, p.surface_card] {
+                assert!(contrast(rgb_of(p.text), rgb_of(bg)) >= 7.0);
+                assert!(contrast(rgb_of(p.text_secondary), rgb_of(bg)) >= 4.5);
+            }
         }
     }
 
@@ -967,7 +971,11 @@ mod tests {
     fn hover_stays_subordinate_to_selected_in_linear_blending() {
         for appearance in [Appearance::Light, Appearance::Dark] {
             let p = Palette::new(appearance, [112, 246, 218]);
-            for ground in [rgb_of(p.surface), rgb_of(p.surface_raised)] {
+            for ground in [
+                rgb_of(p.surface),
+                rgb_of(p.surface_card),
+                rgb_of(p.surface_raised),
+            ] {
                 let hovered = composite_linear(ground, p.hover);
                 let pressed = composite_linear(ground, p.pressed);
                 let selected = rgb_of(p.surface_selected);
@@ -1018,24 +1026,42 @@ mod tests {
         for appearance in [Appearance::Light, Appearance::Dark] {
             let p = Palette::new(appearance, [112, 246, 218]);
             let track = rgb_of(p.segmented_track());
-            let sunken_track = rgb_of(p.segmented_track_on_sunken());
             let thumb = rgb_of(p.segmented_thumb());
             let active_ink = rgb_of(p.text);
 
-            assert_ne!(track, thumb);
-            assert!(
-                luminance(sunken_track) < luminance(rgb_of(p.surface_sunken)),
-                "{appearance:?}: segmented_track_on_sunken must be deeper than surface_sunken"
-            );
-            assert!(
-                luminance(thumb) > luminance(track),
-                "{appearance:?}: segmented thumb must lift above recessed track"
-            );
+            assert_eq!(track, rgb_of(p.surface_control));
+            assert!(contrast(rgb_of(p.text_secondary), track) >= 4.5);
+            assert!(luminance(thumb) > luminance(track));
+            assert!(contrast(thumb, track) >= 1.12);
             let ratio = contrast(active_ink, thumb);
             assert!(
                 ratio >= 7.0,
                 "{appearance:?}: segmented active text contrast {ratio:.2}:1 < 7.0:1"
             );
+        }
+    }
+
+    #[test]
+    fn fader_track_cap_and_fill_separate_in_both_appearances() {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            for accent in [[112, 246, 218], [170, 104, 255], [0; 3], [255; 3]] {
+                let p = Palette::new(appearance, accent);
+                let track = rgb_of(p.console_fader_slot());
+                let card = rgb_of(p.surface_card);
+                let cap = rgb_of(p.console_fader_cap(0.0));
+                let hover = rgb_of(p.console_fader_cap(1.0));
+                match appearance {
+                    Appearance::Dark => assert!(luminance(track) > luminance(card)),
+                    Appearance::Light => assert!(luminance(track) < luminance(card)),
+                }
+                assert!(contrast(track, card) >= 1.2);
+                assert!(contrast(cap, track) >= 1.3);
+                assert!(contrast(hover, track) > contrast(cap, track));
+                for emphasis in [0.0, 1.0] {
+                    let fill = rgb_of(p.console_fader_fill(true, emphasis));
+                    assert!(contrast(fill, track) >= 3.0);
+                }
+            }
         }
     }
 
@@ -1046,6 +1072,7 @@ mod tests {
             let cap = rgb_of(p.console_fader_cap(0.0));
             for (name, bg) in [
                 ("surface", rgb_of(p.surface)),
+                ("surface_card", rgb_of(p.surface_card)),
                 ("surface_raised", rgb_of(p.surface_raised)),
                 ("surface_sunken", rgb_of(p.surface_sunken)),
             ] {

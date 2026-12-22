@@ -638,11 +638,17 @@ pub(super) fn main_content(
     let panel_insets = if on_stage || is_home {
         Insets::ZERO
     } else {
+        // Each page reserves its trailing inset inside the scroll area.
+        let pad = if app.view == View::Settings {
+            settings::PAGE_PAD
+        } else {
+            CONTENT_PAD
+        };
         Insets {
-            top: CONTENT_PAD,
+            top: pad,
             right: 0.0,
-            bottom: CONTENT_PAD,
-            left: CONTENT_PAD,
+            bottom: pad,
+            left: pad,
         }
     };
     let inner_width = (width - panel_insets.left - panel_insets.right).max(1.0);

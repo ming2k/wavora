@@ -1,16 +1,16 @@
 ---
 id: ADR-0003
 title: "Persistent Content-Addressed Artwork Thumbnail Cache"
-status: accepted
+status: superseded
 date: 2026-08-28
 scope: ui/wavora-ui, media/wavora-media, catalog/wavora-library, storage/cache
-superseded_by: null
+superseded_by: ADR-0008
 negative_knowledge: true
 ---
 
 # 0003. Persistent Content-Addressed Artwork Thumbnail Cache
 
-- Status: Accepted
+- Status: Superseded by [ADR-0008](0008-xdg-music-discovery-and-cas-artwork-cache.md)
 - Date: 2026-08-28
 - Deciders: Wavora Maintainers
 

@@ -470,7 +470,7 @@ fn daily_mix_hero(
     let hero_id = "home-daily-hero";
     let hero_motion = frame.motion(hero_id);
     let hero_bg = p
-        .surface_raised
+        .surface_card
         .lerp(p.surface_control, hero_motion.hover_t)
         .lerp(p.pressed, hero_motion.active_t * 0.45);
     let (card_resp, ()) = frame
@@ -611,7 +611,7 @@ fn quick_actions_stack(
                 width,
                 text(language, Key::PlayFavorites),
                 &favorites_subtitle,
-                QuickLeading::Glyph(Glyph::Heart, p.accent_soft, p.accent_ink),
+                QuickLeading::Glyph(Glyph::Heart, p.accent_soft, p.accent_soft, p.accent_ink),
             ) {
                 action = Some(HomeAction::PlayFavorites);
             }
@@ -622,7 +622,12 @@ fn quick_actions_stack(
                 width,
                 text(language, Key::ShuffleAll),
                 &library_subtitle,
-                QuickLeading::Glyph(Glyph::Shuffle, p.surface_sunken, p.text_secondary),
+                QuickLeading::Glyph(
+                    Glyph::Shuffle,
+                    p.surface_control,
+                    p.surface_selected,
+                    p.text_secondary,
+                ),
             ) {
                 action = Some(HomeAction::ShuffleAll);
             }
@@ -634,7 +639,7 @@ fn quick_actions_stack(
 #[derive(Clone, Copy)]
 enum QuickLeading {
     Artwork(Option<ArtworkTexture>, Glyph),
-    Glyph(Glyph, Color, Color),
+    Glyph(Glyph, Color, Color, Color),
 }
 
 fn quick_action_card(
@@ -649,7 +654,7 @@ fn quick_action_card(
     let p = palette();
     let motion = frame.motion(id);
     let bg = p
-        .surface_raised
+        .surface_card
         .lerp(p.surface_control, motion.hover_t)
         .lerp(p.pressed, motion.active_t * 0.45);
     let chevron_color = p.text_tertiary.lerp(p.text_secondary, motion.hover_t);
@@ -668,13 +673,13 @@ fn quick_action_card(
                 QuickLeading::Artwork(texture, fallback) => {
                     kit::artwork(frame, app_icons, texture, 42.0, radius::SM, fallback);
                 }
-                QuickLeading::Glyph(glyph, well_bg, tint) => {
+                QuickLeading::Glyph(glyph, well_bg, hover_well_bg, tint) => {
                     frame
                         .row()
                         .width(42.0)
                         .height(42.0)
                         .items_center()
-                        .bg(well_bg)
+                        .bg(well_bg.lerp(hover_well_bg, motion.hover_t))
                         .corner_radii(radius::SM)
                         .show(|frame| {
                             kit::fill(frame);

@@ -40,7 +40,7 @@ install -Dm644 share/metainfo/io.github.ming2k.Wavora.metainfo.xml \
 
 ## 构建
 
-需要 Rust ≥ 1.92、Meson ≥ 1.8、Ninja、libclang、Vulkan 1.3、Wayland 和 GStreamer 1.20+。
+需要 Rust ≥ 1.92、GCC 15+（或 Clang 19+）、Meson ≥ 1.8、Ninja、libclang、glslang、Vulkan 1.3、Wayland 和 GStreamer 1.20+。
 
 ```bash
 git clone https://github.com/ming2k/wavora.git

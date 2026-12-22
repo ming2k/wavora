@@ -7,14 +7,15 @@ elevation of the controls.
 
 ## Who draws the stage
 
-The host owns navigation and playback. A background shader can supply the
-scene while the host lays out the lyrics. A separate lyric shader can use
-the rendered background and three timed lyric textures. A unified stage
-pack owns the composition when those elements need to move together.
+The host owns navigation and playback. Each external GPU VFX pack is a
+self-contained visual experience with an optional internal multi-pass pipeline
+(`entry`, `buffer_a`, `lyrics_pass`, `overlay_pass`, and `[particles]`; see
+[ADR-0016](../adr/0016-unified-vfx-packs-and-internal-multipass-pipeline.md)).
 
-The pack declares whether it draws the cover and lyrics. The UI uses this
-information to avoid showing a second cover or lyric stream. The user can
-adjust the position of the controls independently of the shader.
+The pack declares its macro layout, stage deck style, and lyric slot ownership
+in `[presentation]`. When a pack renders its own lyrics or cover (`custom` or
+`hidden`), the host suppresses the native counterpart so duplicate covers or
+lyric streams never appear.
 
 ## Preview and fallback
 
@@ -27,5 +28,5 @@ Chroma Wave ships with the application. The independent canvas renderer
 can draw a starfield and a soft horizon when the GPU effect is unavailable.
 This keeps the stage usable without an installed pack.
 
-See the [visual reference](../reference/visuals.md) for paths, roles,
-configuration and recovery.
+See the [visual reference](../reference/visuals.md) for pack discovery,
+multi-pass pipeline details, configuration, and recovery.

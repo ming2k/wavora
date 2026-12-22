@@ -47,8 +47,8 @@ The workspace cleanly splits UI presentation and business logic:
 
 | Layer | Responsibility |
 |-------|----------------|
-| `wavora-app` (headless) | The `App` state type, split by concern (`lifecycle`, `frame`, `playback`, `library`, `playlists`, `queue`, `lyrics`, `visual`, `toast`, `persist`), configuration schema and migration (`config`), background debounced persistence writer (`persistence`), and abstract action dispatch |
-| `wavora-ui` (presentation) | Page composition (`ui/`: `chrome`, `recent`, `library`, `playlists`, `lyrics`, `visuals`, `settings`, `queue`, `player`), design tokens and product components (`ui_widgets/`), artwork image caches (`artwork`), and Optics window lifecycle runner (`runner`) |
+| `wavora-app` (headless) | The `App` state type, split by concern (`lifecycle`, `frame`, `playback`, `library`, `albums`, `playlists`, `queue`, `lyrics`, `menu`, `page`, `visual`, `toast`, `persist`, `helpers`), configuration schema and migration (`config`), background debounced persistence writer (`persistence`), and abstract action dispatch |
+| `wavora-ui` (presentation) | Page composition and product widgets (`ui/`: `chrome`, `home`, `recent`, `library`, `albums`, `folders`, `playlists`, `lyrics`, `visuals`, `equalizer`, `settings`, `queue`, `player`, `kit`, `compose`, `menu_ui`, `icons`, `fonts`, `shared`, `stage_compositor`, `style`, `vfx_port`), palette and design tokens (`ui_widgets/`: `theme`, `tokens`), artwork image caches (`artwork`), and Optics window lifecycle runner (`runner`) |
 | `wavora` (launcher) | Minimal binary entry point parsing command-line flags and launching `wavora_ui::run()` |
 
 ## Runtime Boundaries
@@ -64,7 +64,11 @@ The workspace cleanly splits UI presentation and business logic:
 
 The application owns playback queue source and cursor state. `wavora-domain`
 owns deterministic queue transitions, while the audio worker receives only
-transport, seek, playback speed, volume and shutdown commands.
+transport, seek, playback speed, volume and shutdown commands. Timeline-resetting
+commands (`load`, `seek`) carry a monotonic `timeline_epoch` echoed back on
+`Position` and `EndOfStream` events so the UI discards stale pre-seek events
+while the worker coalesces burst seeks and holds position steady until
+GStreamer's `AsyncDone` settles.
 
 ## Media and Catalog Behavior
 
@@ -91,19 +95,21 @@ The exact identity and matching rules are listed in the
 | Table cell, row virtualization, and clipping primitives | `optics-ui` |
 | Nested-clip replay and drawing primitives | `optics-gfx` |
 | Wayland physical-to-logical scroll-axis conversion | `optics-window` |
-| Wavora theme tokens and reusable component recipes | `ui_widgets` (in-tree) |
+| Wavora palette and design tokens | `ui_widgets` (`theme.rs`, `tokens.rs`) |
+| Reusable product widget recipes | `ui/kit.rs` (in-tree) |
 | Player visual orchestration and visual-stage state | Wavora |
 | Track-table content and product interaction state | Wavora |
 
 The visual callback receives a logical-pixel viewport for the stage. The
 viewport excludes the control rail and does not use the window device scale.
 
-Optics remains the owner of reusable widget mechanics. `ui_widgets` may select
-and combine those mechanics into product-specific variants, but it must not
-copy their interaction, accessibility, layout, or animation implementations.
-Components accept presentation props and return interaction results; they do
-not borrow the application's `App` state. Page modules resolve localized copy
-and translate component results into domain actions.
+Optics remains the owner of reusable widget mechanics. `ui_widgets` defines
+the semantic palette and design tokens, and `ui/kit.rs` combines Optics
+primitives into product-specific recipes without duplicating interaction,
+accessibility, layout, or animation implementations. Components accept
+presentation props and return interaction results; they do not borrow the
+application's `App` state. Page modules resolve localized copy and translate
+component results into domain actions.
 
 The manifest pins all Optics wrappers to one tag. The lockfile resolves
 the wrappers, native bindings and build helper together. Cargo builds

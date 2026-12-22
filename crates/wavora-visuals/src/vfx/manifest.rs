@@ -191,7 +191,7 @@ pub struct DockDeckConfig {
 impl Default for DockDeckConfig {
     fn default() -> Self {
         Self {
-            cover: false,
+            cover: true,
             track: true,
             progress: true,
             controls: true,

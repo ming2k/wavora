@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Headless library queries and transactional playlist imports and exports.
-- GPU background, lyric and unified stage packs with a built-in Chroma Wave shader.
+- Unified GPU VFX packs with internal multi-pass pipelines and a built-in Chroma Wave shader.
 - First-launch music discovery and a content-addressed artwork cache.
 
 - `wavora_media::SUPPORTED_AUDIO_EXTENSIONS`,

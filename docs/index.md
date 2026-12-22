@@ -29,13 +29,13 @@ control, and an audio-reactive visual stage. Start with the
   [System Architecture](explanation/system-architecture.md), then
   [Track Identity](explanation/track-identity.md) and
   [Visual Design](explanation/visual-design.md).
-- Looking up flags or keyboard shortcuts: read the
-  [CLI & Shortcuts Reference](reference/cli.md).
+- Looking up flags or headless commands: read the
+  [CLI Reference](reference/cli.md).
 - Looking up persisted preferences or XDG paths: read the
   [Configuration Reference](reference/configuration.md).
 - Authoring synchronized sidecar lyrics: read the
   [Lyrics Format Reference](reference/lyrics-format.md).
-- Looking up bundled visual themes and tuning ranges: read the
+- Looking up the built-in shader, external GPU VFX packs, and tuning ranges: read the
   [Visual Reference](reference/visuals.md).
 - Checking supported audio formats, constants, and NFR guards: read the
   [Non-Functional Reference](reference/nonfunctional.md).

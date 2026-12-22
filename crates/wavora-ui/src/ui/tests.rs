@@ -693,69 +693,30 @@ fn main_content_routes_visuals_view() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-#[test]
-fn settings_interface_renders_cleanly_across_categories_and_languages() {
-    let mut ui = Ui::headless().expect("create headless ui");
-    let app_icons = Icons::register(&mut ui);
-    let input = Input::new((1_280.0, 800.0), 1.0 / 60.0);
-    let root = std::env::temp_dir().join(format!("wavora-ui-settings-test-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
-    let mut config = AppConfig::default();
-    config.library_roots = vec![std::path::PathBuf::from("/music/sample")];
-    let mut app = App::new(
-        config,
-        AppState::default(),
-        UserData::default(),
-        store,
-        &[],
-        SharedVisualState::default(),
-    )
-    .expect("create test app");
+// Optics scopes node IDs to their parents. Read the previous layout from
+// inside that scope before rebuilding each scroll container.
+thread_local! {
+    static SETTINGS_BOUNDS: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
 
-    for language in [Language::English, Language::SimplifiedChinese] {
-        for category in [
-            SettingsCategory::Vfx,
-            SettingsCategory::Sfx,
-            SettingsCategory::Library,
-            SettingsCategory::System,
-        ] {
-            app.set_settings_category(category);
-            ui.frame(&input, |frame| {
-                settings(
-                    &mut app, frame, &app_icons, 1_280.0, 800.0, language, None, None,
-                );
-            });
-            assert!(
-                ui.stats().overflow.is_empty(),
-                "{language:?} {category:?}: settings overflowed"
-            );
-        }
-    }
-    let _ = std::fs::remove_dir_all(root);
+pub(super) fn record_settings_bounds(frame: &Frame, id: &str) {
+    SETTINGS_BOUNDS.set(frame.node_bounds(id));
 }
 
 #[test]
-fn settings_interface_adapts_to_narrow_layouts() {
+fn settings_shell_preserves_gutters_across_tabs_and_viewports() {
+    use crate::ui_widgets::{Appearance, Palette};
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
-    let input = Input::new((480.0, 600.0), 1.0 / 60.0);
-    let root = std::env::temp_dir().join(format!(
-        "wavora-ui-settings-narrow-test-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::create_dir_all(&root);
+    let sandbox = tempfile::tempdir().expect("create settings sandbox");
+    let root = sandbox.path();
     let store = PersistenceStore::at(
         root.join("config.json"),
         root.join("state.json"),
         root.join("data.json"),
     );
     let mut config = AppConfig::default();
-    config.library_roots = vec![std::path::PathBuf::from("/music/sample")];
+    config.library_roots = vec![root.join("music")];
     let mut app = App::new(
         config,
         AppState::default(),
@@ -766,26 +727,80 @@ fn settings_interface_adapts_to_narrow_layouts() {
     )
     .expect("create test app");
 
-    for language in [Language::English, Language::SimplifiedChinese] {
-        for category in [
-            SettingsCategory::Vfx,
-            SettingsCategory::Sfx,
-            SettingsCategory::Library,
-            SettingsCategory::System,
-        ] {
-            app.set_settings_category(category);
-            ui.frame(&input, |frame| {
-                settings(
-                    &mut app, frame, &app_icons, 480.0, 600.0, language, None, None,
-                );
-            });
-            assert!(
-                ui.stats().overflow.is_empty(),
-                "{language:?} {category:?}: settings overflowed on narrow layout"
-            );
+    app.view = View::Settings;
+    let mut search = TextBuf::new(64, "");
+    let mut playlist = TextBuf::new(64, "");
+    let empty = ArtworkGallery::default();
+    let albums = RefCell::new(ArtworkGallery::default());
+    let original = style::palette();
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let palette = Palette::new(appearance, active_theme_accent(&app));
+        style::install(palette);
+        for (w, h) in [(1280.0, 800.0), (700.0, 600.0), (480.0, 360.0)] {
+            let input = Input::new((w, h), 1.0 / 60.0);
+            for language in [Language::English, Language::SimplifiedChinese] {
+                for category in [
+                    SettingsCategory::Vfx,
+                    SettingsCategory::Sfx,
+                    SettingsCategory::Library,
+                    SettingsCategory::System,
+                ] {
+                    app.set_settings_category(category);
+                    SETTINGS_BOUNDS.set(None);
+                    let vfx = category == SettingsCategory::Vfx;
+                    for _ in 0..2 {
+                        ui.frame(&input, |frame| {
+                            frame.set_theme(palette.theme());
+                            chrome::main_content(
+                                &mut app,
+                                frame,
+                                &app_icons,
+                                w,
+                                h,
+                                language,
+                                Galleries {
+                                    current: None,
+                                    playlists: &empty,
+                                    queue: &ArtworkGallery::default(),
+                                    albums: &albums,
+                                    device: None,
+                                },
+                                None,
+                                &mut search,
+                                &mut playlist,
+                            );
+                        });
+                    }
+                    let context = format!("{appearance:?} {language:?} {category:?} {w}x{h}");
+                    assert!(
+                        ui.stats().overflow.is_empty(),
+                        "{context}: {:?}",
+                        ui.stats().overflow
+                    );
+                    let rect = SETTINGS_BOUNDS
+                        .take()
+                        .unwrap_or_else(|| panic!("{context}: missing scroll area"));
+                    let pad = settings::PAGE_PAD;
+                    let right = if vfx { w - pad } else { w };
+                    assert!((rect.x + rect.w - right).abs() < 1.0, "{context}: {rect:?}");
+                    assert!(
+                        (rect.y + rect.h - h + pad).abs() < 1.0,
+                        "{context}: {rect:?}"
+                    );
+                    let stacked = w - pad * 2.0 < 660.0;
+                    if !vfx || !stacked {
+                        let top = pad + control::TAB_BAR + space::LG;
+                        assert!((rect.y - top).abs() < 1.0, "{context}: {rect:?}");
+                    }
+                    if !vfx || stacked {
+                        assert!((rect.x - pad).abs() < 1.0, "{context}: {rect:?}");
+                    }
+                }
+            }
         }
     }
-    let _ = std::fs::remove_dir_all(root);
+    style::install(original);
+    app_icons.unregister(&mut ui);
 }
 
 #[test]
@@ -2820,12 +2835,7 @@ fn play_pause_button_keeps_stable_identity_across_toggle() {
     app_icons.unregister(&mut ui);
 }
 
-#[test]
-fn sfx_settings_renders_cleanly_and_updates_app_effects() {
-    use wavora_domain::EqualizerPreset;
-
-    let mut ui = Ui::headless().expect("create headless ui");
-    let app_icons = Icons::register(&mut ui);
+fn sfx_test_app() -> (tempfile::TempDir, App) {
     let sandbox = tempfile::tempdir().expect("create UI sandbox");
     let root = sandbox.path().to_path_buf();
     let store = PersistenceStore::at(
@@ -2833,8 +2843,10 @@ fn sfx_settings_renders_cleanly_and_updates_app_effects() {
         root.join("state.json"),
         root.join("data.json"),
     );
+    let mut config = AppConfig::default();
+    config.library_roots = vec![root.join("music")];
     let mut app = App::new(
-        AppConfig::default(),
+        config,
         AppState::default(),
         UserData::default(),
         store,
@@ -2843,6 +2855,16 @@ fn sfx_settings_renders_cleanly_and_updates_app_effects() {
     )
     .expect("create test app");
 
+    app.set_settings_category(SettingsCategory::Sfx);
+    (sandbox, app)
+}
+
+#[test]
+fn sfx_settings_renders_cleanly_across_column_breakpoint() {
+    use wavora_domain::EqualizerPreset;
+    let (_sandbox, mut app) = sfx_test_app();
+    let mut ui = Ui::headless().expect("create headless ui");
+    let app_icons = Icons::register(&mut ui);
     // Apply preset and tweak band / stereo width.
     app.apply_eq_preset(EqualizerPreset::Vocal);
     assert!(app.audio_effects.enabled);
@@ -2854,8 +2876,22 @@ fn sfx_settings_renders_cleanly_and_updates_app_effects() {
     assert!((app.audio_effects.stereo_width - 1.3).abs() < 1e-5);
 
     // Render Settings -> SFX with Custom badge + Reset button active on both wide and narrow viewports.
-    app.set_settings_category(SettingsCategory::Sfx);
-    for (w, h) in [(1_280.0, 800.0), (480.0, 600.0)] {
+    let inset = settings::PAGE_PAD + 2.0 * kit::CARD_PADDING;
+    let pair = control::FADER_MIN * 2.0 + space::XXL;
+    let trio = pair + space::XXL + control::LIMITER_WIDTH;
+    let playback = control::SPEED_MIN + space::XXL + control::MODE_MIN;
+    for width in [
+        1600.0,
+        860.0,
+        trio,
+        trio - 1.0,
+        playback,
+        playback - 1.0,
+        pair,
+        pair - 1.0,
+        480.0 - inset,
+    ] {
+        let (w, h) = (width + inset, 1000.0);
         let sfx_input = Input::new((w, h), 1.0 / 60.0);
         for language in [Language::English, Language::SimplifiedChinese] {
             ui.frame(&sfx_input, |frame| {
@@ -2866,9 +2902,127 @@ fn sfx_settings_renders_cleanly_and_updates_app_effects() {
                 "Settings -> SFX overflowed at {w}x{h} in {language:?}: {:?}",
                 ui.stats().overflow
             );
+            let nodes = ui.snapshot().expect("SFX layout").accessibility_nodes();
+            let bounds = |role, key| {
+                nodes
+                    .iter()
+                    .find(|node| {
+                        node.role == role && node.name.as_deref() == Some(text(language, key))
+                    })
+                    .unwrap_or_else(|| panic!("missing {key:?} at {w}"))
+                    .bounds
+            };
+            let preamp = bounds(optics_ui::A11yRole::Slider, Key::Preamp);
+            let stereo = bounds(optics_ui::A11yRole::Slider, Key::StereoWidth);
+            let limiter = bounds(optics_ui::A11yRole::Checkbox, Key::SoftLimiter);
+            assert!(preamp.w <= control::FADER_MAX + 1.0);
+            assert!((preamp.w - stereo.w).abs() < 1.0);
+            if width < pair {
+                assert!(preamp.y + preamp.h < stereo.y);
+            } else {
+                assert!(
+                    (preamp.y - stereo.y).abs() < 1.0,
+                    "{width}: {preamp:?} {stereo:?}"
+                );
+                assert!(preamp.x + preamp.w < stereo.x);
+            }
+            if width < trio {
+                assert!(stereo.y + stereo.h < limiter.y, "{width}: {limiter:?}");
+            } else {
+                assert!(stereo.x + stereo.w < limiter.x, "{width}: {limiter:?}");
+            }
+            let speed = bounds(optics_ui::A11yRole::Label, Key::PlaybackSpeed);
+            let mode = bounds(optics_ui::A11yRole::Label, Key::TimeStretchMode);
+            assert!(limiter.w <= control::LIMITER_WIDTH + 1.0);
+            assert!(speed.w <= control::SPEED_MAX + 1.0);
+            assert!(mode.w <= control::MODE_MAX + 1.0);
+            if width < playback {
+                assert!(speed.y + speed.h < mode.y);
+            } else {
+                assert!(
+                    (speed.y - mode.y).abs() < 1.0,
+                    "{width}: {speed:?} {mode:?}"
+                );
+                assert!(speed.x + speed.w < mode.x);
+            }
         }
     }
 
+    app_icons.unregister(&mut ui);
+}
+
+#[test]
+fn sfx_settings_readouts_switch_and_choices_update_their_own_parameters() {
+    use optics_ui::A11yRole::{Button, Checkbox};
+    let (_sandbox, mut app) = sfx_test_app();
+    let mut ui = Ui::headless().expect("create headless ui");
+    let app_icons = Icons::register(&mut ui);
+    app.set_stereo_width(1.3);
+    // Drive actual hit targets, including the readouts that disappear on reset.
+    app.set_eq_preamp(3.0);
+    let size = (960.0, 1400.0);
+    let mut render = |input: &Input| {
+        ui.frame(input, |frame| {
+            settings(
+                &mut app,
+                frame,
+                &app_icons,
+                size.0,
+                size.1,
+                Language::English,
+                None,
+                None,
+            );
+        });
+        let snap = ui.snapshot().expect("SFX snapshot");
+        ui.activate(&snap).expect("activate SFX");
+        snap
+    };
+    let idle = Input::new(size, 1.0 / 60.0);
+    render(&idle);
+    for (role, name) in [
+        (Button, "+3.0 dB"),
+        (Button, "130%"),
+        (Checkbox, "Limiter"),
+        (Button, "1.5×"),
+        (Button, "Tape"),
+    ] {
+        let rect = render(&idle)
+            .accessibility_nodes()
+            .into_iter()
+            .rev()
+            .find(|node| node.role == role && node.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("missing {name}"))
+            .bounds;
+        let (x, y) = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+        let mut press = Input::new(size, 1.0 / 60.0);
+        press.set_cursor(x, y);
+        press.set_mouse_down(MouseButton::Left, true);
+        press.set_mouse_pressed(MouseButton::Left, true);
+        render(&press);
+        let mut release = Input::new(size, 1.0 / 60.0);
+        release.set_cursor(x, y);
+        release.set_mouse_released(MouseButton::Left, true);
+        render(&release);
+    }
+    assert!(app.audio_effects.equalizer.preamp_db.abs() < f32::EPSILON);
+    assert!(app.audio_effects.is_stereo_width_neutral());
+    assert!(!app.audio_effects.limiter);
+    assert_eq!(app.playback_speed, PlaybackSpeed::OneAndHalf);
+    assert_eq!(app.time_stretch_mode, TimeStretchMode::Tape);
+
+    assert!(app.audio_effects.enabled);
+    app.reset_audio_effects();
+    assert_eq!(app.playback_speed, PlaybackSpeed::OneAndHalf);
+    assert_eq!(app.time_stretch_mode, TimeStretchMode::Tape);
+    app_icons.unregister(&mut ui);
+}
+
+#[test]
+fn sfx_neutral_edits_preserve_bypass() {
+    use wavora_domain::EqualizerPreset;
+    let (_sandbox, mut app) = sfx_test_app();
+    app.apply_eq_preset(EqualizerPreset::Vocal);
     app.reset_audio_effects();
     assert!(!app.audio_effects.enabled);
     assert!(app.audio_effects.equalizer.is_flat());
@@ -2888,8 +3042,6 @@ fn sfx_settings_renders_cleanly_and_updates_app_effects() {
     );
     app.set_eq_band(0, 3.0);
     assert!(app.audio_effects.enabled);
-
-    app_icons.unregister(&mut ui);
 }
 
 #[test]
@@ -2906,11 +3058,11 @@ fn stage_floating_chrome_uses_exact_button_hitboxes_and_clears_top_anchored_dock
     assert!((g.collapse.x + g.collapse.w * 0.5 - 640.0).abs() < 1e-3);
     assert!(g.fullscreen.x > 1200.0);
     // Exact button hitboxes: top-left empty space at the same Y is NOT blocked!
-    assert!(!g.hit_contains(100.0, g.collapse.y + 10.0, 1.0));
-    assert!(g.hit_contains(g.collapse.x + 10.0, g.collapse.y + 10.0, 1.0));
-    assert!(g.hit_contains(g.fullscreen.x + 10.0, g.fullscreen.y + 10.0, 1.0));
+    assert!(!g.hit_contains(100.0, g.collapse.y + 10.0, 1.0, false));
+    assert!(g.hit_contains(g.collapse.x + 10.0, g.collapse.y + 10.0, 1.0, false));
+    assert!(g.hit_contains(g.fullscreen.x + 10.0, g.fullscreen.y + 10.0, 1.0, false));
     // Auto-hidden in fullscreen (opacity <= 0.01): nothing blocks drag.
-    assert!(!g.hit_contains(g.collapse.x + 10.0, g.collapse.y + 10.0, 0.0));
+    assert!(!g.hit_contains(g.collapse.x + 10.0, g.collapse.y + 10.0, 0.0, false));
 
     // Top-anchored overlay dock clears the floating collapse chevron cleanly
     // and provides generous vertical breathing room (height > 64px).
@@ -2942,8 +3094,92 @@ fn stage_floating_chrome_uses_exact_button_hitboxes_and_clears_top_anchored_dock
         dock.y,
         gf.collapse.y + gf.collapse.h
     );
-    assert!(gf.hit_contains(dock.x + 20.0, dock.y + 20.0, 1.0));
-    assert!(!gf.hit_contains(dock.x + 20.0, dock.y + 20.0, 0.0));
+    assert!(gf.hit_contains(dock.x + 20.0, dock.y + 20.0, 1.0, false));
+    assert!(!gf.hit_contains(dock.x + 20.0, dock.y + 20.0, 0.0, false));
+
+    // Top-anchored dock collapses upward without ever colliding with the collapse handle,
+    // and narrows symmetrically around its horizontal center.
+    let top_mid = gf.floating_deck_at(0.5).expect("collapsed top dock");
+    let top_end = gf.floating_deck_at(0.0).expect("fully collapsed top dock");
+    assert_eq!(gf.floating_deck_at(1.0), Some(dock));
+    assert!(top_mid.y < dock.y, "top dock should retract upward");
+    assert!(
+        top_end.y >= gf.collapse.y + gf.collapse.h - 1e-3,
+        "retracted top dock (y={}) must never overlap collapse handle bottom ({})",
+        top_end.y,
+        gf.collapse.y + gf.collapse.h
+    );
+    assert!(top_mid.w < dock.w, "top dock should converge horizontally");
+    assert!(
+        ((top_mid.x + top_mid.w * 0.5) - (dock.x + dock.w * 0.5)).abs() < 1e-3,
+        "center-aligned dock must preserve horizontal center while collapsing"
+    );
+
+    // Bottom-anchored dock collapses downward and preserves right anchor when AlignX::End.
+    let bottom_end_pres = VfxPresentationSpec {
+        layout: Some(PresentationLayout::Overlay),
+        deck: DeckSpec::positioned(
+            Some(DeckStyle::Dock(DockDeckConfig::default())),
+            SlotPlacement {
+                align_x: AlignX::End,
+                align_y: AlignY::End,
+                ..SlotPlacement::default()
+            },
+        ),
+        ..VfxPresentationSpec::default()
+    }
+    .resolve();
+    let gb =
+        lyrics::StageFloatingChromeGeometry::resolve(1280.0, 800.0, 0.0, bottom_end_pres, true);
+    let bottom_rest = gb.floating_deck.expect("bottom dock resting rect");
+    let bottom_mid = gb.floating_deck_at(0.5).expect("bottom dock mid-collapse");
+    let bottom_end = gb
+        .floating_deck_at(0.0)
+        .expect("bottom dock fully collapsed");
+    assert!(bottom_mid.y > bottom_rest.y && bottom_end.y > bottom_mid.y);
+    assert!(bottom_mid.w < bottom_rest.w && bottom_end.w < bottom_mid.w);
+    assert!(
+        ((bottom_end.x + bottom_end.w) - (bottom_rest.x + bottom_rest.w)).abs() < 1e-3,
+        "end-aligned dock must converge toward its right edge"
+    );
+    // Hit-testing stays in sync with reduced_motion: a point in the upper strip
+    // vacated by downward collapse hits only when reduced_motion disables motion.
+    let vacated_x = bottom_rest.x + bottom_rest.w * 0.5;
+    let vacated_y = bottom_rest.y + 4.0;
+    assert!(
+        !gb.hit_contains(vacated_x, vacated_y, 0.5, false),
+        "normal motion hit-test must track the collapsed dock rect"
+    );
+    assert!(
+        gb.hit_contains(vacated_x, vacated_y, 0.5, true),
+        "reduced_motion hit-test must stay locked to the resting dock rect"
+    );
+
+    // Dock column allocation never overflows inner_w for any (cover, track, controls) combo.
+    for dock_w in [180.0_f32, 200.0, 240.0, 320.0, 486.0, 540.0, 720.0] {
+        for show_cover in [false, true] {
+            for show_track in [false, true] {
+                for show_controls in [false, true] {
+                    let cols = lyrics::resolve_stage_dock_columns(
+                        dock_w,
+                        show_cover,
+                        show_track,
+                        show_controls,
+                    );
+                    let visible_count = usize::from(cols.thumb_size > 0.0)
+                        + usize::from(cols.text_w > 0.0)
+                        + usize::from(cols.controls_w > 0.0);
+                    let gaps = (visible_count.saturating_sub(1) as f32) * space::MD;
+                    let total = cols.thumb_size + cols.text_w + cols.controls_w + gaps;
+                    assert!(
+                        total <= cols.inner_w + 1e-3,
+                        "dock columns overflowed inner_w={}: total={total} (w={dock_w}, cover={show_cover}, track={show_track}, controls={show_controls}, cols={cols:?})",
+                        cols.inner_w
+                    );
+                }
+            }
+        }
+    }
 
     // Floating airy deck in Overlay layout also resolves an exact hitbox.
     let floating_airy_pres = VfxPresentationSpec {
@@ -2970,7 +3206,7 @@ fn stage_floating_chrome_uses_exact_button_hitboxes_and_clears_top_anchored_dock
     let airy_rect = gc
         .floating_deck
         .expect("airy deck in Overlay layout must resolve floating_deck rect");
-    assert!(gc.hit_contains(airy_rect.x + 10.0, airy_rect.y + 10.0, 1.0));
+    assert!(gc.hit_contains(airy_rect.x + 10.0, airy_rect.y + 10.0, 1.0, false));
 
     // Cover-only airy deck with no artwork produces no empty floating hitbox.
     let gc_empty =
@@ -3250,6 +3486,7 @@ fn hidden_lyrics_overlay_suppresses_scroll_stream_and_keeps_dock() {
 
 #[test]
 fn slider_does_not_hijack_ancestor_scroll() {
+    let size = (520.0, 520.0);
     let mut ui = Ui::headless().expect("create ui");
     let mut preamp = 0.0_f32;
     let effects = wavora_domain::AudioEffects::default();
@@ -3261,25 +3498,21 @@ fn slider_does_not_hijack_ancestor_scroll() {
             frame
                 .scroll_area("sfx-test-scroll")
                 .width(520.0)
-                .height(260.0)
+                .height(size.1)
                 .show(|frame| {
                     frame.column().width(480.0).gap(space::SM).show(|frame| {
-                        let _ = super::equalizer::sfx_slider_control(
-                            frame,
-                            "##test-preamp",
-                            "Preamp",
-                            "0.0 dB",
-                            preamp,
-                            -12.0,
-                            12.0,
-                            0.5,
-                            false,
-                            true,
-                            0.0,
-                            false,
-                            Language::English,
-                        );
                         let mut mutations = super::equalizer::EffectsMutation::default();
+                        super::equalizer::parameter(
+                            frame,
+                            super::equalizer::Parameter::Preamp,
+                            &effects,
+                            480.0,
+                            Language::English,
+                            &mut mutations,
+                        );
+                        if let Some(value) = mutations.preamp {
+                            *preamp = value;
+                        }
                         super::equalizer::sfx_equalizer_body(
                             frame,
                             &effects,
@@ -3298,27 +3531,39 @@ fn slider_does_not_hijack_ancestor_scroll() {
         });
         let snap = ui.snapshot().expect("snapshot scroll test");
         ui.activate(&snap).expect("activate scroll test");
-        offset
+        (offset.map_or(0.0, |(_, y)| y), snap)
     };
 
-    // Frame 1: settle layout so the scroll container and sliders have hit rects.
-    let mut settle = Input::new((520.0, 260.0), 1.0 / 60.0);
-    settle.set_cursor(80.0, 10.0);
-    run(&settle, &mut preamp, &mut eq_mutated);
-
-    // Frame 2: discrete wheel scroll directly over the horizontal preamp slider.
-    let mut wheel_horiz = Input::new((520.0, 260.0), 1.0 / 60.0);
-    wheel_horiz.set_cursor(80.0, 10.0);
+    // Use actual hit boxes so layout changes cannot turn this into a test
+    // that only scrolls empty space between controls.
+    let slider_center = |snap: &optics_ui::Snapshot, name: &str| {
+        let rect = snap
+            .accessibility_nodes()
+            .into_iter()
+            .find(|node| {
+                node.role == optics_ui::A11yRole::Slider && node.name.as_deref() == Some(name)
+            })
+            .unwrap_or_else(|| panic!("missing slider {name}"))
+            .bounds;
+        let center = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+        assert!((0.0..size.0).contains(&center.0) && (0.0..size.1).contains(&center.1));
+        center
+    };
+    let settle = Input::new(size, 1.0 / 60.0);
+    let (_, initial) = run(&settle, &mut preamp, &mut eq_mutated);
+    let (x, y) = slider_center(&initial, "Preamp");
+    let mut wheel_horiz = Input::new(size, 1.0 / 60.0);
+    wheel_horiz.set_cursor(x, y);
     wheel_horiz.set_scroll(0.0, -2.0);
     run(&wheel_horiz, &mut preamp, &mut eq_mutated);
-    let scroll_after_horiz = run(&settle, &mut preamp, &mut eq_mutated).map_or(0.0, |(_, y)| y);
+    let (scroll_after_horiz, scrolled) = run(&settle, &mut preamp, &mut eq_mutated);
 
-    // Frame 4: touchpad pixel scroll directly over the 10-band vertical EQ sliders.
-    let mut wheel_vert = Input::new((520.0, 260.0), 1.0 / 60.0);
-    wheel_vert.set_cursor(120.0, 160.0);
+    let (x, y) = slider_center(&scrolled, "125 Hz");
+    let mut wheel_vert = Input::new(size, 1.0 / 60.0);
+    wheel_vert.set_cursor(x, y);
     wheel_vert.set_scroll_pixels(0.0, -48.0);
     run(&wheel_vert, &mut preamp, &mut eq_mutated);
-    let scroll_after_vert = run(&settle, &mut preamp, &mut eq_mutated).map_or(0.0, |(_, y)| y);
+    let (scroll_after_vert, _) = run(&settle, &mut preamp, &mut eq_mutated);
 
     assert!(
         preamp.abs() < 1e-6,

@@ -9,8 +9,6 @@ use super::kit::{self, Tone};
 use super::*;
 use optics_window::pick_folder;
 
-const FORMATS: [&str; 6] = ["FLAC", "ALAC", "WAV", "MP3", "AAC", "OGG"];
-
 pub(super) fn folders(
     app: &mut App,
     frame: &mut Frame,
@@ -19,7 +17,6 @@ pub(super) fn folders(
     height: f32,
     language: Language,
 ) {
-    let p = palette();
     let subtitle = format!(
         "{} {}  ·  {}",
         app.library_roots().len(),
@@ -89,22 +86,7 @@ pub(super) fn folders(
                     folder_list(app, frame, app_icons, language);
                     scan_settings(app, frame, app_icons, language);
                     kit::card(frame, |frame| {
-                        format_chips(frame, app_icons, language);
-                        frame.row().gap(space::SM).items_center().show(|frame| {
-                            kit::glyph(
-                                frame,
-                                app_icons.get(Glyph::Drive),
-                                icon_size::MD,
-                                p.text_secondary,
-                            );
-                            frame
-                                .text(text(language, Key::PrivacyGuarantee))
-                                .size(type_scale::LABEL)
-                                .color(p.text_secondary)
-                                .wrap(true)
-                                .max_width((width - 120.0).max(200.0))
-                                .show();
-                        });
+                        format_gallery(frame, app_icons, inner_width, language);
                     });
                 });
         });
@@ -189,7 +171,7 @@ pub(super) fn monitored_folder_rows(
             .row()
             .padding_xy(space::MD, space::SM)
             .items_center()
-            .bg(p.surface_sunken)
+            .bg(p.surface_control)
             .corner_radii(radius::MD)
             .show(|frame| {
                 kit::text(
@@ -205,7 +187,7 @@ pub(super) fn monitored_folder_rows(
             .gap(space::XXS)
             .padding(space::XS)
             .cross(Align::Stretch)
-            .bg(p.surface_sunken)
+            .bg(p.surface_control)
             .corner_radii(radius::MD)
             .show(|frame| {
                 for (index, root) in roots.iter().enumerate() {
@@ -228,7 +210,7 @@ pub(super) fn monitored_folder_rows(
                                 .height(control::SM)
                                 .items_center()
                                 .cross(Align::Center)
-                                .bg(p.surface_raised)
+                                .bg(p.surface_selected)
                                 .corner_radii(radius::SM)
                                 .show(|frame| {
                                     kit::fill(frame);
@@ -242,7 +224,7 @@ pub(super) fn monitored_folder_rows(
                                 });
                             frame.column().flex(1.0).gap(space::XXS).show(|frame| {
                                 kit::text_strong(frame, &name, type_scale::LABEL, p.text);
-                                kit::text_clip(frame, &path, type_scale::CAPTION, p.text_tertiary);
+                                kit::text_clip(frame, &path, type_scale::CAPTION, p.text_secondary);
                             });
                             if kit::icon_button(
                                 frame,
@@ -286,48 +268,58 @@ pub(super) fn monitored_folder_rows(
     }
 }
 
-/// Inline pills for every built-in local audio decoder format.
-/// Splits into two balanced rows on narrow viewports so chips never overflow.
-pub(super) fn format_chip_pills(frame: &mut Frame, compact: bool) {
+/// The gallery follows the scanner's file extensions, including containers.
+pub(super) fn format_gallery(frame: &mut Frame, app_icons: &Icons, width: f32, language: Language) {
     let p = palette();
-    if compact {
-        frame.column().gap(space::XS).show(|frame| {
-            for chunk in FORMATS.chunks(3) {
-                frame.row().gap(space::XS).items_center().show(|frame| {
-                    for format in chunk {
-                        kit::chip(frame, format, None, p.text_secondary, p.surface_control);
+    kit::text_strong(
+        frame,
+        text(language, Key::SupportedFormats),
+        type_scale::HEADLINE,
+        p.text,
+    );
+    let audio = wavora_media::SUPPORTED_AUDIO_EXTENSIONS;
+    let total = audio.len() + 1;
+    let content = width - kit::CARD_PADDING * 2.0;
+    let (capacity, _) = kit::columns_for(content, control::FORMAT_TILE_MIN, space::SM, total);
+    let columns = total.div_ceil(total.div_ceil(capacity));
+    let (_, tile) = kit::columns_for(content, control::FORMAT_TILE_MIN, space::SM, columns);
+    for start in (0..total).step_by(columns) {
+        frame.row().gap(space::SM).show(|frame| {
+            for index in start..(start + columns).min(total) {
+                let (ext, glyph, label) = match audio.get(index) {
+                    Some(&ext) => {
+                        let detail = match ext {
+                            "m4a" => "AAC / ALAC",
+                            "ogg" | "oga" => "Vorbis",
+                            "wav" => "PCM",
+                            "flac" => text(language, Key::LosslessAudio),
+                            "aac" | "mp3" => text(language, Key::LossyAudio),
+                            _ => text(language, Key::AudioFiles),
+                        };
+                        (ext, Glyph::Waveform, detail)
                     }
-                });
-            }
-        });
-    } else {
-        frame.row().gap(space::XS).items_center().show(|frame| {
-            for format in FORMATS {
-                kit::chip(frame, format, None, p.text_secondary, p.surface_control);
+                    None => ("ttml", Glyph::Lyrics, text(language, Key::Lyrics)),
+                };
+                frame
+                    .column()
+                    .width(tile)
+                    .padding(space::MD)
+                    .gap(space::XS)
+                    .bg(p.surface_control)
+                    .corner_radii(radius::MD)
+                    .show(|frame| {
+                        kit::glyph(frame, app_icons.get(glyph), icon_size::MD, p.accent_ink);
+                        kit::text_strong(
+                            frame,
+                            &ext.to_ascii_uppercase(),
+                            type_scale::LABEL,
+                            p.text,
+                        );
+                        kit::text(frame, label, type_scale::CAPTION, p.text_secondary);
+                    });
             }
         });
     }
-}
-
-/// Supported local audio format chips row.
-pub(super) fn format_chips(frame: &mut Frame, app_icons: &Icons, language: Language) {
-    let p = palette();
-    frame.row().gap(space::SM).items_center().show(|frame| {
-        kit::glyph(
-            frame,
-            app_icons.get(Glyph::Waveform),
-            icon_size::MD,
-            p.text_secondary,
-        );
-        kit::text(
-            frame,
-            text(language, Key::SupportedFormats),
-            type_scale::LABEL,
-            p.text_secondary,
-        );
-        kit::fill(frame);
-        format_chip_pills(frame, false);
-    });
 }
 
 fn scan_settings(app: &mut App, frame: &mut Frame, app_icons: &Icons, language: Language) {

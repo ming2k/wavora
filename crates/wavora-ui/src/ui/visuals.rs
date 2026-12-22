@@ -5,7 +5,7 @@
 
 use super::vfx_port::{VfxPortHost, vfx_viewport};
 use super::*;
-use wavora_app::{MAX_AV_SYNC_OFFSET_MS, MIN_AV_SYNC_OFFSET_MS};
+use wavora_app::{DEFAULT_AV_SYNC_OFFSET_MS, MAX_AV_SYNC_OFFSET_MS, MIN_AV_SYNC_OFFSET_MS};
 use wavora_visuals::VisualTuning;
 use wavora_visuals::vfx::AudioConditioningConfig;
 
@@ -31,42 +31,7 @@ pub(super) fn visuals(
     let pad = space::LG;
     let inner_w = (width - pad * 2.0).max(120.0);
     let inner_h = (height - pad * 2.0).max(160.0);
-    frame.size_next(width, height);
-    frame
-        .column()
-        .width(width)
-        .height(height)
-        .padding(pad)
-        .cross(Align::Stretch)
-        .show(|frame| {
-            vfx_studio(
-                app, frame, app_icons, inner_w, inner_h, language, artwork, stage_host,
-            );
-        });
-}
-
-/// Embedded live VFX Studio: dedicated rounded VFX Viewport Port on the left
-/// and always-visible tonal Controls Inspector on the right.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn vfx_studio(
-    app: &mut App,
-    frame: &mut Frame,
-    app_icons: &Icons,
-    width: f32,
-    height: f32,
-    language: Language,
-    artwork: Option<ArtworkTexture>,
-    mut stage_host: Option<(
-        &mut VisualRenderer,
-        Option<&optics_gfx::Device>,
-        &SharedVisualState,
-    )>,
-) {
     let p = palette();
-    let inner_w = width.max(120.0);
-    let inner_h = height.max(180.0);
-    let side_by_side = inner_w >= 660.0;
-
     let active_pack_name = stage_host
         .as_ref()
         .and_then(|(r, _, _)| r.vfx().active_pack().map(|pk| pk.manifest.name.clone()));
@@ -74,11 +39,12 @@ pub(super) fn vfx_studio(
     let title = active_pack_name.as_deref().unwrap_or(default_copy.name);
     let is_live = app.playback_state.is_playing();
 
-    frame.size_next(inner_w, inner_h);
+    frame.size_next(width, height);
     frame
         .column()
-        .width(inner_w)
-        .height(inner_h)
+        .width(width)
+        .height(height)
+        .padding(pad)
         .gap(space::MD)
         .cross(Align::Stretch)
         .show(|frame| {
@@ -107,69 +73,76 @@ pub(super) fn vfx_studio(
                         .show();
                 });
 
-            // Studio body: dedicated VFX Viewport Port + always-on Tonal Inspector.
-            let body_h = (inner_h - HEADER_HEIGHT - space::MD).max(160.0);
-            if side_by_side {
-                let inspector_w = INSPECTOR_WIDTH.min((inner_w * 0.38).max(260.0));
-                let port_w = (inner_w - inspector_w - space::LG).max(200.0);
-                frame
-                    .row()
-                    .width(inner_w)
-                    .height(body_h)
-                    .gap(space::LG)
-                    .cross(Align::Stretch)
-                    .show(|frame| {
-                        let port_host =
-                            stage_host
-                                .as_mut()
-                                .map(|(renderer, device, visuals)| VfxPortHost {
-                                    renderer,
-                                    device: *device,
-                                    visuals,
-                                    artwork,
-                                });
-                        vfx_viewport(app, frame, port_w, body_h, language, port_host);
+            let studio_h = (inner_h - HEADER_HEIGHT - space::MD).max(160.0);
+            vfx_studio(
+                app, frame, app_icons, inner_w, studio_h, language, artwork, stage_host,
+            );
+        });
+}
 
-                        let vfx_mgr = stage_host
-                            .as_mut()
-                            .map(|(renderer, _, _)| renderer.vfx_mut());
-                        vfx_inspector(
-                            app,
-                            frame,
-                            app_icons,
-                            inspector_w,
-                            body_h,
-                            language,
-                            vfx_mgr,
-                        );
-                    });
-            } else {
-                let inspector_h = (body_h * 0.48).clamp(200.0, 300.0);
-                let port_h = (body_h - inspector_h - space::MD).max(140.0);
-                let port_host =
-                    stage_host
-                        .as_mut()
-                        .map(|(renderer, device, visuals)| VfxPortHost {
-                            renderer,
-                            device: *device,
-                            visuals,
-                            artwork,
-                        });
-                vfx_viewport(app, frame, inner_w, port_h, language, port_host);
+/// Embedded live VFX Studio: dedicated rounded VFX Viewport Port on the left
+/// and always-visible tonal Controls Inspector on the right.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn vfx_studio(
+    app: &mut App,
+    frame: &mut Frame,
+    app_icons: &Icons,
+    width: f32,
+    height: f32,
+    language: Language,
+    artwork: Option<ArtworkTexture>,
+    mut stage_host: Option<(
+        &mut VisualRenderer,
+        Option<&optics_gfx::Device>,
+        &SharedVisualState,
+    )>,
+) {
+    let gap = space::LG;
+    let side_by_side = width >= 660.0;
+    let (port_w, port_h, inspector_w, inspector_h) = if side_by_side {
+        let inspector_w = (width * 0.38).clamp(260.0, INSPECTOR_WIDTH);
+        (width - inspector_w - gap, height, inspector_w, height)
+    } else {
+        // On short windows shrink both panes together instead of overflowing
+        // the shell with two independent minimum heights.
+        let available = (height - gap).max(2.0);
+        let inspector_h = (available * 0.48).clamp(200.0, 300.0).min(available * 0.6);
+        (width, available - inspector_h, width, inspector_h)
+    };
 
-                let vfx_mgr = stage_host
-                    .as_mut()
-                    .map(|(renderer, _, _)| renderer.vfx_mut());
-                vfx_inspector(
-                    app,
-                    frame,
-                    app_icons,
-                    inner_w,
-                    inspector_h,
-                    language,
-                    vfx_mgr,
-                );
-            }
+    frame.size_next(width, height);
+    let panes = if side_by_side {
+        frame.row()
+    } else {
+        frame.column()
+    };
+    panes
+        .width(width)
+        .height(height)
+        .gap(gap)
+        .cross(Align::Stretch)
+        .show(|frame| {
+            let port_host = stage_host
+                .as_mut()
+                .map(|(renderer, device, visuals)| VfxPortHost {
+                    renderer,
+                    device: *device,
+                    visuals,
+                    artwork,
+                });
+            vfx_viewport(app, frame, port_w, port_h, language, port_host);
+            let vfx_mgr = stage_host
+                .as_mut()
+                .map(|(renderer, _, _)| renderer.vfx_mut());
+            vfx_inspector(
+                app,
+                frame,
+                app_icons,
+                inspector_w,
+                inspector_h,
+                language,
+                vfx_mgr,
+            );
         });
 }
 
@@ -177,7 +150,7 @@ fn is_zh(language: Language) -> bool {
     matches!(language, Language::SimplifiedChinese)
 }
 
-/// Recessed tonal inspector panel: unified Visual Effect picker followed by
+/// Scrollable settings card with a unified Visual Effect picker followed by
 /// pack parameters and well-explained audio/render settings.
 fn vfx_inspector(
     app: &mut App,
@@ -190,12 +163,11 @@ fn vfx_inspector(
 ) {
     // Must cover the vertical scrollbar gutter so overflowing inspector controls
     // (sliders, segmented toggles, dropdown trigger) are never clipped on the right.
-    const INSPECTOR_PAD: f32 = space::LG;
-    const _: () = assert!(INSPECTOR_PAD >= crate::ui_widgets::SCROLLBAR_RESERVE);
+    const _: () = assert!(kit::CARD_PADDING >= crate::ui_widgets::SCROLLBAR_RESERVE);
 
     let p = palette();
     let zh = is_zh(language);
-    let pad = INSPECTOR_PAD;
+    let pad = kit::CARD_PADDING;
     let inner_w = (width - pad * 2.0).max(160.0);
     let builtin_copy = builtin_theme_text(language);
 
@@ -258,14 +230,12 @@ fn vfx_inspector(
     let mut rescan_clicked = false;
 
     frame.size_next(width, height);
-    frame
-        .column()
+    kit::card_surface(frame)
         .width(width)
         .height(height)
-        .cross(Align::Stretch)
-        .bg(p.surface_sunken)
-        .corner_radii(radius::XL)
         .show(|frame| {
+            #[cfg(test)]
+            super::tests::record_settings_bounds(frame, "vfx-inspector-scroll");
             frame
                 .scroll_area("vfx-inspector-scroll")
                 .width(width)
@@ -394,7 +364,7 @@ fn vfx_inspector(
                             &mut offset_f,
                             MIN_AV_SYNC_OFFSET_MS as f32,
                             MAX_AV_SYNC_OFFSET_MS as f32,
-                            Some(0.0),
+                            Some(DEFAULT_AV_SYNC_OFFSET_MS as f32),
                             inner_w,
                             language,
                         );
@@ -509,7 +479,6 @@ fn vfx_inspector(
                                     &["0.5×", "0.75×", "1.0×"],
                                     kit::SegmentedOpts {
                                         width: Some(inner_w),
-                                        track_bg: Some(p.segmented_track_on_sunken()),
                                         ..kit::SegmentedOpts::default()
                                     },
                                 ) {
@@ -534,7 +503,7 @@ fn vfx_inspector(
                             frame
                                 .column()
                                 .padding(space::SM)
-                                .bg(p.surface)
+                                .bg(p.surface_control)
                                 .corner_radii(radius::MD)
                                 .show(|frame| {
                                     frame
@@ -912,7 +881,7 @@ fn explained_slider(
                 width.max(80.0),
                 kit::FaderOpts {
                     active_value: dirty_default.is_some(),
-                    ..kit::FaderOpts::unipolar(p.surface_sunken)
+                    ..kit::FaderOpts::unipolar(p.surface_card)
                 },
             );
             if !description.is_empty() {

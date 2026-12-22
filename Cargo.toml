@@ -83,6 +83,8 @@ serde_json.workspace = true
 wavora-library.workspace = true
 wavora-media.workspace = true
 wavora-domain.workspace = true
+# Direct dependency required so `build.rs` receives `DEP_OPTICS_APP_RS_RPATHS`
+# (Cargo only exposes `DEP_<LINKS>_*` to direct dependents).
 optics-app.workspace = true
 wavora-app.workspace = true
 wavora-ui.workspace = true

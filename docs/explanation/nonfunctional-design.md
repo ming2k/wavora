@@ -80,7 +80,7 @@ the size of an RGBA8 image before passing the buffer to Optics.
 
 Documentation drifts when it has no enforced home. The three gates (time,
 audience, cognitive mode — see
-[docs/dev/documentation/routing.md](../dev/documentation/routing.md))
+[ADR-0004](../adr/0004-docgov-decoupling-and-documentation-topology-modernization.md))
 assign every document exactly one location based on what it *is*, not who
 wrote it. The non-functional docs follow the split: the reference page is
 a lookup table subject to mechanical sync checking; this page is prose

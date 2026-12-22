@@ -33,7 +33,7 @@ The packaging guard checks MIME registrations against the media crate.
 
 `SUPPORTED_AUDIO_EXTENSIONS` in `wavora-media` is the single source of
 truth for what Wavora claims to open. The .desktop `MimeType=` line and the
-MIME mapping are derived from it; `tests/packaging_sync.rs` and
+MIME mapping are derived from it; `crates/wavora-media/tests/packaging_sync.rs` and
 `scripts/check-packaging-sync.sh` fail the build on drift in either
 direction.
 
@@ -127,7 +127,7 @@ dependency graph in the [Workspace Reference](workspace.md).
 
 **Documentation governance.** Three routing gates (time/audience/cognitive
 mode) route every document to exactly one location; see
-[docs/dev/documentation/](../dev/documentation/routing.md).
+[ADR-0004](../adr/0004-docgov-decoupling-and-documentation-topology-modernization.md).
 
 ## Verification
 

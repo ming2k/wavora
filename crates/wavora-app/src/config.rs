@@ -14,6 +14,8 @@ use wavora_visuals::{AmbientLayer, VisualStage};
 const CONFIG_VERSION: u32 = 10;
 const STATE_VERSION: u32 = 1;
 const USER_DATA_VERSION: u32 = 1;
+/// Default manual trim on top of automatic output compensation.
+pub const DEFAULT_AV_SYNC_OFFSET_MS: i32 = 0;
 /// Minimum user-configurable VFX timing offset in milliseconds (ADR-0014 `INV-SYNC-06`).
 /// Bounded to `-400 ms` so negative trim stays within the physical `appsrc` +
 /// auto-latency lookahead horizon with zero dead zone.
@@ -64,10 +66,9 @@ pub struct AppConfig {
     pub time_stretch_mode: TimeStretchMode,
     #[serde(default)]
     pub audio_effects: AudioEffects,
-    /// Signed A/V sync offset in milliseconds (`-300..=300`, default `0`).
+    /// Signed A/V sync offset in milliseconds (`-400..=600`, default `0`).
     /// Positive values compensate for delayed audio output (e.g. Bluetooth
     /// earbuds) by delaying visuals & lyrics; negative values advance visuals.
-    #[serde(default)]
     pub av_sync_offset_ms: i32,
     pub visual_stage: VisualStage,
     #[serde(default)]
@@ -119,7 +120,7 @@ impl Default for AppConfig {
             playback_speed: PlaybackSpeed::NORMAL,
             time_stretch_mode: TimeStretchMode::Music,
             audio_effects: AudioEffects::default(),
-            av_sync_offset_ms: 0,
+            av_sync_offset_ms: DEFAULT_AV_SYNC_OFFSET_MS,
             visual_stage: {
                 let mut stage = VisualStage::default();
                 stage.apply_theme(wavora_visuals::DEFAULT_VISUAL_THEME);
@@ -683,6 +684,15 @@ fn sync_directory(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vfx_timing_defaults_to_zero_and_preserves_saved_trim() {
+        assert_eq!(AppConfig::default().av_sync_offset_ms, 0);
+        let legacy: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.av_sync_offset_ms, 0);
+        let saved: AppConfig = serde_json::from_str(r#"{"av_sync_offset_ms":-40}"#).unwrap();
+        assert_eq!(saved.av_sync_offset_ms, -40);
+    }
 
     fn test_store(name: &str) -> (PathBuf, PersistenceStore) {
         let root =

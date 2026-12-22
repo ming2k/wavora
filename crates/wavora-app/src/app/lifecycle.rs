@@ -76,15 +76,26 @@ impl App {
                 scheduled.insert(path);
             }
         }
-        for track in &tracks {
-            if let Some(path) = file_uri_to_path(&track.uri)
-                && path.exists()
-                && !config
-                    .library_roots
-                    .iter()
-                    .any(|root| path.starts_with(root))
-            {
-                scheduled.insert(path);
+        if config.scan_policy == ScanPolicy::Startup {
+            let root_matchers: Vec<(PathBuf, Option<PathBuf>)> = config
+                .library_roots
+                .iter()
+                .map(|root| (root.clone(), root.canonicalize().ok()))
+                .collect();
+            let loose_uris: Vec<String> = tracks
+                .iter()
+                .filter(|track| {
+                    file_uri_to_path(&track.uri).is_some_and(|path| {
+                        !root_matchers.iter().any(|(raw, canon)| {
+                            path.starts_with(raw)
+                                || canon.as_deref().is_some_and(|c| path.starts_with(c))
+                        })
+                    })
+                })
+                .map(|track| track.uri.clone())
+                .collect();
+            if !loose_uris.is_empty() {
+                scanner.reconcile_loose_tracks(loose_uris, config.library_roots.clone());
             }
         }
         for root in &config.library_roots {
@@ -145,14 +156,13 @@ impl App {
             position_ms: 0,
             duration_ms: 0,
             seek_ratio: 0.0,
+            position_epoch: 0,
             volume,
             playback_mode,
             playback_speed: config.playback_speed,
             time_stretch_mode: config.time_stretch_mode,
             audio_effects,
             visual_stage,
-            selected_light_source: 0,
-            visual_controls_open: false,
             view,
             search: String::new(),
             playlist_name: String::new(),
@@ -241,7 +251,6 @@ impl App {
             catalog_checked: Instant::now(),
             playlists_changed: false,
             path_clipboard_request: None,
-            lyrics_coverage: lyrics::LyricsCoverageCache::default(),
         };
         Ok(app)
     }

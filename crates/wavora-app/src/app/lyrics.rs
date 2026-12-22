@@ -1,81 +1,8 @@
-//! Sidecar lyrics: loading, active-cue resolution, offset adjustment, and
-//! non-blocking library coverage statistics.
+//! Sidecar lyrics: loading, active-cue resolution and offset adjustment.
 use super::helpers::*;
 use super::*;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use wavora_media::has_sidecar_lyrics;
-
-/// Lazy, background-computed `.ttml` sidecar coverage cache.
-#[derive(Default)]
-pub(super) struct LyricsCoverageCache {
-    generation: u64,
-    computed_generation: Option<u64>,
-    matched: usize,
-    total: usize,
-    pending: Option<(u64, Receiver<(usize, usize)>)>,
-}
-
-impl LyricsCoverageCache {
-    pub(super) fn invalidate(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-    }
-}
 
 impl App {
-    /// Returns `(matched_tracks, total_tracks)` for local `.ttml` sidecar
-    /// coverage, computing asynchronously on a background thread whenever the
-    /// catalog generation advances. Always O(1) on the UI thread.
-    #[must_use]
-    pub fn lyrics_coverage(&mut self) -> Option<(usize, usize)> {
-        if let Some((pending_gen, rx)) = &self.lyrics_coverage.pending {
-            match rx.try_recv() {
-                Ok((matched, total)) => {
-                    self.lyrics_coverage.matched = matched;
-                    self.lyrics_coverage.total = total;
-                    self.lyrics_coverage.computed_generation = Some(*pending_gen);
-                    self.lyrics_coverage.pending = None;
-                }
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => {
-                    self.lyrics_coverage.pending = None;
-                }
-            }
-        }
-
-        if self.tracks.is_empty() {
-            self.lyrics_coverage.matched = 0;
-            self.lyrics_coverage.total = 0;
-            self.lyrics_coverage.computed_generation = Some(self.lyrics_coverage.generation);
-            self.lyrics_coverage.pending = None;
-            return Some((0, 0));
-        }
-
-        let target_gen = self.lyrics_coverage.generation;
-        if self.lyrics_coverage.computed_generation != Some(target_gen)
-            && self.lyrics_coverage.pending.is_none()
-            && !self.scanning
-        {
-            let uris: Vec<String> = self.tracks.iter().map(|t| t.uri.clone()).collect();
-            let total = uris.len();
-            let (tx, rx) = mpsc::channel();
-            let wake = self.animation_callback;
-            let _ = std::thread::Builder::new()
-                .name("wavora-lyrics-coverage".into())
-                .spawn(move || {
-                    let matched = uris.iter().filter(|uri| has_sidecar_lyrics(uri)).count();
-                    let _ = tx.send((matched, total));
-                    if let Some(callback) = wake {
-                        callback();
-                    }
-                });
-            self.lyrics_coverage.pending = Some((target_gen, rx));
-        }
-
-        self.lyrics_coverage
-            .computed_generation
-            .map(|_| (self.lyrics_coverage.matched, self.lyrics_coverage.total))
-    }
-
     #[must_use]
     pub fn lyrics(&self) -> Option<&LyricsDocument> {
         self.lyrics.as_ref()
@@ -156,11 +83,6 @@ impl App {
         } else {
             shifted
         }
-    }
-
-    #[must_use]
-    pub fn active_lyric_cues(&self) -> Vec<usize> {
-        self.active_lyric_cues_at(self.position_ms)
     }
 
     #[must_use]
@@ -507,6 +429,7 @@ mod tests {
         app.handle_audio_event(AudioEvent::Position {
             position_ms: 10_015,
             duration_ms: 180_000,
+            epoch: 0,
         });
         assert!(
             app.position_ms >= before,
@@ -518,8 +441,67 @@ mod tests {
         app.handle_audio_event(AudioEvent::Position {
             position_ms: 5_000,
             duration_ms: 180_000,
+            epoch: 0,
         });
         assert_eq!(app.position_ms, 5_000);
+    }
+
+    #[test]
+    fn stale_position_and_eos_events_from_prior_epoch_are_ignored_after_seek() {
+        let sandbox = TestSandbox::new("seek-epoch-guard");
+        let mut app = sandbox.app();
+        app.duration_ms = 180_000;
+        app.playback_state = PlaybackState::Playing;
+        app.position_ms = 10_000;
+        app.seek_ratio = 10_000.0 / 180_000.0;
+        let prior_epoch = app.position_epoch;
+
+        // User clicks 60 s on the timeline while playing at 10 s.
+        app.seek_to_ms(60_000);
+        let seek_epoch = app.position_epoch;
+        assert!(seek_epoch > prior_epoch);
+        assert_eq!(app.position_ms, 60_000);
+
+        // Stale pre-seek Position and EndOfStream events already buffered in the
+        // channel must be discarded instead of flashing the playhead back to 10 s
+        // or stopping playback.
+        app.handle_audio_event(AudioEvent::Position {
+            position_ms: 10_032,
+            duration_ms: 180_000,
+            epoch: prior_epoch,
+        });
+        assert_eq!(app.position_ms, 60_000);
+        assert!((app.seek_ratio - (60_000.0 / 180_000.0)).abs() < 1e-5);
+
+        app.handle_audio_event(AudioEvent::EndOfStream { epoch: prior_epoch });
+        assert_eq!(app.playback_state, PlaybackState::Playing);
+        assert_eq!(app.position_ms, 60_000);
+
+        // Once the worker settles at the new epoch, Position updates apply normally.
+        app.handle_audio_event(AudioEvent::Position {
+            position_ms: 60_150,
+            duration_ms: 180_000,
+            epoch: seek_epoch,
+        });
+        assert_eq!(app.position_ms, 60_150);
+
+        // Ratio-based seek updates position, ratio, and advances the epoch.
+        app.seek_to_ratio(0.5);
+        assert_eq!(app.position_ms, 90_000);
+        assert!(app.position_epoch > seek_epoch);
+
+        // `previous()` past 4 s restarts the current track at 0 ms and advances
+        // the epoch so stale 90 s position polls cannot bounce the playhead back.
+        let before_restart = app.position_epoch;
+        app.previous();
+        assert_eq!(app.position_ms, 0);
+        assert!(app.position_epoch > before_restart);
+        app.handle_audio_event(AudioEvent::Position {
+            position_ms: 90_040,
+            duration_ms: 180_000,
+            epoch: before_restart,
+        });
+        assert_eq!(app.position_ms, 0);
     }
 
     #[test]

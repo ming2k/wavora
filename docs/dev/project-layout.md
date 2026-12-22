@@ -8,19 +8,21 @@ is the minimal binary launcher.
 
 ```text
 src/
-  main.rs                 binary entry point (-h/-V, delegates to wavora_ui::run)
+  main.rs                 binary entry point (-h/-V, delegates to cli or wavora_ui::run)
+  cli.rs                  headless `library` and `playlist` CLI dispatcher
   lib.rs                  re-exports for workspace integration tests
 crates/
   wavora-app              headless App state, config schema/migration, debounced persistence
   wavora-audio-analysis   backend-independent PCM spectrum, pitch, loudness, bands, transients
-  wavora-domain           pure domain models: TrackId, PlaybackMode, PlaybackSpeed, ArtworkThumbnail, LyricsDocument
+  wavora-domain           pure domain models: TrackId, PlaybackMode, PlaybackSpeed, TimeStretchMode, AudioEffects, EqualizerPreset, ArtworkThumbnail, LyricsDocument
   wavora-i18n             locale resolution and English / Simplified Chinese copy tables
-  wavora-library          SQLite WAL catalog, epoch reconciliation, playlists, favorites, history, artworks BLOB cache
-  wavora-media            file URIs, Symphonia decode, WSOLA TimeStretcher, GStreamer output, scanner, notify watcher, Chromaprint, thumbnails, TTML loader
-  wavora-ui               Optics host loop (runner), GPU artwork cache, page views (ui/), product widgets (ui_widgets/)
-  wavora-visuals          bundled visual themes, drifting starfield, subject effects, ambient light fields, optics-gfx renderer
+  wavora-library          SQLite WAL catalog, epoch reconciliation, playlists, favorites, history, artwork_hash references
+  wavora-media            file URIs, Symphonia decode, multi-mode stretcher (Music/Speech/Tape), real-time DSP (dsp.rs), GStreamer output, PipeWire/BlueZ5 latency tracking, scanner, notify watcher, Chromaprint, thumbnails, TTML loader
+  wavora-ui               Optics host loop (runner), CAS disk/GPU artwork cache, page views & product widgets (ui/, ui/kit.rs), theme & design tokens (ui_widgets/)
+  wavora-visuals          unified GPU VFX pack runtime (vfx/), built-in Chroma Wave shader, minimal 2D canvas fallback, optics-gfx renderer
 tests/
   optics_pin.rs           enforces Optics release-tag and 9-package Cargo.lock parity (ADR-0005)
+  playlist_cli.rs         end-to-end tests for headless library and playlist CLI commands
 assets/
   icons/                  outline and solid SVG icons (+ tools/icons/generate.py)
 examples/
@@ -55,7 +57,8 @@ scripts/
 - **Presentation boundary**: `wavora-ui` composes `optics-ui` widgets and
   translates UI interactions into `wavora-app` actions. Reusable widget
   mechanics stay in Optics; product styling and tokens live in
-  `wavora-ui::ui_widgets`.
+  `wavora-ui::ui_widgets` (`theme.rs`, `tokens.rs`) and product component
+  recipes live in `wavora-ui::ui::kit`.
 - **Single source of truth**: Declared audio extensions and MIME types belong
   to `wavora-media` (`SUPPORTED_AUDIO_EXTENSIONS`,
   `SUPPORTED_AUDIO_MIME_TYPES`); packaging and docs are derived/guarded views.

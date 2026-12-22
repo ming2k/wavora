@@ -442,8 +442,6 @@ pub(super) fn playback_controls(
     playback_controls_inner(app, frame, app_icons, width, language, true);
 }
 
-/// Unified stage-language transport for the compact Floating Pill:
-/// de-colored pure-white transport glyphs (with a subtle frosted-white circle
 /// Dock deck transport & scrubber (`deck.style = "dock"`):
 /// unified stage-language transport buttons (subtle frosted circular badge on
 /// play/pause) paired above a slim knobless hairline scrubber.
@@ -854,23 +852,12 @@ fn stage_hairline_timeline(
         .with_slider_track_color(fg.with_alpha(track_alpha))
         .with_slider_fill_color(fg.with_alpha(fill_alpha))
         .with_slider_knob_color(Color::TRANSPARENT);
+    let mut drawn = app.timeline_ratio();
     let changed = with_theme(frame, timeline_theme, |frame| {
-        let mut drawn = app.timeline_ratio();
-        if frame.slider(id, &mut drawn, 0.0, 1.0) {
-            app.seek_ratio = drawn;
-            true
-        } else {
-            false
-        }
+        frame.slider(id, &mut drawn, 0.0, 1.0)
     });
     if changed {
-        if app.duration_ms > 0 {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let position = (f64::from(app.seek_ratio) * app.duration_ms as f64) as u64;
-            app.seek_to_ms(position);
-        } else {
-            app.commit_seek();
-        }
+        app.seek_to_ratio(drawn);
     }
     engage
 }
@@ -991,23 +978,12 @@ pub(super) fn playback_timeline(app: &mut App, frame: &mut Frame, width: f32) {
                 .with_slider_knob_size(TIMELINE_KNOB_SIZE)
                 .with_slider_fill_color(p.text)
                 .with_slider_knob_color(p.text);
+            let mut drawn = app.timeline_ratio();
             let changed = with_theme(frame, timeline_theme, |frame| {
-                let mut drawn = app.timeline_ratio();
-                if frame.slider("##timeline", &mut drawn, 0.0, 1.0) {
-                    app.seek_ratio = drawn;
-                    true
-                } else {
-                    false
-                }
+                frame.slider("##timeline", &mut drawn, 0.0, 1.0)
             });
             if changed {
-                if app.duration_ms > 0 {
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let position = (f64::from(app.seek_ratio) * app.duration_ms as f64) as u64;
-                    app.seek_to_ms(position);
-                } else {
-                    app.commit_seek();
-                }
+                app.seek_to_ratio(drawn);
             }
             if show_times {
                 timeline_time(frame, &format_duration(app.duration_ms), false);

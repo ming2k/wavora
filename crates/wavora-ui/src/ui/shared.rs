@@ -24,7 +24,7 @@ pub(super) fn track_metadata(artist: &str, album: &str) -> Option<String> {
 }
 
 /// Clamped by construction, so the narrowing cast cannot lose a value.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, dead_code)]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub(super) fn metric_alpha(value: f32) -> u8 {
     value.clamp(0.0, 255.0).round() as u8
 }

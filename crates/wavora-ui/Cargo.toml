@@ -26,6 +26,7 @@ wavora-visuals.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+wavora-media = { workspace = true, features = ["test-audio"] }
 
 [lints.rust]
 unsafe_code = "deny"

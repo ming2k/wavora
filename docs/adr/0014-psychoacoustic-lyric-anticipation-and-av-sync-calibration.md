@@ -36,8 +36,8 @@ After ADR-0013 eliminated staircase clock jitter and per-frame lyric rasterizati
 
 ### 2. Automatic Hardware Output Latency Tracking + Manual Trim (`INV-SYNC-06`)
 
-- **Automatic PipeWire / BlueZ5 Protocol-Aware Latency Compensation & Psychoacoustic Sweet Spot**: `Playback` listens for `gst::MessageType::Latency` (and `StateChanged → Playing`) on the GStreamer bus and—for `pipewiresink`—triggers a deduplicated, non-blocking background probe (`wavora-pw-latency`) of `pw-dump` to read the live downstream `Input` latency (`minNs + minQuantum * quantum / rate + minRate / rate`) and output transport/codec metadata (`device.api`, `api.bluez5.codec`, `node.name`). Rather than targeting mathematical `0 ms` (which slips into the jarring visual-before-audio zone), Wavora adds a **+35 ms psychoacoustic causal sweet-spot bias** (`PSYCHOACOUSTIC_SWEET_SPOT_NS`) plus protocol-specific unreported DSP headroom (`OutputTransportProfile`):
-  - **Wired / ALSA**: `+0 ms`
+- **Automatic PipeWire / BlueZ5 Protocol-Aware Latency Compensation & Psychoacoustic Sweet Spot**: `Playback` listens for `gst::MessageType::Latency` (and `StateChanged → Playing`) on the GStreamer bus and—for `pipewiresink`—triggers a deduplicated, non-blocking background probe (`wavora-pw-latency`) of `pw-dump` to read the live downstream `Input` latency (`minNs + minQuantum * quantum / rate + minRate / rate`) and output transport/codec metadata (`device.api`, `api.bluez5.codec`, `node.name`). For Bluetooth and HDMI outputs, Wavora adds a **+35 ms psychoacoustic causal sweet-spot bias** (`PSYCHOACOUSTIC_SWEET_SPOT_NS`) plus protocol-specific unreported DSP headroom (`OutputTransportProfile`):
+  - **Wired / ALSA**: `0 ms` total automatic compensation, including built-in speakers and USB DACs. Skip both reported latency and the sweet-spot bias.
   - **HDMI / DisplayPort**: `+20 ms`
   - **Bluetooth Low-Latency (`aptX LL` / `FastStream` / `LC3` / `Opus`)**: `+35 ms`
   - **Bluetooth `aptX` / `aptX HD` / `aptX Adaptive`**: `+70 ms`

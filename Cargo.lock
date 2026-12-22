@@ -2250,7 +2250,6 @@ dependencies = [
 name = "wavora-app"
 version = "0.0.10"
 dependencies = [
- "crossbeam-channel",
  "directories",
  "serde",
  "serde_json",
@@ -2308,7 +2307,6 @@ dependencies = [
  "realfft",
  "rodio",
  "rusty-chromaprint",
- "serde",
  "serde_json",
  "symphonia",
  "tempfile",

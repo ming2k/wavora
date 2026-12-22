@@ -41,7 +41,7 @@ System Vulkan/Wayland/GStreamer 1.20+ are still required at runtime.
 
 ## Build
 
-Requires Rust ≥ 1.92, Meson ≥ 1.8, Ninja, libclang, Vulkan 1.3, Wayland, and GStreamer 1.20+.
+Requires Rust ≥ 1.92, GCC 15+ (or Clang 19+), Meson ≥ 1.8, Ninja, libclang, glslang, Vulkan 1.3, Wayland, and GStreamer 1.20+.
 
 ```bash
 git clone https://github.com/ming2k/wavora.git

@@ -18,7 +18,7 @@ use wavora_media::{
     ScanScope, ScannedTrack, file_uri_to_path, is_supported_audio, load_sidecar_lyrics,
     path_to_file_uri,
 };
-use wavora_visuals::{AudioMetricSnapshot, SharedVisualState, VisualStage, visual_themes};
+use wavora_visuals::{SharedVisualState, VisualStage, visual_themes};
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -212,15 +212,17 @@ pub struct App {
     pub position_ms: u64,
     pub duration_ms: u64,
     pub seek_ratio: f32,
+    /// Monotonic timeline epoch returned by `AudioController::{load, seek}`.
+    /// Any `Position` or `EndOfStream` event carrying an older epoch was
+    /// emitted before the latest load/seek and is discarded so the playhead
+    /// never flashes back to a pre-seek position.
+    position_epoch: u64,
     pub volume: f32,
     pub playback_mode: PlaybackMode,
     pub playback_speed: PlaybackSpeed,
     pub time_stretch_mode: TimeStretchMode,
     pub audio_effects: AudioEffects,
     pub visual_stage: VisualStage,
-    pub selected_light_source: usize,
-    /// Whether the floating fine-tune panel is open on the Visual Stage.
-    pub visual_controls_open: bool,
     pub view: View,
     pub search: String,
     pub playlist_name: String,
@@ -355,10 +357,6 @@ pub struct App {
     /// travels through the app as data because only `wavora-ui` holds the
     /// frame that owns the clipboard interface.
     path_clipboard_request: Option<String>,
-    /// Lazy, background-computed count of library tracks with matched `.ttml`
-    /// sidecars, keyed by catalog mutation generation so reading it on every
-    /// painted frame is O(1) with zero main-thread filesystem I/O.
-    lyrics_coverage: lyrics::LyricsCoverageCache,
 }
 
 impl App {

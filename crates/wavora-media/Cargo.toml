@@ -7,6 +7,11 @@ license.workspace = true
 repository.workspace = true
 description = "Media discovery, decoding, playback, and PCM analysis for Wavora"
 
+[features]
+# Uses `fakesink` and disables live `pw-dump` subprocess monitoring so
+# cross-crate unit tests stay isolated from host audio hardware.
+test-audio = []
+
 [dependencies]
 blake3.workspace = true
 crossbeam-channel.workspace = true
@@ -18,7 +23,6 @@ quick-xml.workspace = true
 realfft.workspace = true
 rodio = { version = "0.22.2", default-features = false, features = ["symphonia-all"] }
 rusty-chromaprint.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 symphonia.workspace = true
 thiserror.workspace = true

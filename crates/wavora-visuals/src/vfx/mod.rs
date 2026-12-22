@@ -1050,6 +1050,32 @@ deck = "dock"
             r_short.deck.style,
             DeckStyle::Dock(DockDeckConfig::default())
         );
+        assert!(
+            matches!(r_short.deck.style, DeckStyle::Dock(cfg) if cfg.cover),
+            "default dock deck must support cover thumbnail out of the box"
+        );
+
+        // Deck configuration never alters shader-facing properties (entry, passes, lyrics mode).
+        let deck_cover_off_toml = r#"
+schema = 1
+id = "short-dock"
+name = "Short Dock"
+entry = "main.wgsl"
+
+[presentation.deck]
+style = "dock"
+cover = false
+"#;
+        let m_on = VfxManifest::parse_toml(short_toml).expect("valid dock cover-on manifest");
+        let m_off =
+            VfxManifest::parse_toml(deck_cover_off_toml).expect("valid dock cover-off manifest");
+        assert_eq!(m_on.entry, m_off.entry);
+        assert_eq!(m_on.uses_lyrics, m_off.uses_lyrics);
+        assert_eq!(m_on.uses_feedback, m_off.uses_feedback);
+        assert_eq!(
+            m_on.effective_presentation().resolve().lyrics,
+            m_off.effective_presentation().resolve().lyrics
+        );
 
         // Mismatched style-private options are rejected.
         let mismatched = r#"
@@ -1278,13 +1304,18 @@ max_width = -10.0
                         DeckStyle::Dock(cfg)
                             if !cfg.cover && cfg.track && cfg.progress && cfg.controls
                     ),
-                    "vinyl-halo should use default dock without duplicate cover: {:?}",
+                    "vinyl-halo should use dock with cover explicitly hidden: {:?}",
                     pres.deck.style
                 );
                 assert_eq!(pres.lyrics.style, LyricsStyle::Hidden);
             } else if pack.manifest.id == "nocturne-glass" || pack.manifest.id == "stardust-lyrics"
             {
                 assert_eq!(pres.layout, PresentationLayout::Overlay);
+                assert!(
+                    matches!(pres.deck.style, DeckStyle::Dock(cfg) if cfg.cover),
+                    "nocturne-glass default dock should enable cover thumbnail: {:?}",
+                    pres.deck.style
+                );
                 assert_eq!(pres.lyrics.style, LyricsStyle::Custom);
             } else if pack.manifest.id == "holo-card" {
                 assert_eq!(pres.layout, PresentationLayout::Overlay);

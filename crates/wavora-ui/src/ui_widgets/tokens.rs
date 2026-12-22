@@ -63,10 +63,23 @@ pub mod icon {
 pub mod control {
     /// Micro pill buttons and inline utility actions.
     pub const XS: f32 = 24.0;
+    /// Page tab label and its indicator occupy separate layout rows.
+    pub const TAB_ITEM: f32 = 34.0;
+    pub const TAB_INDICATOR: f32 = 3.0;
+    pub const TAB_BAR: f32 = TAB_ITEM + TAB_INDICATOR;
     /// Compact icon buttons and chips.
     pub const SM: f32 = 32.0;
     /// Default buttons, fields and list rows.
     pub const MD: f32 = 40.0;
+    /// Width limits for labelled audio faders and compact choice groups.
+    pub const FADER_MIN: f32 = 216.0;
+    pub const FADER_MAX: f32 = 360.0;
+    pub const LIMITER_WIDTH: f32 = 200.0;
+    pub const SPEED_MIN: f32 = 336.0;
+    pub const SPEED_MAX: f32 = 420.0;
+    pub const MODE_MIN: f32 = 260.0;
+    pub const MODE_MAX: f32 = 320.0;
+    pub const FORMAT_TILE_MIN: f32 = 104.0;
     /// Navigation tiles' minimum.
     pub const LG: f32 = 48.0;
 }

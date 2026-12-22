@@ -295,6 +295,10 @@ fn matches_identity(cached: &CachedAudioEvidence, identity: FileIdentity) -> boo
 #[derive(Debug)]
 pub(crate) enum LibraryCommand {
     Scan(PathBuf),
+    ReconcileLooseTracks {
+        uris: Vec<String>,
+        roots: Vec<PathBuf>,
+    },
     WatchDelta {
         scan: Vec<PathBuf>,
         removed_files: Vec<PathBuf>,
@@ -312,6 +316,12 @@ pub(crate) enum LibraryCommand {
 #[derive(Debug, Clone)]
 pub enum LibraryEvent {
     ScanStarted(crate::ScanScope),
+    LooseReconcileStarted,
+    LooseTracksReconciled {
+        missing: HashSet<String>,
+        discovered: usize,
+        rejected: usize,
+    },
     Track(Box<ScannedTrack>),
     /// A file whose cached audio evidence still matches; decoding it again
     /// would not change the catalog, so only its scan presence is reported.
@@ -440,6 +450,17 @@ impl LibraryScanner {
         let _ = self.commands.send(LibraryCommand::Scan(path.into()));
     }
 
+    /// Reconciles loose (out-of-root) catalog tracks in a single batched pass
+    /// on the library worker: existing files are re-checked against the audio
+    /// evidence cache (re-decoding only if modified) and confirmed-missing
+    /// files are reported for removal while offline volumes are left untouched.
+    pub fn reconcile_loose_tracks(&self, uris: Vec<String>, roots: Vec<PathBuf>) {
+        self.scan_generation.fetch_add(1, Ordering::AcqRel);
+        let _ = self
+            .commands
+            .send(LibraryCommand::ReconcileLooseTracks { uris, roots });
+    }
+
     pub fn set_audio_evidence_cache(&self, cache: HashMap<PathBuf, CachedAudioEvidence>) {
         let _ = self
             .commands
@@ -515,6 +536,46 @@ fn library_worker(
             break;
         };
         match command {
+            LibraryCommand::ReconcileLooseTracks { uris, roots } => {
+                let _ = events.send(LibraryEvent::LooseReconcileStarted);
+                let mut missing = HashSet::new();
+                let mut existing = Vec::new();
+                for uri in uris {
+                    if shutdown.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let Some(path) = crate::file_uri_to_path(&uri) else {
+                        continue;
+                    };
+                    match confirmed_missing(&path, &roots) {
+                        Some(true) => {
+                            audio_evidence_cache
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .remove_path(&path);
+                            rejected_watched.remove(&path);
+                            missing.insert(uri);
+                        }
+                        Some(false) => {
+                            rejected_watched.remove(&path);
+                            existing.push(path);
+                        }
+                        None => {}
+                    }
+                }
+                let (discovered, rejected) = scan_paths_parallel(
+                    &existing,
+                    &audio_evidence_cache,
+                    artwork_cache.as_ref(),
+                    events,
+                    shutdown,
+                );
+                let _ = events.send(LibraryEvent::LooseTracksReconciled {
+                    missing,
+                    discovered,
+                    rejected,
+                });
+            }
             LibraryCommand::Scan(root) => {
                 // Manual / startup scan starts fresh with respect to previously
                 // rejected watched files so genuinely broken files are still
@@ -645,6 +706,25 @@ fn demote_scan_thread() {
     }
 }
 
+/// Only treat `NotFound` as deletion when the containing library is online.
+/// For individual imports the immediate parent is our only known anchor.
+fn confirmed_missing(path: &Path, roots: &[PathBuf]) -> Option<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Some(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let anchor = roots
+                .iter()
+                .filter(|root| path.starts_with(root) && path != *root)
+                .max_by_key(|root| root.components().count())
+                .map(PathBuf::as_path)
+                .or_else(|| path.parent())?;
+            anchor.read_dir().ok()?;
+            Some(true)
+        }
+        Err(_) => None,
+    }
+}
+
 fn scan_root(
     root: &Path,
     audio_evidence_cache: &Mutex<AudioEvidenceCache>,
@@ -678,8 +758,14 @@ fn scan_root(
         if shutdown.load(Ordering::Acquire) {
             break;
         }
-        let Ok(entry) = entry else {
-            continue;
+        // A partial walk cannot establish absence. Abort the catalog session
+        // before reporting completion so unreadable subtrees stay available.
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                let _ = events.send(LibraryEvent::Error(error.to_string()));
+                return (0, 0);
+            }
         };
         if !entry.file_type().is_file() || !is_supported_audio(entry.path()) {
             continue;
@@ -1280,6 +1366,22 @@ pub fn is_supported_audio(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_distinguishes_missing_tracks_from_offline_locations() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Music");
+        let file = root.join("Album/song.flac");
+        let roots = std::slice::from_ref(&root);
+        assert_eq!(confirmed_missing(&file, roots), None);
+        std::fs::create_dir(&root).unwrap();
+        assert_eq!(confirmed_missing(&file, roots), Some(true));
+        assert_eq!(confirmed_missing(&file, &[]), None);
+        std::fs::create_dir(file.parent().unwrap()).unwrap();
+        assert_eq!(confirmed_missing(&file, &[]), Some(true));
+        std::fs::write(&file, b"keep").unwrap();
+        assert_eq!(confirmed_missing(&file, roots), Some(false));
+    }
 
     #[test]
     fn recognizes_supported_extensions_case_insensitively() {

@@ -43,31 +43,16 @@ For a system-wide installation, override `PREFIX` (for example
 | Audio output | GStreamer 1.20+ (`gstreamer-1.0`, `gstreamer-plugins-base`, `gstreamer-plugins-good`, `gstreamer-pipewire`) |
 | System | `libpipewire-0.3`, `libsystemd` |
 
-### 1. Build and Install the Pinned Optics Release
+### Build Wavora
 
-Check the pinned Optics release tag in `Cargo.toml` (for example `v0.0.108`),
-then build and install its static archives:
+Cargo automatically fetches the pinned Optics release tag from `Cargo.toml`
+and builds its native static archives via Meson (`features = ["static"]`). A
+separate system installation of Optics is not required.
 
-```bash
-OPTICS_TAG=$(grep -oP 'https://github\.com/ming2k/optics",\s*tag\s*=\s*"\K[^"]+' Cargo.toml | head -1)
-git clone --depth 1 --branch "$OPTICS_TAG" https://github.com/ming2k/optics.git /tmp/optics
-CC=gcc-15 meson setup /tmp/optics/build /tmp/optics \
-    --prefix=/usr/local \
-    --libdir=lib \
-    -Ddefault_library=static \
-    -Dexamples=false \
-    -Dtests=false
-meson compile -C /tmp/optics/build
-sudo meson install -C /tmp/optics/build
-```
-
-### 2. Build Wavora
-
-The workspace enables `features = ["static"]` on all Optics crates by default.
 Build the locked release binary:
 
 ```bash
-OPTICS_STATIC=1 cargo build --workspace --release --locked
+cargo build --workspace --release --locked
 ```
 
 Confirm that no Optics shared library is required at runtime:
@@ -82,15 +67,15 @@ ldd target/release/wavora | grep -E 'liboptics_.*\.so' || echo "OK: statically l
 # Scan a directory on startup
 target/release/wavora ~/Music
 
-# Open directly into the Visual Stage with a specific effect preset
-target/release/wavora --visuals --preset=3
+# Open directly into the Visual Stage
+target/release/wavora --visuals
 
 # Queue one or more audio files
 target/release/wavora /path/to/track.flac
 ```
 
-See the [CLI & Shortcuts Reference](../reference/cli.md) for every flag and
-keyboard binding.
+See the [CLI Reference](../reference/cli.md) for every flag and headless
+command.
 
 ## Install Manifest
 

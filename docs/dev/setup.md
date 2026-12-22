@@ -24,7 +24,7 @@ Cargo fetches the locked Optics tag and builds its native static archives
 using Meson. The system Vulkan loader, Wayland and GStreamer remain runtime
 dependencies. A separate system installation of Optics is unnecessary.
 
-When changing Optics itself, follow the [linked worktree guide](cross-repository-development.md).
+When changing Optics itself, follow the [linked worktree guide](local-worktree.md).
 That mode patches Cargo to the sibling checkout and uses its shared libraries.
 A local lockfile contains path packages. Keep it out of release commits.
 An unexpected path in `cargo tree -i optics-gfx` usually means a local patch

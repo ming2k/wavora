@@ -46,12 +46,11 @@ Select any track in **Library** to begin playback. While playing:
 Click the now-playing card in the player bar (or launch with `wavora --visuals`)
 to expand the full-bleed Visual Stage.
 
-- Switch between the 12 bundled visual themes along the bottom theme rail.
-  Each theme pairs a subject effect with a tuned ambient light field.
-- Open the collapsible fine-tune panel on the theme rail to adjust intensity,
-  motion, depth, glow, or ambient light sources for the active theme.
-- Press `Esc` once to collapse the fine-tune panel, and `Esc` again to return
-  to the library shell.
+- Wavora ships with the built-in **Chroma Wave** GPU shader (and a lightweight
+  2D starfield fallback when GPU compute is unavailable).
+- Open **Settings → VFX** to preview, select, and tune external GPU VFX packs
+  or adjust render scale and audio conditioning.
+- Press `Esc` to exit fullscreen or return to the library shell.
 
 ## 4. Try Synchronized Lyrics
 
@@ -66,9 +65,9 @@ sidecars under `examples/lyrics/`.
   source builds, static Optics linking, and desktop installation.
 - Read [How to Organize Music with Playlists](../how-to/playlists.md) to
   create and manage local playlists.
-- Read the [CLI & Shortcuts Reference](../reference/cli.md) and
+- Read the [CLI Reference](../reference/cli.md) and
   [Configuration Reference](../reference/configuration.md) for all flags,
-  shortcuts, and persisted settings.
+  headless commands, and persisted settings.
 - Read [System Architecture](../explanation/system-architecture.md) and
   [Track Identity](../explanation/track-identity.md) to understand how Wavora
   keeps playlists and history intact across file renames and moves.

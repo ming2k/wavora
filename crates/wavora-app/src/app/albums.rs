@@ -144,20 +144,6 @@ pub fn build_albums(tracks: &[Track]) -> Vec<AlbumSummary> {
     albums
 }
 
-/// A stable 64-bit mix (`SplitMix64`), so a day's selection does not depend
-/// on the standard library's unspecified `Hasher`.
-fn mix64(mut x: u64) -> u64 {
-    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    x ^ (x >> 31)
-}
-
-fn key_hash(key: &str, seed: u64) -> u64 {
-    key.bytes()
-        .fold(mix64(seed), |acc, byte| mix64(acc ^ u64::from(byte)))
-}
-
 impl App {
     /// Every album in the library, rebuilt when the catalogue changed.
     pub fn albums(&mut self) -> &[AlbumSummary] {
@@ -212,31 +198,6 @@ impl App {
             }
         }
         out
-    }
-
-    /// A deterministic daily pick of `count` albums from the library:
-    /// the offline counterpart of a recommendation shelf. `day` is any
-    /// day number (days since the Unix epoch in production).
-    #[must_use]
-    pub fn rediscover_albums(&self, count: usize, day: u64) -> Vec<&AlbumSummary> {
-        if count == 0 || self.albums.albums.is_empty() {
-            return Vec::new();
-        }
-        // Bounded top-K selection: keeps at most `count` items sorted by
-        // `(rank, index)` so we never allocate or full-sort all albums.
-        let mut top: Vec<(u64, usize, &AlbumSummary)> = Vec::with_capacity(count + 1);
-        for (index, album) in self.albums.albums.iter().enumerate() {
-            let rank = key_hash(&album.key, day);
-            if top.len() == count && (rank, index) >= (top[count - 1].0, top[count - 1].1) {
-                continue;
-            }
-            let pos = top.partition_point(|&(r, idx, _)| (r, idx) < (rank, index));
-            top.insert(pos, (rank, index, album));
-            if top.len() > count {
-                top.pop();
-            }
-        }
-        top.into_iter().map(|(_, _, album)| album).collect()
     }
 
     /// Open an album's detail page.
@@ -354,12 +315,5 @@ mod tests {
         assert_eq!(albums.len(), 1);
         assert!(albums[0].various_artists);
         assert_eq!(albums[0].artist, "Ana");
-    }
-
-    #[test]
-    fn the_daily_pick_is_stable_and_varies_by_day() {
-        let a = key_hash("hits\u{1f}/m/a", 20_000);
-        assert_eq!(a, key_hash("hits\u{1f}/m/a", 20_000));
-        assert_ne!(a, key_hash("hits\u{1f}/m/a", 20_001));
     }
 }

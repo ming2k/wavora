@@ -18,15 +18,15 @@ return events and observations that `App::tick` absorbs in bounded per-frame
 passes.
 
 ```text
-user input ──> App state (wavora-app) ──> audio worker ──> WSOLA stretcher ──> GStreamer output
+user input ──> App state (wavora-app) ──> audio worker ──> stretcher & DSP ──> GStreamer output
                     │                          │
                     │                          └─> audio features (wavora-audio-analysis)
                     │                                      │
                     ├─> library & watcher workers          └─> visual snapshot
                     │         │                                      │
-                    │         └─> SQLite WAL catalog                 └─> optics-gfx RecordHost
-                    │               ├── tracks, playlists, history
-                    │               └── content-addressed artworks BLOB cache
+                    │         ├─> SQLite WAL catalog                 └─> optics-gfx RecordHost
+                    │         │     └── tracks (artwork_hash), playlists, history
+                    │         └─> CAS artwork disk cache ($XDG_CACHE_HOME/wavora/artwork)
                     │
                     └─> atomic JSON preferences (config.json)
 ```
@@ -35,12 +35,14 @@ This separation keeps ownership unambiguous: the interface does not touch
 decoders or filesystem walks, the audio worker does not touch UI or
 `optics-gfx`, and `wavora-visuals` has zero dependency on `wavora-media`.
 
-## Playback, WSOLA Speed, and Analysis
+## Playback, Time-Stretching, DSP, and Analysis
 
 The audio worker decodes audio internally with Symphonia into interleaved
 floating-point PCM so supported formats never depend on system GStreamer codec
-plugins. Decoded PCM passes through an optional pitch-preserving WSOLA
-time-stretcher (`wavora-media::stretcher`, zero-copy passthrough at `1.0×`),
+plugins. Decoded PCM passes through the selectable time-stretcher
+(`wavora-media::stretcher`: Music phase vocoder, Speech WSOLA, or Tape
+varispeed; zero-copy passthrough at `1.0×`) and real-time DSP effects chain
+(`wavora-media::dsp`: 10-band equalizer, stereo width, and soft-knee limiter),
 then branches to:
 
 1. **Audio analysis** (`wavora-audio-analysis`), extracting 32-band spectrum,
@@ -74,11 +76,13 @@ fallback ([Track Identity](track-identity.md)). Missing files remain as
 unavailable tombstones (`scan_epoch` reconciliation) so relationships stay
 visible and repairable.
 
-Album thumbnails are downscaled (256 px max edge JPEG), hashed with BLAKE3,
-and stored once in SQLite's content-addressed `artworks` table
-([ADR-0003](../adr/0003-persistent-content-addressed-artwork-cache.md)). The UI
-artwork worker reads thumbnails concurrently through a read-only WAL
-`CatalogReader` without re-opening audio files or blocking catalog writes.
+Album thumbnails are downscaled to 384 px square JPEGs, hashed with BLAKE3,
+and stored in a regenerable content-addressed disk cache under
+`$XDG_CACHE_HOME/wavora/artwork/<ab>/<hash>.jpg`, while the SQLite catalog
+records only the `tracks.artwork_hash` reference
+([ADR-0008](../adr/0008-xdg-music-discovery-and-cas-artwork-cache.md)). The UI
+artwork worker reads cached thumbnails directly from disk without re-opening
+audio files or bloating `library.sqlite3`.
 
 ## Presentation and Rendering
 
@@ -91,7 +95,7 @@ Wavora's host loop follows **presentation follows visible change**
   the playhead moves by at least one logical pixel; idle frames mark
   themselves static or skip rendering.
 - On the Visual Stage, `App::tick` publishes a lightweight visual snapshot at
-  a 30 fps ceiling (`VISUAL_STAGE_MIN_INTERVAL`). The `optics-gfx` record
+  a 60 fps ceiling (`VISUAL_STAGE_MIN_INTERVAL`). The `optics-gfx` record
   callback reads only that snapshot without locking `App`.
 
 General-purpose UI mechanics belong to Optics (`optics-ui`, `optics-gfx`,
@@ -101,10 +105,12 @@ machines.
 
 ## Persistence
 
-Two storage backends serve distinct lifetimes:
+Two storage backends (plus a regenerable cache) serve distinct lifetimes:
 
 - **SQLite WAL (`library.sqlite3`)**: Durable catalog, track identities,
-  playlists, favorites, playback history, and content-addressed artwork cache.
+  playlists, favorites, and playback history.
+- **CAS artwork cache (`$XDG_CACHE_HOME/wavora/artwork/`)**: Regenerable
+  384 px content-addressed JPEG cover thumbnails keyed by BLAKE3 hash.
 - **Atomic JSON (`config.json`)**: User preferences written via temp-file +
   `fsync` + rename with `0600` permissions and automatic corruption recovery.
 

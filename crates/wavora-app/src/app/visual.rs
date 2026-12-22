@@ -3,14 +3,6 @@
 use super::*;
 
 impl App {
-    /// Toggles the floating fine-tune panel on the Visual Stage.
-    pub fn set_visual_controls_open(&mut self, open: bool) {
-        if self.visual_controls_open != open {
-            self.visual_controls_open = open;
-            self.request_animation_frame();
-        }
-    }
-
     /// Persisted external GPU VFX configuration (ADR-0010 / ADR-0011).
     #[must_use]
     pub fn vfx_config(&self) -> &wavora_visuals::vfx::VfxConfig {
@@ -200,8 +192,7 @@ impl App {
 
     /// Esc on the Lyrics curtain or Visual Stage: exits fullscreen first
     /// (layered stack), then closes the Lyrics curtain (preserving the
-    /// underlying page), otherwise collapses the fine-tune panel or leaves
-    /// the Visual Stage.
+    /// underlying page), otherwise leaves the Visual Stage.
     pub fn leave_visual_stage(&mut self) {
         if self.stage_fullscreen {
             self.exit_stage_fullscreen();
@@ -214,11 +205,7 @@ impl App {
         if self.view != View::Visuals {
             return;
         }
-        if self.visual_controls_open {
-            self.visual_controls_open = false;
-        } else {
-            self.view = View::Recent;
-        }
+        self.view = View::Recent;
         self.request_animation_frame();
     }
 
@@ -233,7 +220,6 @@ impl App {
             return;
         }
         self.visual_stage.apply_theme(theme);
-        self.selected_light_source = 0;
         self.config.visual_stage = self.visual_stage.clone();
         self.mark_persistence_dirty();
         self.request_animation_frame();
@@ -247,39 +233,6 @@ impl App {
             .clone_from(&self.visual_stage.subject);
         self.mark_persistence_dirty();
         self.request_animation_frame();
-    }
-
-    pub fn apply_ambient_layer(&mut self) {
-        self.visual_stage.ambient = std::mem::take(&mut self.visual_stage.ambient).normalized();
-        self.selected_light_source = self
-            .selected_light_source
-            .min(self.visual_stage.ambient.sources.len().saturating_sub(1));
-        self.config
-            .visual_stage
-            .ambient
-            .clone_from(&self.visual_stage.ambient);
-        self.mark_persistence_dirty();
-        self.request_animation_frame();
-    }
-
-    pub fn add_light_source(&mut self) {
-        if self.visual_stage.ambient.add_source() {
-            self.selected_light_source = self.visual_stage.ambient.sources.len() - 1;
-            self.apply_ambient_layer();
-        }
-    }
-
-    pub fn remove_selected_light_source(&mut self) {
-        if self
-            .visual_stage
-            .ambient
-            .remove_source(self.selected_light_source)
-        {
-            self.selected_light_source = self
-                .selected_light_source
-                .min(self.visual_stage.ambient.sources.len().saturating_sub(1));
-            self.apply_ambient_layer();
-        }
     }
 
     pub fn set_visual_viewport(&self, viewport: Option<(f32, f32, f32, f32)>) {
@@ -303,14 +256,6 @@ impl App {
         } else {
             AudioFeatures::default()
         }
-    }
-
-    #[must_use]
-    pub fn audio_metric_snapshot(&self) -> AudioMetricSnapshot {
-        self.visuals.read().map_or_else(
-            |_| AudioMetricSnapshot::default(),
-            |state| state.audio_metric_snapshot(),
-        )
     }
 
     #[must_use]

@@ -35,6 +35,19 @@ impl App {
         let mut page = LibraryPage::default();
         for event in events {
             match event {
+                LibraryEvent::LooseReconcileStarted => {
+                    self.commit_page(&mut page);
+                    self.active_scans = self.active_scans.saturating_add(1);
+                    self.scanning = true;
+                }
+                LibraryEvent::LooseTracksReconciled {
+                    missing,
+                    discovered,
+                    rejected,
+                } => {
+                    self.commit_page(&mut page);
+                    self.finish_loose_reconcile(&missing, discovered, rejected);
+                }
                 LibraryEvent::ScanStarted(scope) => {
                     self.commit_page(&mut page);
                     self.begin_session(scope);
@@ -125,6 +138,63 @@ impl App {
             self.current_index = self.track_index.get(&id).copied();
         }
         self.watch_scope(scope);
+        if self.active_scans == 0
+            && let Ok(active_hashes) = self.catalog.active_artwork_hashes()
+        {
+            self.scanner.prune_artwork_cache(active_hashes);
+        }
+    }
+
+    /// Ends a batched reconciliation of loose (out-of-root) tracks: drops any
+    /// confirmed-missing entries while preserving playlist tombstones, reports
+    /// decode errors or updated tracks, and prunes artwork once idle.
+    fn finish_loose_reconcile(
+        &mut self,
+        missing: &HashSet<String>,
+        discovered: usize,
+        rejected: usize,
+    ) {
+        self.active_scans = self.active_scans.saturating_sub(1);
+        self.scanning = self.active_scans > 0;
+        if !missing.is_empty() {
+            let ids: Vec<_> = self
+                .tracks
+                .iter()
+                .filter(|t| missing.contains(&t.uri))
+                .map(|t| t.id)
+                .collect();
+            if !ids.is_empty() {
+                match self.catalog.set_unavailable(&ids) {
+                    Ok(changed) if changed > 0 => self.remove_tracks_by_id(&ids),
+                    Ok(_) => {}
+                    Err(error) => self.set_toast(
+                        format!("{}: {error}", text(self.language, Key::CatalogUpdateFailed)),
+                        true,
+                    ),
+                }
+            }
+        }
+        if discovered > 0 {
+            self.reload_library();
+            self.refresh_selected_playlist();
+            self.refresh_playlist_previews();
+            self.refresh_recent();
+        }
+        if rejected > 0 {
+            let key = if rejected == 1 {
+                Key::ScanSummarySingular
+            } else {
+                Key::ScanSummary
+            };
+            self.set_toast(format!("{rejected} {}", text(self.language, key)), true);
+        } else if discovered > 0 {
+            let key = if discovered == 1 {
+                Key::AddedTrack
+            } else {
+                Key::AddedTracks
+            };
+            self.set_toast(format!("{discovered} {}", text(self.language, key)), false);
+        }
         if self.active_scans == 0
             && let Ok(active_hashes) = self.catalog.active_artwork_hashes()
         {
@@ -321,7 +391,6 @@ impl App {
             self.track_search_keys[index] = search_key;
             self.derived
                 .track_replaced(index, search_key_hit, search_key_hit && favorite);
-            self.lyrics_coverage.invalidate();
             return;
         }
         let index = self.tracks.len();
@@ -330,7 +399,6 @@ impl App {
         self.track_search_keys.push(search_key);
         self.tracks.push(track);
         self.derived.track_appended(index, search_key_hit, favorite);
-        self.lyrics_coverage.invalidate();
     }
 
     /// Whether a track's `artist\ttitle\talbum` key satisfies the active
@@ -355,7 +423,6 @@ impl App {
         // adjusted: the delta would require diffing two whole libraries.
         self.derived.stats = CatalogStatsIndex::default();
         self.derived.stats.rebuild(&self.tracks);
-        self.lyrics_coverage.invalidate();
         self.current_index = current_id.and_then(|id| self.track_index.get(&id).copied());
         // A rescan can drop the row whose menu is open. The menu names a
         // track id, so it must not survive into a catalog that no longer has
@@ -872,6 +939,48 @@ impl App {
         if index < self.config.library_roots.len() {
             let removed = self.config.library_roots.remove(index);
             self.mark_persistence_dirty();
+            let remaining_roots = normalized_roots(&self.config.library_roots);
+            let removed_canonical = removed.canonicalize().ok();
+            let covered_by_remaining = remaining_roots
+                .iter()
+                .any(|root| path_under_root(&removed, root));
+            if !covered_by_remaining {
+                self.scanner.unwatch(&removed);
+                // Re-arm any remaining child roots that were nested inside the
+                // removed parent so recursive watches stay intact.
+                for child in &self.config.library_roots {
+                    if path_under_root_with_canonical(child, &removed, removed_canonical.as_deref())
+                    {
+                        self.scanner.watch(child);
+                    }
+                }
+            }
+            let removed_ids: Vec<TrackId> = self
+                .tracks
+                .iter()
+                .filter(|track| {
+                    file_uri_to_path(&track.uri).is_some_and(|path| {
+                        path_under_root_with_canonical(
+                            &path,
+                            &removed,
+                            removed_canonical.as_deref(),
+                        ) && !remaining_roots
+                            .iter()
+                            .any(|root| path_under_root(&path, root))
+                    })
+                })
+                .map(|track| track.id)
+                .collect();
+            if !removed_ids.is_empty() {
+                match self.catalog.set_unavailable(&removed_ids) {
+                    Ok(changed) if changed > 0 => self.remove_tracks_by_id(&removed_ids),
+                    Ok(_) => {}
+                    Err(error) => self.set_toast(
+                        format!("{}: {error}", text(self.language, Key::CatalogUpdateFailed)),
+                        true,
+                    ),
+                }
+            }
             Some(removed)
         } else {
             None
@@ -895,7 +1004,8 @@ impl App {
         }
     }
 
-    /// Queues a full reconciliation of every library root.
+    /// Queues a full reconciliation of every library root, plus a batched
+    /// reconciliation for any loose (out-of-root) tracks imported individually.
     ///
     /// The manual-refresh entry point for `ScanPolicy::Manual` (and a
     /// convenience for everyone else): walks every root, re-decodes
@@ -908,16 +1018,32 @@ impl App {
             return;
         }
         let roots = self.config.library_roots.clone();
-        if roots.is_empty() {
+        let root_matchers = normalized_roots(&roots);
+        let loose_uris: Vec<String> = self
+            .tracks
+            .iter()
+            .filter(|track| {
+                file_uri_to_path(&track.uri).is_some_and(|path| {
+                    !root_matchers
+                        .iter()
+                        .any(|root| path_under_root(&path, root))
+                })
+            })
+            .map(|track| track.uri.clone())
+            .collect();
+        if roots.is_empty() && loose_uris.is_empty() {
+            self.set_toast(text(self.language, Key::NoFoldersToScan).to_owned(), false);
             return;
         }
-        self.lyrics_coverage.invalidate();
         if let Ok(cache) = self.catalog.audio_evidence_cache() {
             self.scanner.set_audio_evidence_cache(cache);
         }
-        for root in roots {
-            self.scanner.watch(&root);
+        for root in &roots {
+            self.scanner.watch(root);
             self.scanner.scan(root);
+        }
+        if !loose_uris.is_empty() {
+            self.scanner.reconcile_loose_tracks(loose_uris, roots);
         }
     }
 
@@ -969,6 +1095,25 @@ impl App {
             self.derived.invalidate_queue();
         }
     }
+}
+
+fn normalized_roots(roots: &[PathBuf]) -> Vec<(PathBuf, Option<PathBuf>)> {
+    roots
+        .iter()
+        .map(|root| (root.clone(), root.canonicalize().ok()))
+        .collect()
+}
+
+fn path_under_root(path: &Path, root: &(PathBuf, Option<PathBuf>)) -> bool {
+    path_under_root_with_canonical(path, &root.0, root.1.as_deref())
+}
+
+fn path_under_root_with_canonical(
+    path: &Path,
+    raw_root: &Path,
+    canonical_root: Option<&Path>,
+) -> bool {
+    path.starts_with(raw_root) || canonical_root.is_some_and(|canon| path.starts_with(canon))
 }
 
 #[cfg(test)]
@@ -1104,6 +1249,134 @@ mod watcher_event_tests {
         let titles: Vec<&str> = app.tracks().iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, vec!["Three"]);
         assert!(app.transient_toast().is_none());
+    }
+
+    #[test]
+    fn loose_reconcile_tracks_scanning_state_removes_missing_and_keeps_playlist_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = test_app(dir.path());
+        let path = dir.path().join("gone.flac");
+        let gone = scanned_track(path.to_str().unwrap(), "Gone", 1);
+        let uri = gone.track.uri.clone();
+        let kept = scanned_track(dir.path().join("keep.flac").to_str().unwrap(), "Keep", 2);
+        app.apply_library_events([
+            LibraryEvent::Track(Box::new(gone)),
+            LibraryEvent::Track(Box::new(kept)),
+            LibraryEvent::WatchBatchFinished { updated: 2 },
+        ]);
+        let id = app.catalog.track_id_for_uri(&uri).unwrap().unwrap();
+        let list = app.catalog.create_playlist("Test").unwrap();
+        app.catalog.add_to_playlist(list.id, id).unwrap();
+
+        app.apply_library_events([LibraryEvent::LooseReconcileStarted]);
+        assert!(app.scanning);
+        assert_eq!(app.active_scans, 1);
+
+        app.apply_library_events([LibraryEvent::LooseTracksReconciled {
+            missing: HashSet::from([uri.clone()]),
+            discovered: 0,
+            rejected: 0,
+        }]);
+        assert!(!app.scanning);
+        assert_eq!(app.active_scans, 0);
+        assert_eq!(app.tracks().len(), 1);
+        assert_eq!(app.tracks()[0].title, "Keep");
+        assert_eq!(
+            app.catalog.playlist_entries(list.id).unwrap()[0].track_id,
+            id
+        );
+        assert!(app.transient_toast().is_none());
+        app.apply_library_events([LibraryEvent::TrackUnchanged { uri }]);
+        assert!(app.tracks().iter().any(|track| track.id == id));
+    }
+
+    #[test]
+    fn remove_library_root_marks_exclusive_tracks_unavailable_and_preserves_nested_coverage() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(dir.path());
+        app.config.library_roots = vec![
+            PathBuf::from("/music"),
+            PathBuf::from("/music/jazz"),
+            PathBuf::from("/other"),
+        ];
+
+        let jazz = scanned_track("/music/jazz/a.flac", "Jazz", 1);
+        let rock = scanned_track("/music/rock/r.flac", "Rock", 4);
+        let other = scanned_track("/other/b.flac", "Other", 2);
+        let other_uri = other.track.uri.clone();
+        let loose = scanned_track("/downloads/c.flac", "Loose", 3);
+        app.apply_library_events([
+            LibraryEvent::Track(Box::new(jazz)),
+            LibraryEvent::Track(Box::new(rock)),
+            LibraryEvent::Track(Box::new(other)),
+            LibraryEvent::Track(Box::new(loose)),
+            LibraryEvent::WatchBatchFinished { updated: 4 },
+        ]);
+        let other_id = app.catalog.track_id_for_uri(&other_uri).unwrap().unwrap();
+        let playlist = app.catalog.create_playlist("Saved").unwrap();
+        app.catalog.add_to_playlist(playlist.id, other_id).unwrap();
+
+        // Removing `/music` drops `/music/rock/r.flac` while keeping `/music/jazz/a.flac`
+        // because `/music/jazz` is still a monitored root.
+        assert_eq!(app.remove_library_root(0), Some(PathBuf::from("/music")));
+        let titles: Vec<&str> = app.tracks().iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, vec!["Jazz", "Loose", "Other"]);
+
+        // Removing `/other` drops `/other/b.flac` while preserving playlist links and loose tracks.
+        assert_eq!(app.remove_library_root(1), Some(PathBuf::from("/other")));
+        let titles: Vec<&str> = app.tracks().iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, vec!["Jazz", "Loose"]);
+        assert_eq!(
+            app.catalog.playlist_entries(playlist.id).unwrap()[0].track_id,
+            other_id
+        );
+    }
+
+    #[test]
+    fn rescan_library_reconciles_loose_tracks_even_without_roots() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(dir.path());
+        let kept_path = dir.path().join("keep.wav");
+        // Write a tiny valid PCM WAV file so `scan_paths_parallel` succeeds on it.
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&44u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&44100u32.to_le_bytes());
+        wav.extend_from_slice(&88200u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&8u32.to_le_bytes());
+        wav.extend_from_slice(&[0u8; 8]);
+        std::fs::write(&kept_path, &wav).expect("write keep wav");
+        let gone_path = dir.path().join("gone.flac");
+
+        let gone = scanned_track(gone_path.to_str().unwrap(), "Gone", 1);
+        let kept = scanned_track(kept_path.to_str().unwrap(), "Keep", 2);
+        app.apply_library_events([
+            LibraryEvent::Track(Box::new(gone)),
+            LibraryEvent::Track(Box::new(kept)),
+            LibraryEvent::WatchBatchFinished { updated: 2 },
+        ]);
+        assert_eq!(app.library_roots(), &[] as &[PathBuf]);
+
+        app.rescan_library();
+
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        while (app.tracks().len() > 1 || app.scanning) && Instant::now() < deadline {
+            app.drain_library_events();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!app.scanning);
+        assert_eq!(app.tracks().len(), 1);
+        assert_eq!(
+            file_uri_to_path(&app.tracks()[0].uri).as_deref(),
+            Some(kept_path.as_path())
+        );
     }
 
     #[test]

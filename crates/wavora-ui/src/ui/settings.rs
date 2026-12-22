@@ -1,12 +1,12 @@
 //! Settings: grouped cards of labelled rows, one control per row.
 
-use super::equalizer::{self, EffectsMutation, GAIN_STEP_DB, STEREO_WIDTH_STEP, format_gain_db};
+use super::equalizer::{self, EffectsMutation};
 use super::kit::{self, Tone};
 use super::*;
 use wavora_app::AppearancePreference;
-use wavora_domain::{
-    DEFAULT_STEREO_WIDTH, EQ_MAX_GAIN_DB, EQ_MIN_GAIN_DB, MAX_STEREO_WIDTH, MIN_STEREO_WIDTH,
-};
+
+pub(super) const PAGE_PAD: f32 = space::XL;
+const _: () = assert!(PAGE_PAD >= crate::ui_widgets::SCROLLBAR_RESERVE);
 
 /// Renders the settings page.
 pub(super) fn settings(
@@ -61,25 +61,35 @@ pub(super) fn settings(
         });
     }
 
+    let inner_width = (width - PAGE_PAD).max(1.0);
+
     // Dedicated VFX tab: embed the live VFX Port + always-on Controls
     // across the full available height (no extra window, no nested scroll).
     if app.settings_category == SettingsCategory::Vfx {
-        let tab_overhead = control::MD + space::LG;
-        let studio_h = (height - tab_overhead).max(260.0);
+        let tab_overhead = control::TAB_BAR + space::LG;
+        let studio_h = (height - tab_overhead).max(1.0);
         visuals::vfx_studio(
-            app, frame, app_icons, width, studio_h, language, artwork, stage_host,
+            app,
+            frame,
+            app_icons,
+            inner_width,
+            studio_h,
+            language,
+            artwork,
+            stage_host,
         );
         return;
     }
 
-    let inner_width = (width - CONTENT_PAD).max(280.0);
+    #[cfg(test)]
+    super::tests::record_settings_bounds(frame, "settings-scroll");
     frame
         .scroll_area("settings-scroll")
         .width(width)
         .flex(1.0)
         .padding_insets(Insets {
             top: 0.0,
-            right: CONTENT_PAD,
+            right: PAGE_PAD,
             bottom: 0.0,
             left: 0.0,
         })
@@ -100,18 +110,14 @@ pub(super) fn settings(
                     SettingsCategory::System => {
                         section(
                             frame,
-                            app_icons,
-                            Glyph::Sun,
                             text(language, Key::Interface),
-                            text(language, Key::AppearanceDesc),
+                            text(language, Key::InterfaceDesc),
                             |frame| {
-                                interface_settings(app, frame, app_icons, inner_width, language);
+                                interface_settings(app, frame, inner_width, language);
                             },
                         );
                         section(
                             frame,
-                            app_icons,
-                            Glyph::Drive,
                             text(language, Key::SettingsSystem),
                             text(language, Key::SystemSectionDesc),
                             |frame| system_settings(app, frame, app_icons, inner_width, language),
@@ -124,104 +130,64 @@ pub(super) fn settings(
 /// A titled card of settings rows.
 fn section<R>(
     frame: &mut Frame,
-    app_icons: &Icons,
-    glyph: Glyph,
     title: &str,
     description: &str,
     body: impl FnOnce(&mut Frame) -> R,
 ) -> R {
-    let p = palette();
     kit::card(frame, |frame| {
-        frame.row().gap(space::MD).items_center().show(|frame| {
-            icon_well(frame, app_icons, glyph);
-            frame.column().flex(1.0).gap(space::XXS).show(|frame| {
-                frame
-                    .text(title)
-                    .size(type_scale::HEADLINE)
-                    .weight(650.0)
-                    .color(p.text)
-                    .show();
-                kit::text_clip(frame, description, type_scale::CAPTION, p.text_secondary);
-            });
-        });
+        frame
+            .row()
+            .show(|frame| section_heading(frame, title, description));
         body(frame)
     })
 }
 
-fn icon_well(frame: &mut Frame, app_icons: &Icons, glyph: Glyph) {
+fn section_heading(frame: &mut Frame, title: &str, description: &str) {
     let p = palette();
-    frame
-        .row()
-        .width(control::SM)
-        .height(control::SM)
-        .items_center()
-        .cross(Align::Center)
-        .bg(p.accent_soft)
-        .corner_radii(radius::SM)
-        .show(|frame| {
-            kit::fill(frame);
-            kit::glyph(frame, app_icons.get(glyph), icon_size::SM, p.accent_ink);
-            kit::fill(frame);
-        });
+    frame.column().flex(1.0).gap(space::XXS).show(|frame| {
+        frame
+            .text(title)
+            .size(type_scale::HEADLINE)
+            .weight(650.0)
+            .color(p.text)
+            .show();
+        kit::text_clip(frame, description, type_scale::CAPTION, p.text_secondary);
+    });
 }
 
 const COMPACT_SETTINGS_WIDTH: f32 = 660.0;
 
-/// One labelled settings row with a trailing control, resting cleanly on the
-/// enclosing card surface so filled controls, chips, and segmented tracks hold
-/// crisp borderless figure–ground separation. Stacks the control neatly below
-/// the copy when `compact` is true so narrow viewports never clip or overflow.
+/// General preferences keep their label and control aligned when stacked.
 fn row(
     frame: &mut Frame,
-    app_icons: &Icons,
-    glyph: Glyph,
     title: &str,
     description: &str,
     compact: bool,
     control: impl FnOnce(&mut Frame),
 ) {
     let p = palette();
+    let copy = |frame: &mut Frame| {
+        kit::text_strong(frame, title, type_scale::LABEL, p.text);
+        kit::text_clip(frame, description, type_scale::CAPTION, p.text_secondary);
+    };
     if compact {
         frame
             .column()
             .gap(space::SM)
-            .padding_xy(space::XS, space::XS)
             .cross(Align::Stretch)
             .show(|frame| {
-                frame.row().gap(space::MD).items_center().show(|frame| {
-                    kit::glyph(frame, app_icons.get(glyph), icon_size::MD, p.text_secondary);
-                    frame.column().flex(1.0).gap(space::XXS).show(|frame| {
-                        kit::text_strong(frame, title, type_scale::LABEL, p.text);
-                        kit::text_clip(frame, description, type_scale::CAPTION, p.text_secondary);
-                    });
-                });
                 frame
-                    .row()
-                    .padding(Insets {
-                        top: 0.0,
-                        right: 0.0,
-                        bottom: 0.0,
-                        left: icon_size::MD + space::MD,
-                    })
-                    .items_center()
-                    .show(|frame| {
-                        control(frame);
-                    });
+                    .column()
+                    .gap(space::XXS)
+                    .cross(Align::Stretch)
+                    .show(copy);
+                frame.row().items_center().show(control);
             });
     } else {
-        frame
-            .row()
-            .gap(space::MD)
-            .padding_xy(space::XS, space::XS)
-            .items_center()
-            .show(|frame| {
-                kit::glyph(frame, app_icons.get(glyph), icon_size::MD, p.text_secondary);
-                frame.column().flex(1.0).gap(space::XXS).show(|frame| {
-                    kit::text_strong(frame, title, type_scale::LABEL, p.text);
-                    kit::text_clip(frame, description, type_scale::CAPTION, p.text_secondary);
-                });
-                control(frame);
-            });
+        frame.row().gap(space::MD).items_center().show(|frame| {
+            frame.column().flex(1.0).gap(space::XXS).show(copy);
+            control(frame);
+        });
     }
 }
 
@@ -232,30 +198,18 @@ fn sfx_settings(
     inner_width: f32,
     language: Language,
 ) {
-    let p = palette();
     let compact = inner_width < COMPACT_SETTINGS_WIDTH;
     let effects = app.audio_effects;
-    let eq = effects.equalizer;
+    let content_width = inner_width - 2.0 * kit::CARD_PADDING;
     let mut mutations = EffectsMutation::default();
 
-    // Card 1: 10-band Graphic Equalizer & Presets.
     kit::card(frame, |frame| {
         frame.row().gap(space::MD).items_center().show(|frame| {
-            icon_well(frame, app_icons, Glyph::Sliders);
-            frame.column().flex(1.0).gap(space::XXS).show(|frame| {
-                frame
-                    .text(text(language, Key::Equalizer))
-                    .size(type_scale::HEADLINE)
-                    .weight(650.0)
-                    .color(p.text)
-                    .show();
-                kit::text_clip(
-                    frame,
-                    text(language, Key::SfxEqualizerDesc),
-                    type_scale::CAPTION,
-                    p.text_secondary,
-                );
-            });
+            section_heading(
+                frame,
+                text(language, Key::Equalizer),
+                text(language, Key::SfxEqualizerDesc),
+            );
             if !compact {
                 equalizer::sfx_equalizer_actions(
                     frame,
@@ -278,174 +232,181 @@ fn sfx_settings(
             language,
             &mut mutations,
         );
-    });
-
-    // Card 2: Soundstage & Dynamics (Preamp, Stereo Width, Soft Limiter).
-    section(
-        frame,
-        app_icons,
-        Glyph::Waveform,
-        text(language, Key::SfxDynamicsTitle),
-        text(language, Key::SfxDynamicsDesc),
-        |frame| {
-            row(
-                frame,
-                app_icons,
-                Glyph::VolumeHigh,
-                text(language, Key::Preamp),
-                text(language, Key::PreampDesc),
-                compact,
-                |frame| {
-                    let mut preamp = eq.preamp_db;
-                    let preamp_dirty = preamp.abs() >= 0.05;
-                    if equalizer::sfx_slider_control(
+        // Keep the two continuous controls together as the limiter wraps.
+        let gap = space::XXL;
+        let pair_min = 2.0 * control::FADER_MIN + gap;
+        let fader_width = if content_width >= pair_min + gap + control::LIMITER_WIDTH {
+            (content_width - control::LIMITER_WIDTH - 2.0 * gap) / 2.0
+        } else if content_width >= pair_min {
+            (content_width - gap) / 2.0
+        } else {
+            content_width
+        }
+        .min(control::FADER_MAX);
+        frame
+            .wrap()
+            .gap(gap)
+            .row_gap(space::MD)
+            .items_center()
+            .show(|frame| {
+                for parameter in [
+                    equalizer::Parameter::Preamp,
+                    equalizer::Parameter::StereoWidth,
+                ] {
+                    equalizer::parameter(
                         frame,
-                        "##settings-sfx-preamp",
-                        text(language, Key::Preamp),
-                        &format_gain_db(preamp),
-                        &mut preamp,
-                        EQ_MIN_GAIN_DB,
-                        EQ_MAX_GAIN_DB,
-                        GAIN_STEP_DB,
-                        preamp_dirty,
-                        effects.enabled,
-                        0.0,
-                        compact,
+                        parameter,
+                        &effects,
+                        fader_width,
                         language,
-                    ) {
-                        mutations.preamp = Some(preamp);
-                    }
-                },
-            );
-
-            row(
-                frame,
-                app_icons,
-                Glyph::Waveform,
-                text(language, Key::StereoWidth),
-                text(language, Key::StereoWidthDesc),
-                compact,
-                |frame| {
-                    let mut width = effects.stereo_width;
-                    let width_dirty = !effects.is_stereo_width_neutral();
-                    let width_label = format!("{:.0}%", f64::from(width) * 100.0);
-                    if equalizer::sfx_slider_control(
-                        frame,
-                        "##settings-sfx-stereo-width",
-                        text(language, Key::StereoWidth),
-                        &width_label,
-                        &mut width,
-                        MIN_STEREO_WIDTH,
-                        MAX_STEREO_WIDTH,
-                        STEREO_WIDTH_STEP,
-                        width_dirty,
-                        effects.enabled,
-                        DEFAULT_STEREO_WIDTH,
-                        compact,
-                        language,
-                    ) {
-                        mutations.stereo_width = Some(width);
-                    }
-                },
-            );
-
-            row(
-                frame,
-                app_icons,
-                Glyph::Check,
-                text(language, Key::SoftLimiter),
-                text(language, Key::SoftLimiterDesc),
-                compact,
-                |frame| {
-                    frame.row().gap(space::SM).items_center().show(|frame| {
-                        equalizer::console_status_led(frame, effects.enabled && effects.limiter);
-                        let labels = [
-                            text(language, Key::EffectsOff),
-                            text(language, Key::EffectsOn),
-                        ];
-                        let mut index = usize::from(effects.limiter);
-                        if kit::segmented(frame, "settings-sfx-limiter", &mut index, &labels) {
-                            mutations.limiter = Some(index == 1);
+                        &mut mutations,
+                    );
+                }
+                frame
+                    .column()
+                    .width(control::LIMITER_WIDTH.min(content_width))
+                    .gap(space::XXS)
+                    .cross(Align::Stretch)
+                    .show(|frame| {
+                        let mut limiter = effects.limiter;
+                        if frame.switch(
+                            &format!("{}##settings-sfx-limiter", text(language, Key::SoftLimiter)),
+                            &mut limiter,
+                        ) {
+                            mutations.limiter = Some(limiter);
                         }
+                        let hint = if effects.is_bypassed() && limiter {
+                            Key::LimiterBypassed
+                        } else {
+                            Key::SoftLimiterDesc
+                        };
+                        kit::text_clip(
+                            frame,
+                            text(language, hint),
+                            type_scale::CAPTION,
+                            palette().text_secondary,
+                        );
                     });
-                },
-            );
-        },
-    );
-
-    // Card 3: Time-Stretch Engine (Playback Speed + Music / Speech / Tape).
-    section(
-        frame,
-        app_icons,
-        Glyph::Speed,
-        text(language, Key::SfxTimeStretchTitle),
-        text(language, Key::SfxTimeStretchDesc),
-        |frame| {
-            row(
-                frame,
-                app_icons,
-                Glyph::Clock,
-                text(language, Key::PlaybackSpeed),
-                text(language, Key::PlaybackSpeedDesc),
-                compact,
-                |frame| {
-                    let labels = ["0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×"];
-                    let mut index = PlaybackSpeed::ALL
-                        .iter()
-                        .position(|&s| s == app.playback_speed)
-                        .unwrap_or(2);
-                    if kit::segmented(frame, "settings-sfx-speed", &mut index, &labels)
-                        && let Some(&speed) = PlaybackSpeed::ALL.get(index)
-                    {
-                        app.set_playback_speed(speed);
-                    }
-                },
-            );
-            row(
-                frame,
-                app_icons,
-                Glyph::Speed,
-                text(language, Key::TimeStretchMode),
-                text(language, Key::TimeStretchModeDesc),
-                compact,
-                |frame| {
-                    let labels = [
-                        text(language, Key::StretchModeMusic),
-                        text(language, Key::StretchModeSpeech),
-                        text(language, Key::StretchModeTape),
-                    ];
-                    let mut index = match app.time_stretch_mode {
-                        TimeStretchMode::Music => 0,
-                        TimeStretchMode::Speech => 1,
-                        TimeStretchMode::Tape => 2,
-                    };
-                    if kit::segmented(frame, "settings-sfx-stretch-mode", &mut index, &labels) {
-                        app.set_time_stretch_mode(match index {
-                            1 => TimeStretchMode::Speech,
-                            2 => TimeStretchMode::Tape,
-                            _ => TimeStretchMode::Music,
-                        });
-                    }
-                },
-            );
-        },
-    );
-
+            });
+    });
     mutations.apply(app);
+    playback_controls(app, frame, content_width, language);
 }
 
-fn interface_settings(
-    app: &mut App,
-    frame: &mut Frame,
-    app_icons: &Icons,
-    inner_width: f32,
-    language: Language,
-) {
+fn choices(frame: &mut Frame, id: &str, index: &mut usize, labels: &[&str], width: f32) -> bool {
+    kit::segmented_with(
+        frame,
+        id,
+        index,
+        labels,
+        kit::SegmentedOpts {
+            width: Some(width),
+            ..Default::default()
+        },
+    )
+}
+
+/// Speed and pitch processing remain available even when effects are bypassed.
+fn playback_controls(app: &mut App, frame: &mut Frame, width: f32, language: Language) {
+    let gap = space::XXL;
+    let (speed_width, mode_width) = if width >= control::SPEED_MIN + gap + control::MODE_MIN {
+        let extra = width - gap - control::SPEED_MIN - control::MODE_MIN;
+        (
+            control::SPEED_MIN + extra / 2.0,
+            control::MODE_MIN + extra / 2.0,
+        )
+    } else {
+        (width, width)
+    };
+    let speed_width = speed_width.min(control::SPEED_MAX);
+    let mode_width = mode_width.min(control::MODE_MAX);
+    kit::card(frame, |frame| {
+        frame.wrap().gap(gap).row_gap(space::MD).show(|frame| {
+            frame
+                .column()
+                .width(speed_width)
+                .gap(space::XS)
+                .show(|frame| {
+                    kit::text_strong(
+                        frame,
+                        text(language, Key::PlaybackSpeed),
+                        type_scale::LABEL,
+                        palette().text,
+                    );
+                    speed_choices(app, frame, speed_width);
+                });
+            frame
+                .column()
+                .width(mode_width)
+                .gap(space::XS)
+                .cross(Align::Stretch)
+                .show(|frame| {
+                    processing_mode(app, frame, mode_width, language);
+                });
+        });
+    });
+}
+
+fn speed_choices(app: &mut App, frame: &mut Frame, width: f32) {
+    let speeds = PlaybackSpeed::ALL.map(|speed| speed.to_string());
+    let labels = speeds.each_ref().map(String::as_str);
+    let mut speed = PlaybackSpeed::ALL
+        .iter()
+        .position(|&s| s == app.playback_speed)
+        .expect("all playback speeds");
+    if choices(frame, "settings-sfx-speed", &mut speed, &labels, width) {
+        app.set_playback_speed(PlaybackSpeed::ALL[speed]);
+    }
+}
+
+fn processing_mode(app: &mut App, frame: &mut Frame, width: f32, language: Language) {
+    let p = palette();
+    kit::text_strong(
+        frame,
+        text(language, Key::TimeStretchMode),
+        type_scale::LABEL,
+        p.text,
+    );
+    let labels = TimeStretchMode::ALL.map(|mode| {
+        text(
+            language,
+            match mode {
+                TimeStretchMode::Music => Key::StretchModeMusic,
+                TimeStretchMode::Speech => Key::StretchModeSpeech,
+                TimeStretchMode::Tape => Key::StretchModeTape,
+            },
+        )
+    });
+    let mut mode = TimeStretchMode::ALL
+        .iter()
+        .position(|&m| m == app.time_stretch_mode)
+        .expect("all stretch modes");
+    if choices(
+        frame,
+        "settings-sfx-stretch-mode",
+        &mut mode,
+        &labels,
+        width,
+    ) {
+        app.set_time_stretch_mode(TimeStretchMode::ALL[mode]);
+    }
+    let hint = match TimeStretchMode::ALL[mode] {
+        TimeStretchMode::Music => Key::MusicModeDesc,
+        TimeStretchMode::Speech => Key::SpeechModeDesc,
+        TimeStretchMode::Tape => Key::TapeModeDesc,
+    };
+    kit::text_clip(
+        frame,
+        text(language, hint),
+        type_scale::CAPTION,
+        p.text_secondary,
+    );
+}
+
+fn interface_settings(app: &mut App, frame: &mut Frame, inner_width: f32, language: Language) {
     let compact = inner_width < COMPACT_SETTINGS_WIDTH;
     row(
         frame,
-        app_icons,
-        Glyph::Sun,
         text(language, Key::Appearance),
         text(language, Key::AppearanceDesc),
         compact,
@@ -472,8 +433,6 @@ fn interface_settings(
 
     row(
         frame,
-        app_icons,
-        Glyph::Globe,
         text(language, Key::Language),
         text(language, Key::LanguageDesc),
         compact,
@@ -500,8 +459,6 @@ fn interface_settings(
 
     row(
         frame,
-        app_icons,
-        Glyph::Grid,
         text(language, Key::PlaylistDisplayStyle),
         text(language, Key::PlaylistDisplayStyleDesc),
         compact,
@@ -556,22 +513,6 @@ fn format_folders_summary(folder_count: usize, track_count: usize, language: Lan
     }
 }
 
-fn format_lyrics_desc(coverage: Option<(usize, usize)>, language: Language) -> String {
-    let base = text(language, Key::TimedLyricsDesc);
-    let Some((matched, total)) = coverage else {
-        return base.to_string();
-    };
-    if total == 0 {
-        return base.to_string();
-    }
-    let matched_s = format_count(matched);
-    let total_s = format_count(total);
-    match language {
-        Language::English => format!("{base}  ·  {matched_s} / {total_s} matched"),
-        Language::SimplifiedChinese => format!("{base}  ·  已匹配 {matched_s} / {total_s} 首"),
-    }
-}
-
 fn library_settings(
     app: &mut App,
     frame: &mut Frame,
@@ -582,7 +523,9 @@ fn library_settings(
     let compact = inner_width < COMPACT_SETTINGS_WIDTH;
     library_folders_card(app, frame, app_icons, compact, language);
     library_scanning_card(app, frame, app_icons, compact, language);
-    library_lyrics_and_formats_card(app, frame, app_icons, compact, language);
+    kit::card(frame, |frame| {
+        folders::format_gallery(frame, app_icons, inner_width, language);
+    });
 }
 
 fn library_folders_card(
@@ -592,7 +535,6 @@ fn library_folders_card(
     compact: bool,
     language: Language,
 ) {
-    let p = palette();
     let folders_summary =
         format_folders_summary(app.library_roots().len(), app.tracks().len(), language);
     let mut add_folder = false;
@@ -625,21 +567,11 @@ fn library_folders_card(
     };
     kit::card(frame, |frame| {
         frame.row().gap(space::MD).items_center().show(|frame| {
-            icon_well(frame, app_icons, Glyph::Folder);
-            frame.column().flex(1.0).gap(space::XXS).show(|frame| {
-                frame
-                    .text(text(language, Key::MonitoredFolders))
-                    .size(type_scale::HEADLINE)
-                    .weight(650.0)
-                    .color(p.text)
-                    .show();
-                kit::text_clip(
-                    frame,
-                    &folders_summary,
-                    type_scale::CAPTION,
-                    p.text_secondary,
-                );
-            });
+            section_heading(
+                frame,
+                text(language, Key::MonitoredFolders),
+                &folders_summary,
+            );
             if !compact {
                 render_actions(frame);
             }
@@ -670,15 +602,11 @@ fn library_scanning_card(
 ) {
     section(
         frame,
-        app_icons,
-        Glyph::Refresh,
         text(language, Key::ScanPolicy),
         text(language, Key::ScanningSectionDesc),
         |frame| {
             row(
                 frame,
-                app_icons,
-                Glyph::Clock,
                 text(language, Key::ScanCadence),
                 text(language, Key::ScanCadenceDesc),
                 compact,
@@ -702,8 +630,6 @@ fn library_scanning_card(
             );
             row(
                 frame,
-                app_icons,
-                Glyph::Drive,
                 text(language, Key::ManualRescan),
                 text(language, Key::ManualRescanDesc),
                 compact,
@@ -735,64 +661,6 @@ fn library_scanning_card(
     );
 }
 
-fn library_lyrics_and_formats_card(
-    app: &mut App,
-    frame: &mut Frame,
-    app_icons: &Icons,
-    compact: bool,
-    language: Language,
-) {
-    let p = palette();
-    let lyrics_desc = format_lyrics_desc(app.lyrics_coverage(), language);
-    section(
-        frame,
-        app_icons,
-        Glyph::DiscPlay,
-        text(language, Key::LyricsAndFormats),
-        text(language, Key::LyricsAndFormatsDesc),
-        |frame| {
-            row(
-                frame,
-                app_icons,
-                Glyph::Lyrics,
-                text(language, Key::TimedLyricsTitle),
-                &lyrics_desc,
-                compact,
-                |frame| {
-                    frame.row().gap(space::XS).items_center().show(|frame| {
-                        kit::chip(frame, "W3C TTML", None, p.accent_ink, p.accent_soft);
-                        kit::chip(
-                            frame,
-                            text(language, Key::LyricsCapabilitySyllable),
-                            None,
-                            p.text_secondary,
-                            p.surface_control,
-                        );
-                        kit::chip(
-                            frame,
-                            text(language, Key::LyricsCapabilityTranslation),
-                            None,
-                            p.text_secondary,
-                            p.surface_control,
-                        );
-                    });
-                },
-            );
-            row(
-                frame,
-                app_icons,
-                Glyph::Waveform,
-                text(language, Key::AudioDecodersTitle),
-                text(language, Key::AudioDecodersDesc),
-                compact,
-                |frame| {
-                    folders::format_chip_pills(frame, compact);
-                },
-            );
-        },
-    );
-}
-
 fn system_settings(
     app: &mut App,
     frame: &mut Frame,
@@ -801,29 +669,6 @@ fn system_settings(
     language: Language,
 ) {
     let p = palette();
-    frame
-        .row()
-        .gap(space::MD)
-        .padding(space::MD)
-        .items_center()
-        .bg(p.accent_soft)
-        .corner_radii(radius::MD)
-        .show(|frame| {
-            kit::glyph(
-                frame,
-                app_icons.get(Glyph::Check),
-                icon_size::MD,
-                p.accent_ink,
-            );
-            frame
-                .text(text(language, Key::PrivacyGuarantee))
-                .size(type_scale::LABEL)
-                .color(p.text)
-                .wrap(true)
-                .max_width((inner_width - 96.0).max(200.0))
-                .show();
-        });
-
     let paths = [
         (Key::ConfigFile, app.config_path().to_path_buf()),
         (Key::StateFile, app.state_path().to_path_buf()),
@@ -836,7 +681,7 @@ fn system_settings(
         .gap(space::XXS)
         .padding(space::XS)
         .cross(Align::Stretch)
-        .bg(p.surface_sunken)
+        .bg(p.surface_control)
         .corner_radii(radius::MD)
         .show(|frame| {
             for (key, path) in &paths {
@@ -856,7 +701,7 @@ fn system_settings(
                                 type_scale::LABEL,
                                 p.text,
                             );
-                            kit::text_clip(frame, &detail, type_scale::CAPTION, p.text_tertiary);
+                            kit::text_clip(frame, &detail, type_scale::CAPTION, p.text_secondary);
                         });
                         if kit::icon_button(
                             frame,
@@ -880,57 +725,10 @@ fn system_settings(
         app.set_toast(text(language, Key::PathCopied).to_string(), false);
     }
 
-    let specs = [
-        (
-            text(language, Key::AudioEngine),
-            text(language, Key::EngineAudioSpec),
-        ),
-        (
-            text(language, Key::GraphicsStack),
-            text(language, Key::EngineGraphicsSpec),
-        ),
-        (
-            text(language, Key::StorageBackend),
-            text(language, Key::EngineStorageSpec),
-        ),
-        (
-            text(language, Key::PrivacyModel),
-            text(language, Key::PureLocal),
-        ),
-    ];
     let compact = inner_width < COMPACT_SETTINGS_WIDTH;
-    frame
-        .column()
-        .gap(space::SM)
-        .padding(space::MD)
-        .cross(Align::Stretch)
-        .bg(p.surface_sunken)
-        .corner_radii(radius::MD)
-        .show(|frame| {
-            kit::text_strong(
-                frame,
-                text(language, Key::EngineSpecs),
-                type_scale::LABEL,
-                p.text,
-            );
-            for (title, value) in specs {
-                frame.row().gap(space::SM).items_center().show(|frame| {
-                    frame
-                        .text(title)
-                        .size(type_scale::CAPTION)
-                        .color(p.text_secondary)
-                        .width(130.0)
-                        .show();
-                    kit::text_clip(frame, value, type_scale::CAPTION, p.text);
-                });
-            }
-        });
-
     let mut reset_defaults = false;
     row(
         frame,
-        app_icons,
-        Glyph::RotateCcw,
         text(language, Key::ResetDefaults),
         text(language, Key::ResetDefaultsDesc),
         compact,
@@ -1017,22 +815,6 @@ mod tests {
         assert_eq!(
             format_folders_summary(1, 1_977, Language::SimplifiedChinese),
             "1 个文件夹  ·  1,977 首曲目"
-        );
-    }
-
-    #[test]
-    fn lyrics_desc_appends_coverage_when_library_is_non_empty() {
-        let base_en = text(Language::English, Key::TimedLyricsDesc);
-        assert_eq!(format_lyrics_desc(None, Language::English), base_en);
-        assert_eq!(format_lyrics_desc(Some((0, 0)), Language::English), base_en);
-        assert_eq!(
-            format_lyrics_desc(Some((12, 1_977)), Language::English),
-            format!("{base_en}  ·  12 / 1,977 matched")
-        );
-        let base_zh = text(Language::SimplifiedChinese, Key::TimedLyricsDesc);
-        assert_eq!(
-            format_lyrics_desc(Some((12, 1_977)), Language::SimplifiedChinese),
-            format!("{base_zh}  ·  已匹配 12 / 1,977 首")
         );
     }
 }

@@ -22,11 +22,19 @@ not announce themselves with strokes; they separate themselves through
 - The window ground (`canvas`) sits behind the application shell.
 - Primary shell cards (`surface`) — sidebar, main content, player bar, and
   queue panel — rest directly on `canvas` as rounded tonal blocks.
+- Flat cards (`surface_card`) group controls within a panel. Settings use
+  the same card for the VFX inspector, SFX, Library and System. Cards can
+  share a tone with overlays while remaining flat in the page layout.
 - Recessed wells (`surface_sunken`) sit inside cards for search/text inputs
   and artwork placeholders, strictly deeper in luminance than `surface` in
   both appearances so inputs stay unmistakably legible without borders.
 - Subtle control fills (`surface_control`) distinguish resting filled buttons,
-  format chips, and nested setting/folder rows inside `surface`.
+  dropdowns, segmented tracks, format chips, and nested setting/folder rows.
+  These fills are lighter than dark cards and slightly darker than light cards.
+  A lighter capsule marks the selected segment in both appearances.
+- Thin slider tracks use `surface_selected` for a stronger step from the card.
+  The cap increases contrast on hover and the fill uses `accent_ink` to keep
+  personalized colors visible in either appearance.
 - Floating layers (`surface_raised`) lift above the shell for tooltips,
   popovers, menus, toasts, and modals.
 

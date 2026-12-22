@@ -16,8 +16,9 @@ use crate::ui_widgets::Palette;
 use optics_gfx::{CornerRadii as GfxCornerRadii, DisplayList, Encoder};
 use optics_ui::SliderOpts;
 use wavora_domain::{
-    AudioEffects, EQ_BAND_COUNT, EQ_BAND_FREQUENCIES, EQ_BAND_LABELS, EQ_MAX_GAIN_DB,
-    EQ_MIN_GAIN_DB, EqualizerPreset, EqualizerSettings,
+    AudioEffects, DEFAULT_STEREO_WIDTH, EQ_BAND_COUNT, EQ_BAND_FREQUENCIES, EQ_BAND_LABELS,
+    EQ_MAX_GAIN_DB, EQ_MIN_GAIN_DB, EqualizerPreset, EqualizerSettings, MAX_STEREO_WIDTH,
+    MIN_STEREO_WIDTH,
 };
 use wavora_media::DspChain;
 
@@ -37,8 +38,8 @@ const RESPONSE_SAMPLE_RATE: u32 = 48_000;
 const RESPONSE_MIN_HZ: f32 = 22.097_088;
 const RESPONSE_MAX_HZ: f32 = 22_627.416;
 
-pub(super) const GAIN_STEP_DB: f32 = 0.5;
-pub(super) const STEREO_WIDTH_STEP: f32 = 0.05;
+const GAIN_STEP_DB: f32 = 0.5;
+const STEREO_WIDTH_STEP: f32 = 0.05;
 
 // ---------------------------------------------------------------------------
 // Live RTA spectrum ballistics (ambient studio backdrop)
@@ -226,8 +227,7 @@ pub(super) fn sfx_equalizer_body(
 ) {
     preset_rail(frame, effects.equalizer.preset, language, mutations);
 
-    // Card padding (space::LG * 2) + console deck padding (space::MD * 2).
-    let deck_inner_w = (inner_width - space::LG * 2.0 - space::MD * 2.0).max(280.0);
+    let deck_inner_w = (inner_width - kit::CARD_PADDING * 2.0 - space::MD * 2.0).max(280.0);
     console_deck(
         frame,
         &effects.equalizer,
@@ -258,7 +258,7 @@ pub(super) fn sfx_equalizer_actions(
                 && kit::button_sm(
                     frame,
                     "settings-sfx-reset",
-                    text(language, Key::ResetEq),
+                    text(language, Key::ResetEffects),
                     Some(app_icons.get(Glyph::RotateCcw)),
                     Tone::Ghost,
                 )
@@ -277,96 +277,142 @@ pub(super) fn sfx_equalizer_actions(
         });
 }
 
-/// Renders an inline bipolar console horizontal fader + clickable reset readout
-/// for a Settings → SFX parameter row (Preamp or Stereo Width).
-/// Returns `true` when the value changed this frame.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn sfx_slider_control(
-    frame: &mut Frame,
-    id: &str,
-    label: &str,
-    value_text: &str,
-    value: &mut f32,
-    min: f32,
-    max: f32,
-    step: f32,
-    dirty: bool,
-    enabled: bool,
-    default_value: f32,
-    compact: bool,
-    language: Language,
-) -> bool {
-    let p = palette();
-    let mut changed = false;
-    let track_w = if compact { 156.0 } else { 196.0 };
-    let mut row = frame.row();
-    if compact {
-        row = row.flex(1.0);
-    } else {
-        row = row.width(track_w + space::SM + 56.0);
-    }
-    row.gap(space::SM).items_center().show(|frame| {
-        let (fader_changed, _) = console_horizontal_fader(
-            frame,
-            &format!("{label}{id}"),
-            value,
-            min,
-            max,
-            step,
-            default_value,
-            dirty,
-            enabled,
-            track_w,
-            // Settings rows rest inside `kit::card` (`p.surface_raised`).
-            p.surface_raised,
-        );
-        changed |= fader_changed;
-        let readout_color = if enabled && dirty {
-            p.accent_ink
-        } else if enabled {
-            p.text_secondary
-        } else {
-            p.text_tertiary
-        };
-        frame.row().width(56.0).items_center().show(|frame| {
-            kit::fill(frame);
-            if resettable_readout(
-                frame,
-                &format!("{id}-reset"),
-                value_text,
-                readout_color,
-                dirty,
-                language,
-            ) {
-                *value = default_value;
-                changed = true;
-            }
-        });
-    });
-    changed
+#[derive(Clone, Copy)]
+pub(super) enum Parameter {
+    Preamp,
+    StereoWidth,
 }
 
-/// Hardware status LED indicator with subtle ambient halo when active.
-pub(super) fn console_status_led(frame: &mut Frame, active: bool) {
+struct FaderSpec {
+    id: &'static str,
+    title: Key,
+    min: f32,
+    neutral: f32,
+    max: f32,
+    step: f32,
+}
+
+/// Keep the readout in a stable header so resetting never moves the fader.
+pub(super) fn parameter(
+    frame: &mut Frame,
+    parameter: Parameter,
+    effects: &AudioEffects,
+    width: f32,
+    language: Language,
+    mutations: &mut EffectsMutation,
+) {
     let p = palette();
+    let spec = match parameter {
+        Parameter::Preamp => FaderSpec {
+            id: "##settings-sfx-preamp",
+            title: Key::Preamp,
+            min: EQ_MIN_GAIN_DB,
+            neutral: 0.0,
+            max: EQ_MAX_GAIN_DB,
+            step: GAIN_STEP_DB,
+        },
+        Parameter::StereoWidth => FaderSpec {
+            id: "##settings-sfx-stereo-width",
+            title: Key::StereoWidth,
+            min: MIN_STEREO_WIDTH,
+            neutral: DEFAULT_STEREO_WIDTH,
+            max: MAX_STEREO_WIDTH,
+            step: STEREO_WIDTH_STEP,
+        },
+    };
+    let (mut value, dirty, target) = match parameter {
+        Parameter::Preamp => (
+            effects.equalizer.preamp_db,
+            effects.equalizer.preamp_db.abs() >= 0.05,
+            &mut mutations.preamp,
+        ),
+        Parameter::StereoWidth => (
+            effects.stereo_width,
+            !effects.is_stereo_width_neutral(),
+            &mut mutations.stereo_width,
+        ),
+    };
+    let label = text(language, spec.title);
+    let readout = match parameter {
+        Parameter::Preamp => format_gain_db(value),
+        Parameter::StereoWidth => format!("{:.0}%", f64::from(value) * 100.0),
+    };
+    let color = if !effects.enabled {
+        p.text_tertiary
+    } else if dirty {
+        p.accent_ink
+    } else {
+        p.text_secondary
+    };
     frame
-        .row()
-        .width(12.0)
-        .height(12.0)
-        .items_center()
-        .cross(Align::Center)
-        .bg(p.console_led_glow(active))
-        .corner_radii(radius::PILL)
+        .column()
+        .width(width)
+        .gap(space::XXS)
+        .cross(Align::Stretch)
         .show(|frame| {
-            kit::fill(frame);
+            frame.row().items_center().show(|frame| {
+                kit::text_strong(frame, label, type_scale::LABEL, p.text);
+                kit::fill(frame);
+                if resettable_readout(
+                    frame,
+                    &format!("{}-reset", spec.id),
+                    &readout,
+                    color,
+                    dirty,
+                    language,
+                ) {
+                    *target = Some(spec.neutral);
+                }
+            });
             frame
                 .row()
-                .width(6.0)
-                .height(6.0)
-                .bg(p.console_led(active))
-                .corner_radii(radius::PILL)
-                .show(|_| {});
-            kit::fill(frame);
+                .height(control::XS)
+                .items_center()
+                .show(|frame| {
+                    let (changed, _) = kit::slider(
+                        frame,
+                        &format!("{label}{}", spec.id),
+                        &mut value,
+                        spec.min,
+                        spec.max,
+                        width,
+                        FaderOpts {
+                            step: spec.step,
+                            neutral: Some(spec.neutral),
+                            active_value: dirty,
+                            enabled: effects.enabled,
+                            backdrop: p.surface_card,
+                        },
+                    );
+                    if changed {
+                        *target = Some(value);
+                    }
+                });
+            let scale = match parameter {
+                Parameter::Preamp => [
+                    &format!("{} dB", spec.min),
+                    "0 dB",
+                    &format!("{:+} dB", spec.max),
+                ],
+                Parameter::StereoWidth => [
+                    text(language, Key::WidthMono),
+                    text(language, Key::WidthOriginal),
+                    text(language, Key::WidthWide),
+                ],
+            };
+            frame.row().show(|frame| {
+                for (index, caption) in scale.into_iter().enumerate() {
+                    frame.row().flex(1.0).show(|frame| {
+                        if index > 0 {
+                            kit::fill(frame);
+                        }
+                        kit::text(frame, caption, type_scale::CAPTION, p.text_secondary);
+                        if index < 2 {
+                            kit::fill(frame);
+                        }
+                    });
+                }
+            });
         });
 }
 
@@ -401,9 +447,13 @@ fn preset_chip(frame: &mut Frame, id: &str, label: &str, selected: bool) -> bool
     let p = palette();
     let motion = frame.motion(id);
     let bg = if selected {
-        p.accent_soft.lerp(p.accent, motion.active_t * 0.25)
+        p.accent_soft
+            .lerp(p.hover, motion.hover_t * 0.45)
+            .lerp(p.accent, motion.active_t * 0.25)
     } else {
-        p.surface_sunken.lerp(p.hover, motion.hover_t)
+        p.surface_control
+            .lerp(p.surface_selected, motion.hover_t)
+            .lerp(p.pressed, motion.active_t * 0.45)
     };
     let fg = if selected {
         p.accent_ink.lerp(p.accent_ink_hover, motion.hover_t)
@@ -914,7 +964,7 @@ fn stroke_smooth_polyline(enc: &mut Encoder, points: &[(f32, f32)], thickness: f
 /// Vertical bipolar mixing console fader:
 /// - Delegates pointer drag, click-to-jump, keyboard arrows, and accessibility
 ///   to `frame.slider_with` (Optics sliders never intercept scroll wheel events).
-/// - Paints a recessed milled slot, flanking dB tick marks, center-out bipolar
+/// - Paints a tonal slot, flanking dB tick marks, center-out bipolar
 ///   accent glow, and a rounded-rectangular fader cap with etched center line.
 #[allow(clippy::too_many_arguments)]
 fn console_vertical_fader(
@@ -1045,7 +1095,7 @@ fn console_vertical_fader(
                     });
                 }
 
-                // Layer 3: Centered recessed milled fader groove.
+                // Layer 3: Centered tonal fader groove.
                 frame
                     .column()
                     .width(box_w)
@@ -1066,11 +1116,7 @@ fn console_vertical_fader(
                 let fill_top = cap_center_y.min(zero_y);
                 let fill_h = (cap_center_y - zero_y).abs();
                 if fill_h > 0.75 {
-                    let fill_color = if enabled {
-                        p.accent.lerp(p.accent_ink, emphasis * 0.35)
-                    } else {
-                        p.text_tertiary.with_alpha(120)
-                    };
+                    let fill_color = p.console_fader_fill(enabled, emphasis);
                     frame
                         .column()
                         .width(box_w)
@@ -1147,40 +1193,6 @@ fn console_vertical_fader(
     (changed, emphasis)
 }
 
-/// Horizontal bipolar console fader for centered parameters (Preamp around
-/// `0.0 dB`, Stereo Width around `100%`). Delegates to the shared app-level
-/// [`kit::slider`] component. Returns `(changed, animating)`.
-#[allow(clippy::too_many_arguments)]
-fn console_horizontal_fader(
-    frame: &mut Frame,
-    slider_label: &str,
-    value: &mut f32,
-    min: f32,
-    max: f32,
-    step: f32,
-    neutral_value: f32,
-    dirty: bool,
-    enabled: bool,
-    width: f32,
-    backdrop: Color,
-) -> (bool, bool) {
-    kit::slider(
-        frame,
-        slider_label,
-        value,
-        min,
-        max,
-        width,
-        FaderOpts {
-            step,
-            neutral: Some(neutral_value),
-            active_value: dirty,
-            enabled,
-            backdrop,
-        },
-    )
-}
-
 // ---------------------------------------------------------------------------
 // Shared micro-controls & formatting
 // ---------------------------------------------------------------------------
@@ -1254,7 +1266,7 @@ fn format_gain_short(gain_db: f32) -> String {
     }
 }
 
-pub(super) fn format_gain_db(gain_db: f32) -> String {
+fn format_gain_db(gain_db: f32) -> String {
     if gain_db.abs() < 0.05 {
         "0.0 dB".to_owned()
     } else {
@@ -1364,18 +1376,20 @@ mod tests {
                         120.0,
                         p.surface_sunken,
                     );
-                    console_horizontal_fader(
+                    kit::slider(
                         frame,
                         "Preamp##test-horiz",
                         h,
                         EQ_MIN_GAIN_DB,
                         EQ_MAX_GAIN_DB,
-                        GAIN_STEP_DB,
-                        0.0,
-                        false,
-                        true,
                         200.0,
-                        p.surface,
+                        FaderOpts {
+                            step: GAIN_STEP_DB,
+                            neutral: Some(0.0),
+                            active_value: false,
+                            enabled: true,
+                            backdrop: p.surface,
+                        },
                     );
                 });
             });

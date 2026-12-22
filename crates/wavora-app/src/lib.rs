@@ -9,9 +9,9 @@ pub use app::{
     command_line_paths, command_line_view,
 };
 pub use config::{
-    AppConfig, AppState, AppearancePreference, MAX_AV_SYNC_OFFSET_MS, MIN_AV_SYNC_OFFSET_MS,
-    PersistenceError, PersistenceStore, PersistentApp, PlaylistDisplay, ScanPolicy, UserData,
-    discover_default_music_dir,
+    AppConfig, AppState, AppearancePreference, DEFAULT_AV_SYNC_OFFSET_MS, MAX_AV_SYNC_OFFSET_MS,
+    MIN_AV_SYNC_OFFSET_MS, PersistenceError, PersistenceStore, PersistentApp, PlaylistDisplay,
+    ScanPolicy, UserData, discover_default_music_dir,
 };
 pub use wavora_library::MostPlayedTrack;
 pub use wavora_visuals::VisualStage;

@@ -624,12 +624,6 @@ impl App {
         self.fullscreen_chrome_opacity = opacity;
         pending
     }
-
-    /// Eased 0→1 progress of the bottom-up Visual Stage reveal.
-    #[must_use]
-    pub fn visuals_reveal(&self) -> f32 {
-        smoothstep(self.visuals_reveal_progress)
-    }
 }
 
 /// Exact analytical integration of a critically-damped harmonic oscillator
