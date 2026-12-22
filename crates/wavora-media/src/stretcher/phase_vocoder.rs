@@ -405,10 +405,8 @@ impl PhaseVocoder {
                 let cos_r = self.phasor_re[k];
                 let sin_r = self.phasor_im[k];
                 let z = curr[k];
-                self.synth_spec[k] = Complex::new(
-                    z.re * cos_r - z.im * sin_r,
-                    z.re * sin_r + z.im * cos_r,
-                );
+                self.synth_spec[k] =
+                    Complex::new(z.re * cos_r - z.im * sin_r, z.re * sin_r + z.im * cos_r);
             }
             let _ = self.c2r.process_with_scratch(
                 &mut self.synth_spec,

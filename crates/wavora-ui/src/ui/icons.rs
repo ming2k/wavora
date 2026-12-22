@@ -305,9 +305,7 @@ mod tests {
                 ],
             ),
             PathCmd::Close => (4u8, [0; 6]),
-            PathCmd::Circle(cx, cy, r) => {
-                (5u8, [cx.to_bits(), cy.to_bits(), r.to_bits(), 0, 0, 0])
-            }
+            PathCmd::Circle(cx, cy, r) => (5u8, [cx.to_bits(), cy.to_bits(), r.to_bits(), 0, 0, 0]),
             PathCmd::Rect(x, y, w, h) => (
                 6u8,
                 [x.to_bits(), y.to_bits(), w.to_bits(), h.to_bits(), 0, 0],
@@ -324,9 +322,7 @@ mod tests {
                             PathCmd::Move(x, y) | PathCmd::Line(x, y) => &[x, y],
                             PathCmd::Quad(cx, cy, x, y) => &[cx, cy, x, y],
                             PathCmd::Rect(x, y, w, h) => &[x, y, w, h],
-                            PathCmd::Cubic(c1x, c1y, c2x, c2y, x, y) => {
-                                &[c1x, c1y, c2x, c2y, x, y]
-                            }
+                            PathCmd::Cubic(c1x, c1y, c2x, c2y, x, y) => &[c1x, c1y, c2x, c2y, x, y],
                             PathCmd::Circle(cx, cy, r) => &[cx, cy, r],
                             PathCmd::Close => &[],
                         };

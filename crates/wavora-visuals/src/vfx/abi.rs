@@ -534,11 +534,7 @@ pub struct VfxTrackMeta {
 impl VfxTrackMeta {
     /// Builds a [`VfxTrackMeta`] with a deterministic `blake3`-derived key.
     #[must_use]
-    pub fn new(
-        title: impl Into<String>,
-        artist: impl Into<String>,
-        album: Option<String>,
-    ) -> Self {
+    pub fn new(title: impl Into<String>, artist: impl Into<String>, album: Option<String>) -> Self {
         let title = title.into();
         let artist = artist.into();
         let album = album.filter(|a| !a.trim().is_empty());

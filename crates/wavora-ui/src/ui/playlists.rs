@@ -231,40 +231,40 @@ pub(super) fn playlist_list_collection(
             left: 0.0,
         })
         .show(|frame| {
-        frame
-            .column()
-            .width(list_width)
-            .gap(ROW_GAP)
-            .cross(Align::Stretch)
-            .show(|frame| {
-                if start_row > 0 {
-                    frame.spacer(start_row as f32 * ROW_STEP - ROW_GAP);
-                }
-                for index in start_row..end_row {
-                    let Some(playlist) = app.playlists().get(index) else {
-                        continue;
-                    };
-                    let id = format!("playlist-row-{}", playlist.id);
-                    if kit::media_row(
-                        frame,
-                        &id,
-                        app_icons,
-                        playlist_artwork.texture(playlist.id),
-                        Glyph::Playlist,
-                        &ellipsize(&playlist.name, 80),
-                        None,
-                        false,
-                    )
-                    .clicked
-                    {
-                        open_action = Some(playlist.id);
+            frame
+                .column()
+                .width(list_width)
+                .gap(ROW_GAP)
+                .cross(Align::Stretch)
+                .show(|frame| {
+                    if start_row > 0 {
+                        frame.spacer(start_row as f32 * ROW_STEP - ROW_GAP);
                     }
-                }
-                if end_row < playlist_count {
-                    frame.spacer((playlist_count - end_row) as f32 * ROW_STEP - ROW_GAP);
-                }
-            });
-    });
+                    for index in start_row..end_row {
+                        let Some(playlist) = app.playlists().get(index) else {
+                            continue;
+                        };
+                        let id = format!("playlist-row-{}", playlist.id);
+                        if kit::media_row(
+                            frame,
+                            &id,
+                            app_icons,
+                            playlist_artwork.texture(playlist.id),
+                            Glyph::Playlist,
+                            &ellipsize(&playlist.name, 80),
+                            None,
+                            false,
+                        )
+                        .clicked
+                        {
+                            open_action = Some(playlist.id);
+                        }
+                    }
+                    if end_row < playlist_count {
+                        frame.spacer((playlist_count - end_row) as f32 * ROW_STEP - ROW_GAP);
+                    }
+                });
+        });
     if let Some(playlist_id) = open_action {
         app.open_playlist(playlist_id);
     }
@@ -491,46 +491,46 @@ pub(super) fn playlist_cover_collection(
             left: 0.0,
         })
         .show(|frame| {
-        frame
-            .column()
-            .width(grid_width)
-            .gap(space::SM)
-            .cross(Align::Stretch)
-            .show(|frame| {
-                if start_row > 0 {
-                    frame.spacer(start_row as f32 * row_step - space::SM);
-                }
-                for grid_row in start_row..end_row {
-                    frame.row().height(row_height).gap(space::SM).show(|frame| {
-                        for playlist in app
-                            .playlists()
-                            .iter()
-                            .skip(grid_row * columns)
-                            .take(columns)
-                        {
-                            let id = format!("playlist-card-{}", playlist.id);
-                            if kit::cover_card(
-                                frame,
-                                &id,
-                                app_icons,
-                                playlist_artwork.texture(playlist.id),
-                                Glyph::Playlist,
-                                &playlist.name,
-                                "",
-                                card,
-                            )
-                            .clicked
+            frame
+                .column()
+                .width(grid_width)
+                .gap(space::SM)
+                .cross(Align::Stretch)
+                .show(|frame| {
+                    if start_row > 0 {
+                        frame.spacer(start_row as f32 * row_step - space::SM);
+                    }
+                    for grid_row in start_row..end_row {
+                        frame.row().height(row_height).gap(space::SM).show(|frame| {
+                            for playlist in app
+                                .playlists()
+                                .iter()
+                                .skip(grid_row * columns)
+                                .take(columns)
                             {
-                                open_action = Some(playlist.id);
+                                let id = format!("playlist-card-{}", playlist.id);
+                                if kit::cover_card(
+                                    frame,
+                                    &id,
+                                    app_icons,
+                                    playlist_artwork.texture(playlist.id),
+                                    Glyph::Playlist,
+                                    &playlist.name,
+                                    "",
+                                    card,
+                                )
+                                .clicked
+                                {
+                                    open_action = Some(playlist.id);
+                                }
                             }
-                        }
-                    });
-                }
-                if end_row < total_rows {
-                    frame.spacer((total_rows - end_row) as f32 * row_step - space::SM);
-                }
-            });
-    });
+                        });
+                    }
+                    if end_row < total_rows {
+                        frame.spacer((total_rows - end_row) as f32 * row_step - space::SM);
+                    }
+                });
+        });
     if let Some(playlist_id) = open_action {
         app.open_playlist(playlist_id);
     }

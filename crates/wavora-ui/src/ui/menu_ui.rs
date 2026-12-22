@@ -288,55 +288,60 @@ pub(super) fn playlist_picker_popup(
                             .gap(ROW_GAP)
                             .cross(Align::Stretch)
                             .show(|frame| {
-                            for (playlist_id, name, included) in &playlists {
-                                let row_id = format!("{overlay_id}-item-{playlist_id}");
-                                let motion = frame.motion(&row_id);
-                                let bg = Color::TRANSPARENT
-                                    .lerp(p.hover, motion.hover_t)
-                                    .lerp(p.pressed, motion.active_t);
-                                let icon_color = if *included {
-                                    p.accent_ink
-                                } else {
-                                    p.text_secondary.lerp(p.text, motion.hover_t)
-                                };
-                                let (response, ()) = frame
-                                    .row()
-                                    .id_label(&row_id, name)
-                                    .height(ROW_HEIGHT)
-                                    .gap(space::SM)
-                                    .padding_xy(space::SM, 0.0)
-                                    .items_center()
-                                    .bg(bg)
-                                    .corner_radii(radius::SM)
-                                    .show(|frame| {
-                                        kit::glyph(frame, playlist_icon, icon_size::SM, icon_color);
-                                        frame.row().width(name_width).show(|frame| {
-                                            frame
-                                                .text(name)
-                                                .width(name_width)
-                                                .max_width(name_width)
-                                                .size(type_scale::BODY)
-                                                .color(p.text)
-                                                .ellipsis()
-                                                .show();
-                                        });
-                                        if *included {
+                                for (playlist_id, name, included) in &playlists {
+                                    let row_id = format!("{overlay_id}-item-{playlist_id}");
+                                    let motion = frame.motion(&row_id);
+                                    let bg = Color::TRANSPARENT
+                                        .lerp(p.hover, motion.hover_t)
+                                        .lerp(p.pressed, motion.active_t);
+                                    let icon_color = if *included {
+                                        p.accent_ink
+                                    } else {
+                                        p.text_secondary.lerp(p.text, motion.hover_t)
+                                    };
+                                    let (response, ()) = frame
+                                        .row()
+                                        .id_label(&row_id, name)
+                                        .height(ROW_HEIGHT)
+                                        .gap(space::SM)
+                                        .padding_xy(space::SM, 0.0)
+                                        .items_center()
+                                        .bg(bg)
+                                        .corner_radii(radius::SM)
+                                        .show(|frame| {
                                             kit::glyph(
                                                 frame,
-                                                check_icon,
+                                                playlist_icon,
                                                 icon_size::SM,
-                                                p.accent_ink,
+                                                icon_color,
                                             );
-                                        } else {
-                                            frame.spacer(icon_size::SM);
-                                        }
-                                    });
-                                if response.clicked {
-                                    toggled = Some(*playlist_id);
+                                            frame.row().width(name_width).show(|frame| {
+                                                frame
+                                                    .text(name)
+                                                    .width(name_width)
+                                                    .max_width(name_width)
+                                                    .size(type_scale::BODY)
+                                                    .color(p.text)
+                                                    .ellipsis()
+                                                    .show();
+                                            });
+                                            if *included {
+                                                kit::glyph(
+                                                    frame,
+                                                    check_icon,
+                                                    icon_size::SM,
+                                                    p.accent_ink,
+                                                );
+                                            } else {
+                                                frame.spacer(icon_size::SM);
+                                            }
+                                        });
+                                    if response.clicked {
+                                        toggled = Some(*playlist_id);
+                                    }
                                 }
-                            }
-                        });
-                });
+                            });
+                    });
             }
         },
     );

@@ -1379,12 +1379,7 @@ impl VfxPack {
             .chain(self.manifest.buffer_a.as_deref())
             .chain(self.manifest.lyrics_pass.as_deref())
             .chain(self.manifest.overlay_pass.as_deref())
-            .chain(
-                self.manifest
-                    .particles
-                    .as_ref()
-                    .map(|p| p.shader.as_str()),
-            )
+            .chain(self.manifest.particles.as_ref().map(|p| p.shader.as_str()))
         {
             if let Ok(mtime) = fs::metadata(dir.join(rel)).and_then(|m| m.modified()) {
                 latest = Some(match latest {
@@ -1435,7 +1430,9 @@ impl VfxPack {
                 }
                 Ok(bytes)
             }
-            VfxPackSource::Archive(archive_path) => read_zip_entry_bytes(archive_path, rel, max_bytes),
+            VfxPackSource::Archive(archive_path) => {
+                read_zip_entry_bytes(archive_path, rel, max_bytes)
+            }
         }
     }
 }

@@ -291,9 +291,10 @@ impl Analyzer {
 
         let bass_rise = (bass - self.previous_bass).max(0.0);
         let energy_rise = (energy - self.previous_energy).max(0.0);
-        let adaptive_threshold = self
-            .flux_average
-            .mul_add(self.config.onset_flux_multiplier, self.config.onset_flux_floor);
+        let adaptive_threshold = self.flux_average.mul_add(
+            self.config.onset_flux_multiplier,
+            self.config.onset_flux_floor,
+        );
         let flux_drive = ((flux - adaptive_threshold) / adaptive_threshold.max(0.01)).max(0.0);
         let onset =
             (flux_drive * 0.56 + bass_rise * 1.65 + energy * bass_rise * 0.7 + energy_rise * 0.78)

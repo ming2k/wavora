@@ -254,27 +254,27 @@ pub(super) fn sfx_equalizer_actions(
         .gap(space::SM)
         .items_center()
         .show(|frame| {
-        if can_reset_effects(effects)
-            && kit::button_sm(
-                frame,
-                "settings-sfx-reset",
-                text(language, Key::ResetEq),
-                Some(app_icons.get(Glyph::RotateCcw)),
-                Tone::Ghost,
-            )
-            .clicked
-        {
-            mutations.reset = true;
-        }
-        let labels = [
-            text(language, Key::EffectsOff),
-            text(language, Key::EffectsOn),
-        ];
-        let mut index = usize::from(effects.enabled);
-        if kit::segmented(frame, "settings-sfx-master", &mut index, &labels) {
-            mutations.enabled = Some(index == 1);
-        }
-    });
+            if can_reset_effects(effects)
+                && kit::button_sm(
+                    frame,
+                    "settings-sfx-reset",
+                    text(language, Key::ResetEq),
+                    Some(app_icons.get(Glyph::RotateCcw)),
+                    Tone::Ghost,
+                )
+                .clicked
+            {
+                mutations.reset = true;
+            }
+            let labels = [
+                text(language, Key::EffectsOff),
+                text(language, Key::EffectsOn),
+            ];
+            let mut index = usize::from(effects.enabled);
+            if kit::segmented(frame, "settings-sfx-master", &mut index, &labels) {
+                mutations.enabled = Some(index == 1);
+            }
+        });
 }
 
 /// Renders an inline bipolar console horizontal fader + clickable reset readout
@@ -480,61 +480,57 @@ fn console_deck(
             // Bottom 10-band mixing console channel strips, left-aligned with
             // the analyzer via a matching scale rail (`dB / 0 / Hz`) so every
             // octave guide drops directly into its fader groove.
-            frame
-                .row()
-                .gap(space::XS)
-                .items_center()
-                .show(|frame| {
-                    frame
-                        .column()
-                        .width(SCALE_RAIL_WIDTH)
-                        .height(FADER_HEIGHT + 40.0)
-                        .padding_xy(0.0, space::XS)
-                        .cross(Align::End)
-                        .show(|frame| {
-                            kit::text(frame, "dB", type_scale::MICRO, p.text_tertiary);
-                            kit::fill(frame);
-                            kit::text(frame, "0", type_scale::MICRO, p.text_tertiary);
-                            kit::fill(frame);
-                            kit::text(frame, "Hz", type_scale::MICRO, p.text_tertiary);
-                        });
+            frame.row().gap(space::XS).items_center().show(|frame| {
+                frame
+                    .column()
+                    .width(SCALE_RAIL_WIDTH)
+                    .height(FADER_HEIGHT + 40.0)
+                    .padding_xy(0.0, space::XS)
+                    .cross(Align::End)
+                    .show(|frame| {
+                        kit::text(frame, "dB", type_scale::MICRO, p.text_tertiary);
+                        kit::fill(frame);
+                        kit::text(frame, "0", type_scale::MICRO, p.text_tertiary);
+                        kit::fill(frame);
+                        kit::text(frame, "Hz", type_scale::MICRO, p.text_tertiary);
+                    });
 
-                    frame
-                        .row()
-                        .flex(1.0)
-                        .gap(BAND_COL_GAP)
-                        .items_center()
-                        .show(|frame| {
-                            for band in 0..EQ_BAND_COUNT {
-                                let mut gain = eq.bands_db[band];
-                                let freq_label = EQ_BAND_LABELS[band];
-                                let gain_text = format_gain_short(gain);
-                                let dirty = gain.abs() >= 0.05;
-                                let slider_id = format!("{freq_label} Hz##settings-eq-band-{band}");
-                                let emphasis = prev_emphasis[band];
-                                let strip_bg = p.console_strip_bg(emphasis);
-                                let value_color = if enabled && (dirty || emphasis > 0.15) {
-                                    p.accent_ink
-                                } else if enabled {
-                                    p.text_tertiary
-                                } else {
-                                    p.text_tertiary.with_alpha(150)
-                                };
-                                let freq_color = if emphasis > 0.15 {
-                                    p.text
-                                } else {
-                                    p.text_secondary
-                                };
+                frame
+                    .row()
+                    .flex(1.0)
+                    .gap(BAND_COL_GAP)
+                    .items_center()
+                    .show(|frame| {
+                        for band in 0..EQ_BAND_COUNT {
+                            let mut gain = eq.bands_db[band];
+                            let freq_label = EQ_BAND_LABELS[band];
+                            let gain_text = format_gain_short(gain);
+                            let dirty = gain.abs() >= 0.05;
+                            let slider_id = format!("{freq_label} Hz##settings-eq-band-{band}");
+                            let emphasis = prev_emphasis[band];
+                            let strip_bg = p.console_strip_bg(emphasis);
+                            let value_color = if enabled && (dirty || emphasis > 0.15) {
+                                p.accent_ink
+                            } else if enabled {
+                                p.text_tertiary
+                            } else {
+                                p.text_tertiary.with_alpha(150)
+                            };
+                            let freq_color = if emphasis > 0.15 {
+                                p.text
+                            } else {
+                                p.text_secondary
+                            };
 
-                                frame
-                                    .column()
-                                    .flex(1.0)
-                                    .gap(space::XS)
-                                    .padding_xy(0.0, space::XS)
-                                    .bg(strip_bg)
-                                    .corner_radii(radius::SM)
-                                    .cross(Align::Center)
-                                    .show(|frame| {
+                            frame
+                                .column()
+                                .flex(1.0)
+                                .gap(space::XS)
+                                .padding_xy(0.0, space::XS)
+                                .bg(strip_bg)
+                                .corner_radii(radius::SM)
+                                .cross(Align::Center)
+                                .show(|frame| {
                                     if resettable_readout(
                                         frame,
                                         &format!("##settings-eq-band-reset-{band}"),
@@ -546,19 +542,18 @@ fn console_deck(
                                         mutations.bands.push((band, 0.0));
                                     }
 
-                                    let (fader_changed, fader_emph) =
-                                        console_vertical_fader(
-                                            frame,
-                                            &slider_id,
-                                            &mut gain,
-                                            EQ_MIN_GAIN_DB,
-                                            EQ_MAX_GAIN_DB,
-                                            GAIN_STEP_DB,
-                                            dirty,
-                                            enabled,
-                                            FADER_HEIGHT,
-                                            strip_bg,
-                                        );
+                                    let (fader_changed, fader_emph) = console_vertical_fader(
+                                        frame,
+                                        &slider_id,
+                                        &mut gain,
+                                        EQ_MIN_GAIN_DB,
+                                        EQ_MAX_GAIN_DB,
+                                        GAIN_STEP_DB,
+                                        dirty,
+                                        enabled,
+                                        FADER_HEIGHT,
+                                        strip_bg,
+                                    );
                                     next_emphasis[band] = fader_emph;
                                     if fader_changed {
                                         mutations.bands.push((band, gain));
@@ -566,9 +561,9 @@ fn console_deck(
 
                                     kit::text(frame, freq_label, type_scale::MICRO, freq_color);
                                 });
-                            }
-                        });
-                });
+                        }
+                    });
+            });
         });
 
     BAND_EMPHASIS.with_borrow_mut(|arr| {
@@ -589,75 +584,74 @@ fn response_analyzer_row(
     graph_w: f32,
 ) {
     let p = palette();
-    frame
-        .row()
-        .gap(space::XS)
-        .items_center()
-        .show(|frame| {
-            // Left quantitative dB scale rail (+12 / 0 / -12).
-            frame
-                .column()
-                .width(SCALE_RAIL_WIDTH)
-                .height(GRAPH_HEIGHT)
-                .padding_xy(0.0, space::XS)
-                .cross(Align::End)
-                .show(|frame| {
-                    kit::text(frame, "+12", type_scale::MICRO, p.text_tertiary);
-                    kit::fill(frame);
-                    kit::text(frame, "0", type_scale::MICRO, p.text_secondary);
-                    kit::fill(frame);
-                    kit::text(frame, "-12", type_scale::MICRO, p.text_tertiary);
-                });
-
-            // Vector DisplayList viewport (cached & retained in thread-local storage).
-            let fp =
-                response_fingerprint(eq, enabled, rta_bars, active_band, graph_w, GRAPH_HEIGHT, &p);
-            RESPONSE_CACHE.with_borrow_mut(|cache| {
-                let needs_rebuild = cache
-                    .as_ref()
-                    .is_none_or(|entry| entry.fingerprint != fp);
-                if needs_rebuild
-                    && let Ok(list) = build_response_display_list(
-                        eq,
-                        enabled,
-                        rta_bars,
-                        active_band,
-                        graph_w,
-                        GRAPH_HEIGHT,
-                        CURVE_SAMPLES,
-                        &p,
-                    )
-                {
-                    let next_rev = cache
-                        .as_ref()
-                        .map_or(1, |e| e.revision.wrapping_add(1));
-                    *cache = Some(CachedResponseList {
-                        fingerprint: fp,
-                        revision: next_rev,
-                        list,
-                    });
-                    kit::mark_frame_dirty();
-                }
-
-                if let Some(entry) = cache.as_ref() {
-                    frame
-                        .viewport(GRAPH_VIEWPORT_ID, Some(&entry.list), entry.revision)
-                        .width(graph_w)
-                        .height(GRAPH_HEIGHT)
-                        .bg(p.console_display())
-                        .corner_radii(radius::MD)
-                        .show();
-                } else {
-                    frame
-                        .row()
-                        .width(graph_w)
-                        .height(GRAPH_HEIGHT)
-                        .bg(p.console_display())
-                        .corner_radii(radius::MD)
-                        .show(|_| {});
-                }
+    frame.row().gap(space::XS).items_center().show(|frame| {
+        // Left quantitative dB scale rail (+12 / 0 / -12).
+        frame
+            .column()
+            .width(SCALE_RAIL_WIDTH)
+            .height(GRAPH_HEIGHT)
+            .padding_xy(0.0, space::XS)
+            .cross(Align::End)
+            .show(|frame| {
+                kit::text(frame, "+12", type_scale::MICRO, p.text_tertiary);
+                kit::fill(frame);
+                kit::text(frame, "0", type_scale::MICRO, p.text_secondary);
+                kit::fill(frame);
+                kit::text(frame, "-12", type_scale::MICRO, p.text_tertiary);
             });
+
+        // Vector DisplayList viewport (cached & retained in thread-local storage).
+        let fp = response_fingerprint(
+            eq,
+            enabled,
+            rta_bars,
+            active_band,
+            graph_w,
+            GRAPH_HEIGHT,
+            &p,
+        );
+        RESPONSE_CACHE.with_borrow_mut(|cache| {
+            let needs_rebuild = cache.as_ref().is_none_or(|entry| entry.fingerprint != fp);
+            if needs_rebuild
+                && let Ok(list) = build_response_display_list(
+                    eq,
+                    enabled,
+                    rta_bars,
+                    active_band,
+                    graph_w,
+                    GRAPH_HEIGHT,
+                    CURVE_SAMPLES,
+                    &p,
+                )
+            {
+                let next_rev = cache.as_ref().map_or(1, |e| e.revision.wrapping_add(1));
+                *cache = Some(CachedResponseList {
+                    fingerprint: fp,
+                    revision: next_rev,
+                    list,
+                });
+                kit::mark_frame_dirty();
+            }
+
+            if let Some(entry) = cache.as_ref() {
+                frame
+                    .viewport(GRAPH_VIEWPORT_ID, Some(&entry.list), entry.revision)
+                    .width(graph_w)
+                    .height(GRAPH_HEIGHT)
+                    .bg(p.console_display())
+                    .corner_radii(radius::MD)
+                    .show();
+            } else {
+                frame
+                    .row()
+                    .width(graph_w)
+                    .height(GRAPH_HEIGHT)
+                    .bg(p.console_display())
+                    .corner_radii(radius::MD)
+                    .show(|_| {});
+            }
         });
+    });
 }
 
 fn response_fingerprint(
@@ -892,12 +886,7 @@ fn build_response_display_list(
 }
 
 /// Draws a smooth anti-aliased polyline using rotated rounded-capsule segments.
-fn stroke_smooth_polyline(
-    enc: &mut Encoder,
-    points: &[(f32, f32)],
-    thickness: f32,
-    color: u32,
-) {
+fn stroke_smooth_polyline(enc: &mut Encoder, points: &[(f32, f32)], thickness: f32, color: u32) {
     let r = thickness * 0.5;
     let radii = GfxCornerRadii::uniform(r);
     for pair in points.windows(2) {
@@ -959,82 +948,74 @@ fn console_vertical_fader(
         .width(box_w)
         .height(height)
         .show(|frame| {
-            frame
-                .stack()
-                .width(box_w)
-                .height(height)
-                .show(|frame| {
-            // Layer 0: Native Optics vertical slider (continuous drag so we
-            // can apply a smooth magnetic 0 dB center detent without jitter).
-            frame.size_next(box_w, height);
-            let raw_changed = frame.slider_with(
-                slider_label,
-                value,
-                min,
-                max,
-                &SliderOpts {
-                    step: 0.0,
-                    vertical: true,
-                },
-            );
-            let resp = frame.response();
-            emphasis = resp.hover_t.max(resp.active_t);
-            let focus_visible = resp.focus_visible;
+            frame.stack().width(box_w).height(height).show(|frame| {
+                // Layer 0: Native Optics vertical slider (continuous drag so we
+                // can apply a smooth magnetic 0 dB center detent without jitter).
+                frame.size_next(box_w, height);
+                let raw_changed = frame.slider_with(
+                    slider_label,
+                    value,
+                    min,
+                    max,
+                    &SliderOpts {
+                        step: 0.0,
+                        vertical: true,
+                    },
+                );
+                let resp = frame.response();
+                emphasis = resp.hover_t.max(resp.active_t);
+                let focus_visible = resp.focus_visible;
 
-            if raw_changed {
-                if resp.pressed {
-                    *value = apply_magnetic_detent(
-                        *value,
-                        0.0,
-                        min,
-                        max,
-                        step,
-                        detent_radius_for_span(span),
-                    );
-                } else {
-                    *value = quantize_keyboard_slider(*value, prev_value, 0.0, min, max, step);
+                if raw_changed {
+                    if resp.pressed {
+                        *value = apply_magnetic_detent(
+                            *value,
+                            0.0,
+                            min,
+                            max,
+                            step,
+                            detent_radius_for_span(span),
+                        );
+                    } else {
+                        *value = quantize_keyboard_slider(*value, prev_value, 0.0, min, max, step);
+                    }
+                    changed = (*value - prev_value).abs() > 0.001;
                 }
-                changed = (*value - prev_value).abs() > 0.001;
-            }
 
-            let (visual_val, _) = step_fader_visual(slider_label, *value, span);
+                let (visual_val, _) = step_fader_visual(slider_label, *value, span);
 
-            let ratio = ((visual_val - min) / span).clamp(0.0, 1.0);
-            let neutral_ratio = ((0.0 - min) / span).clamp(0.0, 1.0);
-            let cap_top = (1.0 - ratio) * travel;
-            let cap_center_y = cap_top + half_cap;
-            let zero_y = (1.0 - neutral_ratio) * travel + half_cap;
-            let is_neutral = value.abs() < step.max(0.01) * 0.1;
-            let at_detent = is_neutral && emphasis > 0.15;
+                let ratio = ((visual_val - min) / span).clamp(0.0, 1.0);
+                let neutral_ratio = ((0.0 - min) / span).clamp(0.0, 1.0);
+                let cap_top = (1.0 - ratio) * travel;
+                let cap_center_y = cap_top + half_cap;
+                let zero_y = (1.0 - neutral_ratio) * travel + half_cap;
+                let is_neutral = value.abs() < step.max(0.01) * 0.1;
+                let at_detent = is_neutral && emphasis > 0.15;
 
-            // Layer 1: Opaque backdrop masking the default white slider skin.
-            frame
-                .column()
-                .width(box_w)
-                .height(height)
-                .bg(backdrop)
-                .show(|_| {});
-
-            // Layer 2: Flanking dB scale tick marks (+12, +6, 0 datum, -6, -12).
-            let tick_positions = [
-                (half_cap, false),
-                (half_cap + travel * 0.25, false),
-                (zero_y, true),
-                (half_cap + travel * 0.75, false),
-                (height - half_cap, false),
-            ];
-            for (y, major) in tick_positions {
-                let tick_w = if major { 6.0 } else { 3.0 };
-                let tick_color = if major && at_detent && enabled {
-                    p.accent.lerp(p.accent_ink, 0.35)
-                } else {
-                    p.console_fader_tick(major)
-                };
+                // Layer 1: Opaque backdrop masking the default white slider skin.
                 frame
                     .column()
                     .width(box_w)
                     .height(height)
-                    .show(|frame| {
+                    .bg(backdrop)
+                    .show(|_| {});
+
+                // Layer 2: Flanking dB scale tick marks (+12, +6, 0 datum, -6, -12).
+                let tick_positions = [
+                    (half_cap, false),
+                    (half_cap + travel * 0.25, false),
+                    (zero_y, true),
+                    (half_cap + travel * 0.75, false),
+                    (height - half_cap, false),
+                ];
+                for (y, major) in tick_positions {
+                    let tick_w = if major { 6.0 } else { 3.0 };
+                    let tick_color = if major && at_detent && enabled {
+                        p.accent.lerp(p.accent_ink, 0.35)
+                    } else {
+                        p.console_fader_tick(major)
+                    };
+                    frame.column().width(box_w).height(height).show(|frame| {
                         let top = (y - 0.5).max(0.0);
                         if top > 0.0 {
                             frame.spacer(top);
@@ -1062,105 +1043,105 @@ fn console_vertical_fader(
                                 frame.spacer(1.0);
                             });
                     });
-            }
+                }
 
-            // Layer 3: Centered recessed milled fader groove.
-            frame
-                .column()
-                .width(box_w)
-                .height(height)
-                .cross(Align::Center)
-                .show(|frame| {
-                    frame.spacer(half_cap);
-                    frame
-                        .row()
-                        .width(slot_w)
-                        .height(travel)
-                        .bg(p.console_fader_slot())
-                        .corner_radii(radius::PILL)
-                        .show(|_| {});
-                });
-
-            // Layer 4: Bipolar center-zero accent fill.
-            let fill_top = cap_center_y.min(zero_y);
-            let fill_h = (cap_center_y - zero_y).abs();
-            if fill_h > 0.75 {
-                let fill_color = if enabled {
-                    p.accent.lerp(p.accent_ink, emphasis * 0.35)
-                } else {
-                    p.text_tertiary.with_alpha(120)
-                };
+                // Layer 3: Centered recessed milled fader groove.
                 frame
                     .column()
                     .width(box_w)
                     .height(height)
                     .cross(Align::Center)
                     .show(|frame| {
-                        if fill_top > 0.0 {
-                            frame.spacer(fill_top);
-                        }
+                        frame.spacer(half_cap);
                         frame
                             .row()
                             .width(slot_w)
-                            .height(fill_h)
-                            .bg(fill_color)
+                            .height(travel)
+                            .bg(p.console_fader_slot())
                             .corner_radii(radius::PILL)
                             .show(|_| {});
                     });
-            }
 
-            // Layer 5: Hardware console fader cap with etched center hairline
-            // (+ borderless tonal focus halo when keyboard-focused).
-            let cap_color = p.console_fader_cap(emphasis);
-            let line_color = p.console_fader_cap_line(
-                dirty || focus_visible,
-                enabled,
-                emphasis.max(if focus_visible { 0.8 } else { 0.0 }),
-            );
-            frame
-                .column()
-                .width(box_w)
-                .height(height)
-                .cross(Align::Center)
-                .show(|frame| {
-                    let halo_pad = if focus_visible { 2.0 } else { 0.0 };
-                    let top = (cap_top - halo_pad).max(0.0);
-                    if top > 0.0 {
-                        frame.spacer(top);
-                    }
-                    let cap_body = |frame: &mut Frame| {
-                        frame
-                            .row()
-                            .width(cap_w)
-                            .height(cap_h)
-                            .items_center()
-                            .cross(Align::Center)
-                            .bg(cap_color)
-                            .corner_radii(radius::XS)
-                            .show(|frame| {
-                                kit::fill(frame);
-                                frame
-                                    .row()
-                                    .width(12.0)
-                                    .height(2.0)
-                                    .bg(line_color)
-                                    .corner_radii(radius::PILL)
-                                    .show(|_| {});
-                                kit::fill(frame);
-                            });
-                    };
-                    if focus_visible {
-                        frame
-                            .row()
-                            .padding(halo_pad)
-                            .bg(p.console_fader_focus_halo())
-                            .corner_radii(radius::SM)
-                            .show(cap_body);
+                // Layer 4: Bipolar center-zero accent fill.
+                let fill_top = cap_center_y.min(zero_y);
+                let fill_h = (cap_center_y - zero_y).abs();
+                if fill_h > 0.75 {
+                    let fill_color = if enabled {
+                        p.accent.lerp(p.accent_ink, emphasis * 0.35)
                     } else {
-                        cap_body(frame);
-                    }
-                });
-        });
+                        p.text_tertiary.with_alpha(120)
+                    };
+                    frame
+                        .column()
+                        .width(box_w)
+                        .height(height)
+                        .cross(Align::Center)
+                        .show(|frame| {
+                            if fill_top > 0.0 {
+                                frame.spacer(fill_top);
+                            }
+                            frame
+                                .row()
+                                .width(slot_w)
+                                .height(fill_h)
+                                .bg(fill_color)
+                                .corner_radii(radius::PILL)
+                                .show(|_| {});
+                        });
+                }
+
+                // Layer 5: Hardware console fader cap with etched center hairline
+                // (+ borderless tonal focus halo when keyboard-focused).
+                let cap_color = p.console_fader_cap(emphasis);
+                let line_color = p.console_fader_cap_line(
+                    dirty || focus_visible,
+                    enabled,
+                    emphasis.max(if focus_visible { 0.8 } else { 0.0 }),
+                );
+                frame
+                    .column()
+                    .width(box_w)
+                    .height(height)
+                    .cross(Align::Center)
+                    .show(|frame| {
+                        let halo_pad = if focus_visible { 2.0 } else { 0.0 };
+                        let top = (cap_top - halo_pad).max(0.0);
+                        if top > 0.0 {
+                            frame.spacer(top);
+                        }
+                        let cap_body = |frame: &mut Frame| {
+                            frame
+                                .row()
+                                .width(cap_w)
+                                .height(cap_h)
+                                .items_center()
+                                .cross(Align::Center)
+                                .bg(cap_color)
+                                .corner_radii(radius::XS)
+                                .show(|frame| {
+                                    kit::fill(frame);
+                                    frame
+                                        .row()
+                                        .width(12.0)
+                                        .height(2.0)
+                                        .bg(line_color)
+                                        .corner_radii(radius::PILL)
+                                        .show(|_| {});
+                                    kit::fill(frame);
+                                });
+                        };
+                        if focus_visible {
+                            frame
+                                .row()
+                                .padding(halo_pad)
+                                .bg(p.console_fader_focus_halo())
+                                .corner_radii(radius::SM)
+                                .show(cap_body);
+                        } else {
+                            cap_body(frame);
+                        }
+                    });
+            });
         });
 
     (changed, emphasis)
@@ -1217,38 +1198,34 @@ fn resettable_readout(
     language: Language,
 ) -> bool {
     let mut clicked = false;
-    frame
-        .row()
-        .height(16.0)
-        .items_center()
-        .show(|frame| {
-            if !clickable {
+    frame.row().height(16.0).items_center().show(|frame| {
+        if !clickable {
+            kit::text(frame, label, type_scale::MICRO, color);
+            return;
+        }
+        let p = palette();
+        let motion = frame.motion(id);
+        let bg = Color::TRANSPARENT.lerp(p.hover, motion.hover_t);
+        let (resp, ()) = frame
+            .row()
+            .id_label(id, label)
+            .height(16.0)
+            .padding_xy(space::XXS, 0.0)
+            .items_center()
+            .bg(bg)
+            .corner_radii(radius::XS)
+            .show(|frame| {
                 kit::text(frame, label, type_scale::MICRO, color);
-                return;
-            }
-            let p = palette();
-            let motion = frame.motion(id);
-            let bg = Color::TRANSPARENT.lerp(p.hover, motion.hover_t);
-            let (resp, ()) = frame
-                .row()
-                .id_label(id, label)
-                .height(16.0)
-                .padding_xy(space::XXS, 0.0)
-                .items_center()
-                .bg(bg)
-                .corner_radii(radius::XS)
-                .show(|frame| {
-                    kit::text(frame, label, type_scale::MICRO, color);
-                });
-            kit::track_tooltip(
-                id,
-                text(language, Key::ResetToDefault),
-                resp.rect,
-                resp.hovered,
-                resp.clicked,
-            );
-            clicked = resp.clicked;
-        });
+            });
+        kit::track_tooltip(
+            id,
+            text(language, Key::ResetToDefault),
+            resp.rect,
+            resp.hovered,
+            resp.clicked,
+        );
+        clicked = resp.clicked;
+    });
     clicked
 }
 
@@ -1374,37 +1351,33 @@ mod tests {
 
         let mut run = |input: &Input, v: &mut f32, h: &mut f32| {
             ui.frame(input, |frame| {
-                frame
-                    .column()
-                    .width(260.0)
-                    .gap(space::SM)
-                    .show(|frame| {
-                        console_vertical_fader(
-                            frame,
-                            "Band 31##test-vert",
-                            v,
-                            EQ_MIN_GAIN_DB,
-                            EQ_MAX_GAIN_DB,
-                            GAIN_STEP_DB,
-                            false,
-                            true,
-                            120.0,
-                            p.surface_sunken,
-                        );
-                        console_horizontal_fader(
-                            frame,
-                            "Preamp##test-horiz",
-                            h,
-                            EQ_MIN_GAIN_DB,
-                            EQ_MAX_GAIN_DB,
-                            GAIN_STEP_DB,
-                            0.0,
-                            false,
-                            true,
-                            200.0,
-                            p.surface,
-                        );
-                    });
+                frame.column().width(260.0).gap(space::SM).show(|frame| {
+                    console_vertical_fader(
+                        frame,
+                        "Band 31##test-vert",
+                        v,
+                        EQ_MIN_GAIN_DB,
+                        EQ_MAX_GAIN_DB,
+                        GAIN_STEP_DB,
+                        false,
+                        true,
+                        120.0,
+                        p.surface_sunken,
+                    );
+                    console_horizontal_fader(
+                        frame,
+                        "Preamp##test-horiz",
+                        h,
+                        EQ_MIN_GAIN_DB,
+                        EQ_MAX_GAIN_DB,
+                        GAIN_STEP_DB,
+                        0.0,
+                        false,
+                        true,
+                        200.0,
+                        p.surface,
+                    );
+                });
             });
             let snap = ui.snapshot().expect("snapshot fader frame");
             ui.activate(&snap).expect("activate fader frame");
@@ -1445,23 +1418,57 @@ mod tests {
     fn magnetic_detent_snaps_near_neutral_and_reaches_endpoints() {
         let detent = detent_radius_for_span(EQ_MAX_GAIN_DB - EQ_MIN_GAIN_DB);
         assert_eq!(
-            apply_magnetic_detent(0.5, 0.0, EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB, GAIN_STEP_DB, detent),
+            apply_magnetic_detent(
+                0.5,
+                0.0,
+                EQ_MIN_GAIN_DB,
+                EQ_MAX_GAIN_DB,
+                GAIN_STEP_DB,
+                detent
+            ),
             0.0
         );
         assert_eq!(
-            apply_magnetic_detent(-0.6, 0.0, EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB, GAIN_STEP_DB, detent),
+            apply_magnetic_detent(
+                -0.6,
+                0.0,
+                EQ_MIN_GAIN_DB,
+                EQ_MAX_GAIN_DB,
+                GAIN_STEP_DB,
+                detent
+            ),
             0.0
         );
         assert_eq!(
-            apply_magnetic_detent(12.0, 0.0, EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB, GAIN_STEP_DB, detent),
+            apply_magnetic_detent(
+                12.0,
+                0.0,
+                EQ_MIN_GAIN_DB,
+                EQ_MAX_GAIN_DB,
+                GAIN_STEP_DB,
+                detent
+            ),
             12.0
         );
         assert_eq!(
-            apply_magnetic_detent(-12.0, 0.0, EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB, GAIN_STEP_DB, detent),
+            apply_magnetic_detent(
+                -12.0,
+                0.0,
+                EQ_MIN_GAIN_DB,
+                EQ_MAX_GAIN_DB,
+                GAIN_STEP_DB,
+                detent
+            ),
             -12.0
         );
-        let past_detent =
-            apply_magnetic_detent(2.0, 0.0, EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB, GAIN_STEP_DB, detent);
+        let past_detent = apply_magnetic_detent(
+            2.0,
+            0.0,
+            EQ_MIN_GAIN_DB,
+            EQ_MAX_GAIN_DB,
+            GAIN_STEP_DB,
+            detent,
+        );
         assert!(past_detent > 0.0 && past_detent < 2.0);
     }
 
@@ -1479,17 +1486,21 @@ mod tests {
         let mut step_frame = |input: &Input, eq: &mut EqualizerSettings| {
             let mut mutations = EffectsMutation::default();
             ui.frame(input, |frame| {
-                frame.column().width(deck_outer_w).cross(Align::Stretch).show(|frame| {
-                    console_deck(
-                        frame,
-                        eq,
-                        true,
-                        &rta,
-                        deck_inner_w,
-                        Language::English,
-                        &mut mutations,
-                    );
-                });
+                frame
+                    .column()
+                    .width(deck_outer_w)
+                    .cross(Align::Stretch)
+                    .show(|frame| {
+                        console_deck(
+                            frame,
+                            eq,
+                            true,
+                            &rta,
+                            deck_inner_w,
+                            Language::English,
+                            &mut mutations,
+                        );
+                    });
             });
             let snap = ui.snapshot().expect("snapshot deck frame");
             ui.activate(&snap).expect("activate deck frame");
@@ -1547,8 +1558,14 @@ mod tests {
 
         assert!(seen_boost_1, "drag must continue smoothly past +0.5 dB");
         assert!(seen_zero, "drag must snap cleanly into 0 dB detent");
-        assert!(seen_cut, "drag must not get stuck at 0 dB when moving into cut");
-        assert!(seen_boost_2, "drag must keep following when crossing 0 dB again");
+        assert!(
+            seen_cut,
+            "drag must not get stuck at 0 dB when moving into cut"
+        );
+        assert!(
+            seen_boost_2,
+            "drag must keep following when crossing 0 dB again"
+        );
         assert_eq!(
             eq.preset,
             EqualizerPreset::Custom,

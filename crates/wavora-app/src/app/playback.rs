@@ -505,7 +505,12 @@ impl App {
     pub fn set_eq_band(&mut self, band: usize, gain_db: f32) {
         let mut next = self.audio_effects;
         next.equalizer.set_band(band, gain_db);
-        if next.equalizer.bands_db.get(band).is_some_and(|g| g.abs() >= 0.05) {
+        if next
+            .equalizer
+            .bands_db
+            .get(band)
+            .is_some_and(|g| g.abs() >= 0.05)
+        {
             next.enabled = true;
         }
         let prev_gain = self.audio_effects.equalizer.bands_db.get(band).copied();
@@ -527,7 +532,11 @@ impl App {
         self.set_audio_effects(next);
         let actual = self.audio_effects.equalizer.preamp_db;
         if (prev - actual).abs() >= 0.05 {
-            self.preview_sfx_control_feedback(380.0 * 2.0_f32.powf(actual / 24.0), actual.abs() < 0.05, actual.abs() / 12.0);
+            self.preview_sfx_control_feedback(
+                380.0 * 2.0_f32.powf(actual / 24.0),
+                actual.abs() < 0.05,
+                actual.abs() / 12.0,
+            );
         }
     }
 

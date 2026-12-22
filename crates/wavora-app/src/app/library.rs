@@ -996,8 +996,7 @@ mod watcher_event_tests {
     }
 
     fn scanned_track(path: &str, title: &str, sig_byte: u8) -> ScannedTrack {
-        let mut track =
-            Track::from_path(TrackId::new(), format!("file://{path}"), Path::new(path));
+        let mut track = Track::from_path(TrackId::new(), format!("file://{path}"), Path::new(path));
         track.title = title.to_owned();
         track.artist = "Artist".to_owned();
         track.album = "Album".to_owned();

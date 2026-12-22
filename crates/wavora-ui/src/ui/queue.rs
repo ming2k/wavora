@@ -162,61 +162,62 @@ pub(super) fn queue_panel(
                         .gap(if detailed { 0.0 } else { space::XS })
                         .cross(Align::Stretch)
                         .show(|frame| {
-                        let mut clicked_position = None;
-                        let active_queue_pos = app.playback_queue_position();
-                        app.queue_items();
-                        let tracks = app.tracks();
-                        let queue_rows = if show_history {
-                            app.derived_queue_history()
-                        } else {
-                            app.derived_queue()
-                        };
-                        if queue_rows.is_empty() && detailed {
-                            let empty_key = if show_history {
-                                Key::EmptyQueueHistory
+                            let mut clicked_position = None;
+                            let active_queue_pos = app.playback_queue_position();
+                            app.queue_items();
+                            let tracks = app.tracks();
+                            let queue_rows = if show_history {
+                                app.derived_queue_history()
                             } else {
-                                Key::EmptyQueue
+                                app.derived_queue()
                             };
-                            frame
-                                .column()
-                                .padding_xy(space::XS, space::MD)
-                                .show(|frame| {
-                                    frame
-                                        .text(text(language, empty_key))
-                                        .size(type_scale::CAPTION)
-                                        .color(p.text_secondary)
-                                        .show();
-                                });
-                        }
-                        for &(queue_position, index) in queue_rows {
-                            let Some(track) = tracks.get(index) else {
-                                continue;
-                            };
-                            let metadata = track_metadata(&track.artist, &track.album);
-                            let texture = artwork.texture(track.id);
-                            let active = !show_history && active_queue_pos == Some(queue_position);
-                            let response = queue_item(
-                                frame,
-                                app_icons,
-                                QueueItem {
-                                    position: queue_position,
-                                    title: &track.title,
-                                    metadata: metadata.as_deref(),
-                                    artwork: texture,
-                                    active,
-                                },
-                                layout,
-                                show_history,
-                            );
-                            if response.clicked {
-                                clicked_position = Some(queue_position);
+                            if queue_rows.is_empty() && detailed {
+                                let empty_key = if show_history {
+                                    Key::EmptyQueueHistory
+                                } else {
+                                    Key::EmptyQueue
+                                };
+                                frame
+                                    .column()
+                                    .padding_xy(space::XS, space::MD)
+                                    .show(|frame| {
+                                        frame
+                                            .text(text(language, empty_key))
+                                            .size(type_scale::CAPTION)
+                                            .color(p.text_secondary)
+                                            .show();
+                                    });
                             }
-                        }
-                        if let Some(position) = clicked_position {
-                            app.play_queue_position(position);
-                        }
-                    });
-            });
+                            for &(queue_position, index) in queue_rows {
+                                let Some(track) = tracks.get(index) else {
+                                    continue;
+                                };
+                                let metadata = track_metadata(&track.artist, &track.album);
+                                let texture = artwork.texture(track.id);
+                                let active =
+                                    !show_history && active_queue_pos == Some(queue_position);
+                                let response = queue_item(
+                                    frame,
+                                    app_icons,
+                                    QueueItem {
+                                        position: queue_position,
+                                        title: &track.title,
+                                        metadata: metadata.as_deref(),
+                                        artwork: texture,
+                                        active,
+                                    },
+                                    layout,
+                                    show_history,
+                                );
+                                if response.clicked {
+                                    clicked_position = Some(queue_position);
+                                }
+                            }
+                            if let Some(position) = clicked_position {
+                                app.play_queue_position(position);
+                            }
+                        });
+                });
         });
 }
 

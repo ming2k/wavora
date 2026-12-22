@@ -125,8 +125,10 @@ impl ClarityCompensator {
         }
         if (speed - self.last_speed).abs() >= 0.015 || !self.active {
             self.last_speed = speed;
-            let t = f64::from(((speed - ACTIVE_THRESHOLD) / (2.0 - ACTIVE_THRESHOLD)).clamp(0.0, 1.0));
-            self.mud = PeakingCoeffs::peaking(self.sample_rate, MUD_FREQ_HZ, MUD_Q, MUD_MAX_CUT_DB * t);
+            let t =
+                f64::from(((speed - ACTIVE_THRESHOLD) / (2.0 - ACTIVE_THRESHOLD)).clamp(0.0, 1.0));
+            self.mud =
+                PeakingCoeffs::peaking(self.sample_rate, MUD_FREQ_HZ, MUD_Q, MUD_MAX_CUT_DB * t);
             self.clarity = PeakingCoeffs::peaking(
                 self.sample_rate,
                 CLARITY_FREQ_HZ,

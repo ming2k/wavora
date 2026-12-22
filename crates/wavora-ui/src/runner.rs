@@ -39,7 +39,7 @@ pub enum UiError {
 }
 
 /// The VFX compute pipeline requires the adopted Optics graphics ABI.
-const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 119);
+const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 120);
 
 /// Refuses to start on an Optics older than [`MINIMUM_LINKED_OPTICS`].
 fn require_supported_optics() -> Result<(), UiError> {
@@ -499,8 +499,10 @@ pub fn run() -> Result<(), UiError> {
             if streaming {
                 Application::request_frame();
             }
-            let decision =
-                app.presentation_decision(streaming, artwork_changed || ui_animating || ui_frame_dirty);
+            let decision = app.presentation_decision(
+                streaming,
+                artwork_changed || ui_animating || ui_frame_dirty,
+            );
             match decision {
                 PresentationDecision::Present => {
                     presents_counter.fetch_add(1, Ordering::Relaxed);
@@ -534,7 +536,7 @@ mod tests {
         assert!(message.contains("liboptics_ui"), "{message}");
         assert!(message.contains("0.0.95"), "{message}");
         assert!(
-            message.contains("needs Optics 0.0.119 or newer"),
+            message.contains("needs Optics 0.0.120 or newer"),
             "the message must name the floor it enforces: {message}"
         );
     }

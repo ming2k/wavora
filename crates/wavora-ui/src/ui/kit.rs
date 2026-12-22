@@ -9,8 +9,8 @@ use super::icons::{Glyph, Icons};
 use super::style::palette;
 use crate::artwork::ArtworkTexture;
 use crate::ui_widgets::tokens::{control, icon, radius, space, type_scale};
-use optics_ui::motion::{Spring, SpringParams};
 use optics_ui::IconId;
+use optics_ui::motion::{Spring, SpringParams};
 use optics_ui::{
     Align, Band, Color, Frame, Insets, LayoutOpts, PlaceMode, PlaceOpts, Rect, Response,
     SliderOpts, TextBuf,
@@ -1182,13 +1182,7 @@ pub fn search_field(
 }
 
 /// A small status chip (codec, counts, scan state).
-pub fn chip(
-    frame: &mut Frame,
-    label: &str,
-    leading: Option<IconId>,
-    fg: Color,
-    bg: Color,
-) {
+pub fn chip(frame: &mut Frame, label: &str, leading: Option<IconId>, fg: Color, bg: Color) {
     frame
         .row()
         .height(22.0)

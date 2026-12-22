@@ -37,8 +37,7 @@ pub(super) fn recent(
     }
 
     // The albums behind the recent tracks, as a single shelf.
-    let (columns, card) =
-        kit::columns_for((width - CONTENT_PAD).max(160.0), 148.0, space::SM, 8);
+    let (columns, card) = kit::columns_for((width - CONTENT_PAD).max(160.0), 148.0, space::SM, 8);
     let albums: Vec<(String, String, String, String)> = app
         .recent_albums(columns)
         .into_iter()

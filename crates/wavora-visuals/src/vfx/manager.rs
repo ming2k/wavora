@@ -376,8 +376,7 @@ impl VfxManager {
 
     /// Updates the current track metadata snapshot for `sample_track_info(uv)`.
     pub fn set_track_meta(&mut self, meta: Option<VfxTrackMeta>) {
-        let same_key =
-            self.track_meta.as_ref().map(|m| m.key) == meta.as_ref().map(|m| m.key);
+        let same_key = self.track_meta.as_ref().map(|m| m.key) == meta.as_ref().map(|m| m.key);
         if !same_key {
             self.track_meta = meta;
         }
@@ -584,7 +583,12 @@ impl VfxManager {
 
         // 1. Ensure active unified pack (or built-in GPU Chroma Wave) is compiled.
         if let Some(pack_id) = self.active_pack_id.clone() {
-            let Some(pack) = self.packs.iter().find(|p| p.manifest.id == pack_id).cloned() else {
+            let Some(pack) = self
+                .packs
+                .iter()
+                .find(|p| p.manifest.id == pack_id)
+                .cloned()
+            else {
                 self.last_error = Some(format!("VFX pack `{pack_id}` not found"));
                 return None;
             };
@@ -655,7 +659,10 @@ impl VfxManager {
                     lyric_frame.current.as_ref(),
                     lyric_frame.next.as_ref(),
                 ];
-                let need_any = hits.iter().zip(cues).any(|(&hit, cue)| !hit && cue.is_some());
+                let need_any = hits
+                    .iter()
+                    .zip(cues)
+                    .any(|(&hit, cue)| !hit && cue.is_some());
                 if need_any || self.lyric_raster.is_some() {
                     let async_raster = self
                         .lyric_raster
@@ -731,16 +738,14 @@ impl VfxManager {
         // Pass 2 (`Lyrics`) always renders at full physical HiDPI resolution
         // decoupled from Pass 1's `render_scale` so typography & particles stay
         // razor-sharp on Retina/HiDPI displays (ADR-0015).
-        let lyrics_w =
-            ((viewport_size.0 * self.display_scale).round() as u32).clamp(32, 3840);
-        let lyrics_h =
-            ((viewport_size.1 * self.display_scale).round() as u32).clamp(32, 2160);
+        let lyrics_w = ((viewport_size.0 * self.display_scale).round() as u32).clamp(32, 3840);
+        let lyrics_h = ((viewport_size.1 * self.display_scale).round() as u32).clamp(32, 2160);
         let lyrics_aspect = (lyrics_w as f32) / (lyrics_h.max(1) as f32);
 
         let raw_loudness = normalize_loudness_db(features.loudness_db);
-        let conditioned =
-            self.conditioner
-                .update(features, is_playing, dt_sec, self.conditioning);
+        let conditioned = self
+            .conditioner
+            .update(features, is_playing, dt_sec, self.conditioning);
 
         self.pointer.advance(dt_sec);
         let i_pointer = self.pointer.pointer_vec4();
@@ -876,11 +881,7 @@ impl VfxManager {
         )
     }
 
-    fn compile_and_install_pack(
-        &mut self,
-        device: &Device,
-        pack: &VfxPack,
-    ) -> Result<(), String> {
+    fn compile_and_install_pack(&mut self, device: &Device, pack: &VfxPack) -> Result<(), String> {
         let entry_asset = pack.read_entry_asset()?;
         let main_compiled = prepare_vfx_shader(&entry_asset, Some(&self.paths.cache_dir))?;
 

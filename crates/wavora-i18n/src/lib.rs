@@ -743,16 +743,28 @@ const fn english(key: Key) -> &'static str {
         Key::EqPresetCustom => "Custom",
         Key::SfxEqualizerDesc => "10-band octave graphic equalizer with live frequency response.",
         Key::SfxDynamicsTitle => "Soundstage & Dynamics",
-        Key::SfxDynamicsDesc => "Shape headroom, stereo width, and peak protection across the DSP chain.",
+        Key::SfxDynamicsDesc => {
+            "Shape headroom, stereo width, and peak protection across the DSP chain."
+        }
         Key::PreampDesc => "Input gain before the equalizer filter bank to preserve headroom.",
-        Key::StereoWidthDesc => "Mid/Side stereo image from mono (0%) to widened soundstage (200%).",
-        Key::SoftLimiterDesc => "Transparent soft-knee peak limiter above −0.9 dBFS to prevent clipping.",
+        Key::StereoWidthDesc => {
+            "Mid/Side stereo image from mono (0%) to widened soundstage (200%)."
+        }
+        Key::SoftLimiterDesc => {
+            "Transparent soft-knee peak limiter above −0.9 dBFS to prevent clipping."
+        }
         Key::SfxTimeStretchTitle => "Time-Stretch Engine",
-        Key::SfxTimeStretchDesc => "Choose how pitch and transients behave when changing playback speed.",
+        Key::SfxTimeStretchDesc => {
+            "Choose how pitch and transients behave when changing playback speed."
+        }
         Key::TimeStretchMode => "Stretch algorithm",
-        Key::TimeStretchModeDesc => "Music preserves harmonics, Speech sharpens voice, Tape links pitch to speed.",
+        Key::TimeStretchModeDesc => {
+            "Music preserves harmonics, Speech sharpens voice, Tape links pitch to speed."
+        }
         Key::AvSyncOffset => "VFX Timing Offset",
-        Key::AvSyncOffsetDesc => "Automatically detects active audio output latency; add -400..+600 ms relative VFX & lyrics trim (positive delays, negative advances).",
+        Key::AvSyncOffsetDesc => {
+            "Automatically detects active audio output latency; add -400..+600 ms relative VFX & lyrics trim (positive delays, negative advances)."
+        }
     }
 }
 
@@ -1087,7 +1099,9 @@ const fn chinese(key: Key) -> &'static str {
         Key::TimeStretchMode => "变速算法",
         Key::TimeStretchModeDesc => "音乐保留谐波，人声强化清晰度，磁带模式随速度同步变调。",
         Key::AvSyncOffset => "视觉时序偏移",
-        Key::AvSyncOffsetDesc => "自动识别外放协议并补偿基础延迟；可在此基础上追加 -400..+600 ms 视觉与歌词偏移（正值延后，负值提前）。",
+        Key::AvSyncOffsetDesc => {
+            "自动识别外放协议并补偿基础延迟；可在此基础上追加 -400..+600 ms 视觉与歌词偏移（正值延后，负值提前）。"
+        }
     }
 }
 

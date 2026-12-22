@@ -231,10 +231,10 @@ pub(super) fn vfx_viewport(
 
     let track_meta = build_vfx_track_meta(app);
     let last_port_rect = LAST_PORT_RECT.with_borrow(|r| *r);
-    let pointer_input = last_port_rect.map_or_else(
-        wavora_visuals::vfx::VfxPointerInput::default,
-        |rect| build_vfx_pointer_input(app, rect, false),
-    );
+    let pointer_input = last_port_rect
+        .map_or_else(wavora_visuals::vfx::VfxPointerInput::default, |rect| {
+            build_vfx_pointer_input(app, rect, false)
+        });
 
     let mut vfx_anim_pending = false;
     let mut port_rect = None;

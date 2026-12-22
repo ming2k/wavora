@@ -390,8 +390,9 @@ fn validate_vfx_spirv_with_workgroup(
             "SPIR-V binary exceeds maximum size ({MAX_SHADER_SPIRV_BYTES} bytes)"
         ));
     }
-    let words = bytes_to_spirv_words(bytes)
-        .ok_or_else(|| "invalid SPIR-V binary: bad length or missing 0x07230203 magic".to_owned())?;
+    let words = bytes_to_spirv_words(bytes).ok_or_else(|| {
+        "invalid SPIR-V binary: bad length or missing 0x07230203 magic".to_owned()
+    })?;
 
     validate_spirv_abi_v1(&words, expected_workgroup)?;
 
@@ -554,9 +555,7 @@ fn validate_spirv_abi_v1(words: &[u32], expected_workgroup: [u16; 3]) -> Result<
 
     let check_id = |id: u32| -> Result<u32, String> {
         if id == 0 || id >= bound {
-            return Err(format!(
-                "invalid SPIR-V ID {id} (must be in 1..{bound})"
-            ));
+            return Err(format!("invalid SPIR-V ID {id} (must be in 1..{bound})"));
         }
         Ok(id)
     };
@@ -956,7 +955,10 @@ fn spirv_type_byte_size(
             let mut end = 0u32;
             for (idx, &member_ty) in members.iter().enumerate() {
                 let idx_u32 = u32::try_from(idx).ok()?;
-                let offset = member_offsets.get(&(type_id, idx_u32)).copied().unwrap_or(end);
+                let offset = member_offsets
+                    .get(&(type_id, idx_u32))
+                    .copied()
+                    .unwrap_or(end);
                 let size = spirv_type_byte_size(
                     member_ty,
                     types,

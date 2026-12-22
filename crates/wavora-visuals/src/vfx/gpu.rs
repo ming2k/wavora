@@ -176,8 +176,7 @@ impl RawGpuStorageBuffer {
                 &raw mut handle,
             )
         };
-        if reg_res != sys::optics_gfx_result::OPTICS_GFX_OK
-            || handle == OPTICS_GFX_BINDLESS_INVALID
+        if reg_res != sys::optics_gfx_result::OPTICS_GFX_OK || handle == OPTICS_GFX_BINDLESS_INVALID
         {
             unsafe { sys::optics_gfx_buffer_release(raw) };
             return Err(format!(
@@ -401,7 +400,11 @@ impl PingPongTarget {
     }
 
     fn ensure(&mut self, device: &Device, width: u32, height: u32) -> Result<(), String> {
-        if self.a.as_ref().is_none_or(|img| img.size() != (width, height)) {
+        if self
+            .a
+            .as_ref()
+            .is_none_or(|img| img.size() != (width, height))
+        {
             let usage = sys::optics_gfx_image_usage::OPTICS_GFX_IMAGE_USAGE_COMPUTE_WRITE;
             self.a = Some(RawGpuImage::create(device, width, height, usage, None)?);
             self.b = Some(RawGpuImage::create(device, width, height, usage, None)?);
@@ -411,11 +414,7 @@ impl PingPongTarget {
         Ok(())
     }
 
-    fn current_and_prev(
-        &self,
-        fallback: u32,
-        label: &str,
-    ) -> Result<(&RawGpuImage, u32), String> {
+    fn current_and_prev(&self, fallback: u32, label: &str) -> Result<(&RawGpuImage, u32), String> {
         let (prev, curr) = if self.flip {
             (self.b.as_ref(), self.a.as_ref())
         } else {
@@ -1032,8 +1031,7 @@ impl VfxGpuState {
             0
         }) | track_info_flag;
 
-        let (curr_post, post_prev_handle) =
-            self.post.current_and_prev(fallback, "post overlay")?;
+        let (curr_post, post_prev_handle) = self.post.current_and_prev(fallback, "post overlay")?;
         let push = VfxPushConstants {
             out_handle: curr_post.storage_handle(),
             sampler_handle,
@@ -1132,8 +1130,11 @@ pub(crate) fn migrate_lyric_slots<T>(
 
 #[test]
 fn migrate_lyric_slots_rotates_handles_zero_copy_on_cue_advance() {
-    let mut slots: [Option<(u64, &'static str)>; 3] =
-        [Some((10, "tex10")), Some((11, "tex11")), Some((12, "tex12"))];
+    let mut slots: [Option<(u64, &'static str)>; 3] = [
+        Some((10, "tex10")),
+        Some((11, "tex11")),
+        Some((12, "tex12")),
+    ];
 
     // Cue advances by 1: prev=11, curr=12, next=13.
     let hits = migrate_lyric_slots(&mut slots, [Some(11), Some(12), Some(13)]);

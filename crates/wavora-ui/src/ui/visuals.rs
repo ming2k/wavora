@@ -235,17 +235,15 @@ fn vfx_inspector(
         .map_or(0.75, wavora_visuals::vfx::VfxManager::render_scale);
 
     // Build unified dropdown options for all installed VFX packs.
-    let mut effect_items: Vec<(Option<String>, String)> = vec![(None, builtin_copy.name.to_owned())];
+    let mut effect_items: Vec<(Option<String>, String)> =
+        vec![(None, builtin_copy.name.to_owned())];
     for (id, name, _) in &all_packs {
         effect_items.push((Some(id.clone()), name.clone()));
     }
     let active_effect_label = active_vfx_id
         .as_deref()
         .and_then(|id| all_packs.iter().find(|(pid, _, _)| pid == id))
-        .map_or_else(
-            || builtin_copy.name.to_owned(),
-            |(_, name, _)| name.clone(),
-        );
+        .map_or_else(|| builtin_copy.name.to_owned(), |(_, name, _)| name.clone());
     let active_effect_desc = active_vfx_id
         .as_deref()
         .and_then(|id| all_packs.iter().find(|(pid, _, _)| pid == id))
@@ -935,19 +933,43 @@ mod tests {
     #[test]
     fn dropdown_list_height_counts_exact_gaps_and_clamps() {
         assert_eq!(
-            dropdown_list_height(0, DROPDOWN_ROW_HEIGHT, space::XXS, space::XS, DROPDOWN_MAX_HEIGHT),
+            dropdown_list_height(
+                0,
+                DROPDOWN_ROW_HEIGHT,
+                space::XXS,
+                space::XS,
+                DROPDOWN_MAX_HEIGHT
+            ),
             36.0
         );
         assert_eq!(
-            dropdown_list_height(1, DROPDOWN_ROW_HEIGHT, space::XXS, space::XS, DROPDOWN_MAX_HEIGHT),
+            dropdown_list_height(
+                1,
+                DROPDOWN_ROW_HEIGHT,
+                space::XXS,
+                space::XS,
+                DROPDOWN_MAX_HEIGHT
+            ),
             36.0
         );
         assert_eq!(
-            dropdown_list_height(4, DROPDOWN_ROW_HEIGHT, space::XXS, space::XS, DROPDOWN_MAX_HEIGHT),
+            dropdown_list_height(
+                4,
+                DROPDOWN_ROW_HEIGHT,
+                space::XXS,
+                space::XS,
+                DROPDOWN_MAX_HEIGHT
+            ),
             126.0
         );
         assert_eq!(
-            dropdown_list_height(20, DROPDOWN_ROW_HEIGHT, space::XXS, space::XS, DROPDOWN_MAX_HEIGHT),
+            dropdown_list_height(
+                20,
+                DROPDOWN_ROW_HEIGHT,
+                space::XXS,
+                space::XS,
+                DROPDOWN_MAX_HEIGHT
+            ),
             DROPDOWN_MAX_HEIGHT
         );
     }

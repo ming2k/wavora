@@ -324,11 +324,7 @@ fn every_destination_has_an_outline_and_a_solid_glyph() {
     ] {
         let outline = chrome::view_icon(&app_icons, view, false);
         let solid = chrome::view_icon(&app_icons, view, true);
-        assert_ne!(
-            outline,
-            optics_ui::IconId::NONE,
-            "{view:?} has no glyph"
-        );
+        assert_ne!(outline, optics_ui::IconId::NONE, "{view:?} has no glyph");
         assert_ne!(outline, solid, "{view:?} has no solid (selected) form");
     }
     app_icons.unregister(&mut ui);
@@ -730,7 +726,9 @@ fn settings_interface_renders_cleanly_across_categories_and_languages() {
         ] {
             app.set_settings_category(category);
             ui.frame(&input, |frame| {
-                settings(&mut app, frame, &app_icons, 1_280.0, 800.0, language, None, None);
+                settings(
+                    &mut app, frame, &app_icons, 1_280.0, 800.0, language, None, None,
+                );
             });
             assert!(
                 ui.stats().overflow.is_empty(),
@@ -777,7 +775,9 @@ fn settings_interface_adapts_to_narrow_layouts() {
         ] {
             app.set_settings_category(category);
             ui.frame(&input, |frame| {
-                settings(&mut app, frame, &app_icons, 480.0, 600.0, language, None, None);
+                settings(
+                    &mut app, frame, &app_icons, 480.0, 600.0, language, None, None,
+                );
             });
             assert!(
                 ui.stats().overflow.is_empty(),
@@ -1219,7 +1219,10 @@ fn compact_queue_item_is_square_and_horizontally_symmetric_inside_panel() {
                 "queue ({layout:?}) with {track_count} tracks must not overflow: {:?}",
                 ui.stats().overflow
             );
-            (queue::last_queue_item_0_hovered(), queue::last_queue_item_0_rect())
+            (
+                queue::last_queue_item_0_hovered(),
+                queue::last_queue_item_0_rect(),
+            )
         };
 
         // Settle layout inside the real `queue_panel` + `queue-scroll` tree.
@@ -1259,11 +1262,9 @@ fn compact_queue_item_is_square_and_horizontally_symmetric_inside_panel() {
             ("inside bottom edge", (mid_x, bottom - 1.0), true),
             ("outside bottom edge", (mid_x, bottom + 1.0), false),
         ] {
-            let (hovered, _) =
-                render_panel(&mut ui, &mut app, QueueLayout::ArtworkOnly, Some(pos));
+            let (hovered, _) = render_panel(&mut ui, &mut app, QueueLayout::ArtworkOnly, Some(pos));
             assert_eq!(
-                hovered,
-                expected_hovered,
+                hovered, expected_hovered,
                 "track_count={track_count}: {label} at {pos:?} should have hovered={expected_hovered}"
             );
         }
@@ -1536,21 +1537,15 @@ fn home_renders_daily_mix_quick_actions_and_track_grids() {
 #[test]
 fn lyrics_card_width_is_elastic_and_respects_ceiling_and_viewport() {
     // Desktop: fits configured ceiling exactly.
-    assert!(
-        (lyrics::elastic_card_width(440.0, 720.0, 340.0, true) - 340.0).abs() < f32::EPSILON
-    );
+    assert!((lyrics::elastic_card_width(440.0, 720.0, 340.0, true) - 340.0).abs() < f32::EPSILON);
     // Narrow column: elastically shrinks to available width.
-    assert!(
-        (lyrics::elastic_card_width(260.0, 720.0, 380.0, true) - 260.0).abs() < f32::EPSILON
-    );
+    assert!((lyrics::elastic_card_width(260.0, 720.0, 380.0, true) - 260.0).abs() < f32::EPSILON);
     // Short viewport with square cover: shrinks so cover + controls never clip.
     let short_w = lyrics::elastic_card_width(440.0, 420.0, 380.0, true);
     assert!((160.0..380.0).contains(&short_w));
     assert!(lyrics::estimate_lyrics_card_height(short_w, true, true) <= 420.0);
     // Without cover card, short viewport does not unnecessarily shrink width.
-    assert!(
-        (lyrics::elastic_card_width(440.0, 420.0, 380.0, false) - 380.0).abs() < f32::EPSILON
-    );
+    assert!((lyrics::elastic_card_width(440.0, 420.0, 380.0, false) - 380.0).abs() < f32::EPSILON);
 }
 
 #[test]
@@ -1752,8 +1747,7 @@ fn lyrics_stage_enters_zen_center_focus_when_no_lyrics_and_respects_overrides() 
     assert!((zen_w - 380.0).abs() < f32::EPSILON);
 
     // With 2D lyrics -> standard left-anchored two-column layout.
-    let (split_placement, split_w) =
-        lyrics::resolve_split_stage_layout(default_pres, true, false);
+    let (split_placement, split_w) = lyrics::resolve_split_stage_layout(default_pres, true, false);
     assert_eq!(split_placement.align_x, AlignX::Start);
     assert_eq!(split_placement.align_y, AlignY::Center);
     assert!((split_w - PRESENTATION_DEFAULT_AIRY_WIDTH).abs() < f32::EPSILON);
@@ -2014,10 +2008,7 @@ fn lyrics_stream_scrolls_optics_viewport_on_seek_and_supports_direct_pointer_dra
     let mut ui = Ui::headless().expect("headless ui");
     let app_icons = Icons::register(&mut ui);
     fonts::register_stage_fonts(&mut ui);
-    let root = std::env::temp_dir().join(format!(
-        "wavora-lyrics-e2e-test-{}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("wavora-lyrics-e2e-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("create test dir");
     let store = PersistenceStore::at(
@@ -2121,7 +2112,10 @@ fn lyrics_stream_scrolls_optics_viewport_on_seek_and_supports_direct_pointer_dra
     // Pressing inside lyrics column -> starts drag and switches cursor to Grabbing (closed fist).
     app.set_pointer_state((820.0, 400.0), true, true, false);
     let (_, cursor_press) = run_frame(&mut app);
-    assert!(app.lyrics_drag_active(), "pressing inside lyrics column must start drag");
+    assert!(
+        app.lyrics_drag_active(),
+        "pressing inside lyrics column must start drag"
+    );
     assert_eq!(cursor_press, optics_ui::CursorHint::Grabbing);
 
     app.set_pointer_state((820.0, 220.0), true, false, false);
@@ -2248,7 +2242,8 @@ fn stage_cover_edge_glow_shadow_and_transition_preserve_clean_hues() {
     );
 
     // Waking from a dark edge snaps hue immediately and eases intensity up cleanly.
-    let (woke, moving) = lyrics::step_edge_glow([0.0, 0.0, 0.0, 0.0], [240, 120, 40, 200], 1.0 / 60.0);
+    let (woke, moving) =
+        lyrics::step_edge_glow([0.0, 0.0, 0.0, 0.0], [240, 120, 40, 200], 1.0 / 60.0);
     assert!(moving);
     assert!((woke[0] - 240.0).abs() < 1e-3);
     assert!((woke[1] - 120.0).abs() < 1e-3);
@@ -2524,8 +2519,8 @@ fn mid_flight_lyrics_curtain_occludes_itself_dismisses_above_and_moves_chrome_un
     // Prime two layout frames so previous-frame hit boxes and node bounds exist.
     let idle = Input::new((w, h), 1.0 / 60.0);
     run_frame(&mut app, &idle);
-    let collapse_bounds = run_frame(&mut app, &idle)
-        .expect("lyrics-chrome-collapse must be built during mid-flight");
+    let collapse_bounds =
+        run_frame(&mut app, &idle).expect("lyrics-chrome-collapse must be built during mid-flight");
     let expected_collapse_y = geom.sheet_y + geom.content_parallax_y + 16.0;
     assert!(
         (collapse_bounds.y - expected_collapse_y).abs() < 0.5,
@@ -2593,33 +2588,28 @@ fn volume_control_keeps_stable_anchor_across_icon_thresholds() {
         let mut trigger_rect = Rect::default();
         let mut overlay_hovered = false;
         ui.frame(input, |frame| {
-            frame
-                .column()
-                .width(size.0)
-                .height(size.1)
-                .show(|frame| {
-                    kit::fill(frame);
-                    frame
-                        .row()
-                        .width(size.0)
-                        .height(PLAYER_HEIGHT)
-                        .items_center()
-                        .show(|frame| {
-                            kit::fill(frame);
-                            if open_overlay {
-                                frame.place_open(super::player::VOLUME_OVERLAY_ID);
-                            }
-                            let trigger = super::player::volume_control(
-                                app,
-                                frame,
-                                &app_icons,
-                                Language::English,
-                            );
-                            trigger_rect = trigger.rect;
-                            overlay_hovered =
-                                place_hovered(frame, super::player::VOLUME_OVERLAY_ID);
-                        });
-                });
+            frame.column().width(size.0).height(size.1).show(|frame| {
+                kit::fill(frame);
+                frame
+                    .row()
+                    .width(size.0)
+                    .height(PLAYER_HEIGHT)
+                    .items_center()
+                    .show(|frame| {
+                        kit::fill(frame);
+                        if open_overlay {
+                            frame.place_open(super::player::VOLUME_OVERLAY_ID);
+                        }
+                        let trigger = super::player::volume_control(
+                            app,
+                            frame,
+                            &app_icons,
+                            Language::English,
+                        );
+                        trigger_rect = trigger.rect;
+                        overlay_hovered = place_hovered(frame, super::player::VOLUME_OVERLAY_ID);
+                    });
+            });
         });
         let snap = ui.snapshot().expect("snapshot volume frame");
         ui.activate(&snap).expect("activate volume frame");
@@ -2700,33 +2690,28 @@ fn volume_slider_drag_does_not_oscillate_or_jump_to_origin() {
         let mut trigger_rect = Rect::default();
         let mut overlay_hovered = false;
         ui.frame(input, |frame| {
-            frame
-                .column()
-                .width(size.0)
-                .height(size.1)
-                .show(|frame| {
-                    kit::fill(frame);
-                    frame
-                        .row()
-                        .width(size.0)
-                        .height(PLAYER_HEIGHT)
-                        .items_center()
-                        .show(|frame| {
-                            kit::fill(frame);
-                            if open_overlay {
-                                frame.place_open(super::player::VOLUME_OVERLAY_ID);
-                            }
-                            let trigger = super::player::volume_control(
-                                app,
-                                frame,
-                                &app_icons,
-                                Language::English,
-                            );
-                            trigger_rect = trigger.rect;
-                            overlay_hovered =
-                                place_hovered(frame, super::player::VOLUME_OVERLAY_ID);
-                        });
-                });
+            frame.column().width(size.0).height(size.1).show(|frame| {
+                kit::fill(frame);
+                frame
+                    .row()
+                    .width(size.0)
+                    .height(PLAYER_HEIGHT)
+                    .items_center()
+                    .show(|frame| {
+                        kit::fill(frame);
+                        if open_overlay {
+                            frame.place_open(super::player::VOLUME_OVERLAY_ID);
+                        }
+                        let trigger = super::player::volume_control(
+                            app,
+                            frame,
+                            &app_icons,
+                            Language::English,
+                        );
+                        trigger_rect = trigger.rect;
+                        overlay_hovered = place_hovered(frame, super::player::VOLUME_OVERLAY_ID);
+                    });
+            });
         });
         let snap = ui.snapshot().expect("snapshot volume drag frame");
         ui.activate(&snap).expect("activate volume drag frame");
@@ -2980,26 +2965,16 @@ fn stage_floating_chrome_uses_exact_button_hitboxes_and_clears_top_anchored_dock
         ..VfxPresentationSpec::default()
     }
     .resolve();
-    let gc = lyrics::StageFloatingChromeGeometry::resolve(
-        1280.0,
-        800.0,
-        0.0,
-        floating_airy_pres,
-        true,
-    );
+    let gc =
+        lyrics::StageFloatingChromeGeometry::resolve(1280.0, 800.0, 0.0, floating_airy_pres, true);
     let airy_rect = gc
         .floating_deck
         .expect("airy deck in Overlay layout must resolve floating_deck rect");
     assert!(gc.hit_contains(airy_rect.x + 10.0, airy_rect.y + 10.0, 1.0));
 
     // Cover-only airy deck with no artwork produces no empty floating hitbox.
-    let gc_empty = lyrics::StageFloatingChromeGeometry::resolve(
-        1280.0,
-        800.0,
-        0.0,
-        floating_airy_pres,
-        false,
-    );
+    let gc_empty =
+        lyrics::StageFloatingChromeGeometry::resolve(1280.0, 800.0, 0.0, floating_airy_pres, false);
     assert!(
         gc_empty.floating_deck.is_none(),
         "cover-only airy deck without artwork must not reserve an empty floating rect"
@@ -3391,31 +3366,27 @@ fn volume_popover_wheel_adjusts_by_single_step_without_double_stepping() {
         app.set_wheel_scroll_y(sy + spy / 40.0);
         let mut trigger_rect = Rect::default();
         ui.frame(input, |frame| {
-            frame
-                .column()
-                .width(size.0)
-                .height(size.1)
-                .show(|frame| {
-                    kit::fill(frame);
-                    frame
-                        .row()
-                        .width(size.0)
-                        .height(PLAYER_HEIGHT)
-                        .items_center()
-                        .show(|frame| {
-                            kit::fill(frame);
-                            if open_overlay {
-                                frame.place_open(super::player::VOLUME_OVERLAY_ID);
-                            }
-                            let trigger = super::player::volume_control(
-                                app,
-                                frame,
-                                &app_icons,
-                                Language::English,
-                            );
-                            trigger_rect = trigger.rect;
-                        });
-                });
+            frame.column().width(size.0).height(size.1).show(|frame| {
+                kit::fill(frame);
+                frame
+                    .row()
+                    .width(size.0)
+                    .height(PLAYER_HEIGHT)
+                    .items_center()
+                    .show(|frame| {
+                        kit::fill(frame);
+                        if open_overlay {
+                            frame.place_open(super::player::VOLUME_OVERLAY_ID);
+                        }
+                        let trigger = super::player::volume_control(
+                            app,
+                            frame,
+                            &app_icons,
+                            Language::English,
+                        );
+                        trigger_rect = trigger.rect;
+                    });
+            });
         });
         let snap = ui.snapshot().expect("snapshot volume wheel frame");
         ui.activate(&snap).expect("activate volume wheel frame");
@@ -3497,14 +3468,7 @@ fn settings_reset_controls_render_cleanly_across_languages_and_viewports() {
     for language in [Language::English, Language::SimplifiedChinese] {
         ui.frame(&vis_input, |frame| {
             settings(
-                &mut app,
-                frame,
-                &app_icons,
-                1_280.0,
-                800.0,
-                language,
-                None,
-                None,
+                &mut app, frame, &app_icons, 1_280.0, 800.0, language, None, None,
             );
         });
         assert!(

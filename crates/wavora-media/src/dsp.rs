@@ -340,8 +340,8 @@ impl DspChain {
         };
         let apply_preamp = (preamp_lin - 1.0).abs() > 1e-6;
         let any_eq_active = self.coeffs.iter().any(|c| !c.bypass);
-        let apply_width =
-            channels == 2 && (self.current_stereo_width - f64::from(DEFAULT_STEREO_WIDTH)).abs() > 1e-4;
+        let apply_width = channels == 2
+            && (self.current_stereo_width - f64::from(DEFAULT_STEREO_WIDTH)).abs() > 1e-4;
         let width = self.current_stereo_width;
         let apply_limiter = self.target.limiter;
 
@@ -402,11 +402,7 @@ impl DspChain {
 
 fn effective_targets(effects: &AudioEffects) -> (f64, [f64; EQ_BAND_COUNT], f64) {
     if !effects.enabled {
-        return (
-            0.0,
-            [0.0; EQ_BAND_COUNT],
-            f64::from(DEFAULT_STEREO_WIDTH),
-        );
+        return (0.0, [0.0; EQ_BAND_COUNT], f64::from(DEFAULT_STEREO_WIDTH));
     }
     let mut bands = [0.0; EQ_BAND_COUNT];
     for (dst, &src) in bands.iter_mut().zip(&effects.equalizer.bands_db) {

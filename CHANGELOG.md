@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.10] - 2026-12-23
+
 ### Fixed
 
 - Stage animation now counts elapsed time once on high-refresh displays.
@@ -41,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The visual stage targets 60 updates per second. The built-in fallback
   uses softer ambient lighting. External packs replace the numbered
   effects and the `--preset` selector.
-- Release builds use the locked Optics v0.0.119 source for native archives
+- Release builds use the locked Optics v0.0.120 source for native archives
   and Rust wrappers. Packaging waits for CI verification.
 
 ## [0.0.9] - 2026-07-29
@@ -177,7 +179,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.9...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.10...HEAD
+[0.0.10]: https://github.com/ming2k/wavora/releases/tag/v0.0.10
 [0.0.9]: https://github.com/ming2k/wavora/releases/tag/v0.0.9
 [0.0.8]: https://github.com/ming2k/wavora/releases/tag/v0.0.8
 [0.0.7]: https://github.com/ming2k/wavora/releases/tag/v0.0.7

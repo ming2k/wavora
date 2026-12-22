@@ -222,7 +222,11 @@ impl VfxLyricRasterizer {
         let pad_x = 56.0_f32;
         let text_width = (width as f32) - pad_x * 2.0;
 
-        let title_size = if title.chars().count() > 16 { 64.0 } else { 82.0 };
+        let title_size = if title.chars().count() > 16 {
+            64.0
+        } else {
+            82.0
+        };
         let title_lh = title_size * 1.24;
         let title_color = Color::rgba(255, 0, 0, 255);
         let mut title_buf = if title.is_empty() {
@@ -295,9 +299,9 @@ impl VfxLyricRasterizer {
         let artist_block_h = artist_buf.as_ref().map_or(0.0, |(b, lh)| {
             (b.layout_runs().count().clamp(1, 2) as f32) * lh
         });
-        let album_block_h = album_buf
-            .as_ref()
-            .map_or(0.0, |(b, lh)| (b.layout_runs().count().clamp(1, 1) as f32) * lh);
+        let album_block_h = album_buf.as_ref().map_or(0.0, |(b, lh)| {
+            (b.layout_runs().count().clamp(1, 1) as f32) * lh
+        });
 
         let gap_title_artist = if title_block_h > 0.0 && artist_block_h > 0.0 {
             30.0
@@ -545,7 +549,10 @@ impl AsyncLyricRasterizer {
     /// already staged or in flight.
     pub fn request_track_info(&mut self, meta: &VfxTrackMeta) {
         self.poll_ready();
-        if self.track_ready.as_ref().is_some_and(|(k, _)| *k == meta.key)
+        if self
+            .track_ready
+            .as_ref()
+            .is_some_and(|(k, _)| *k == meta.key)
             || self.track_in_flight == Some(meta.key)
         {
             return;

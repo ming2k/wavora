@@ -597,7 +597,8 @@ impl Palette {
         if enabled && (active_value || t > 0.05) {
             self.accent_ink.lerp(self.accent_ink_hover, t * 0.5)
         } else {
-            self.text_secondary.with_alpha(if enabled { 170 } else { 95 })
+            self.text_secondary
+                .with_alpha(if enabled { 170 } else { 95 })
         }
     }
 

@@ -394,7 +394,12 @@ pub(super) fn estimate_lyrics_card_height(
     show_cover: bool,
     has_subtitle: bool,
 ) -> f32 {
-    estimate_airy_deck_height(content_w, AiryDeckConfig::default(), show_cover, has_subtitle)
+    estimate_airy_deck_height(
+        content_w,
+        AiryDeckConfig::default(),
+        show_cover,
+        has_subtitle,
+    )
 }
 
 fn estimate_airy_deck_height(
@@ -514,8 +519,7 @@ fn deck_is_floating(presentation: ResolvedPresentation, has_artwork: bool) -> bo
     match presentation.deck.style {
         DeckStyle::Dock(cfg) => cfg.has_visible_content(has_artwork),
         DeckStyle::Airy(cfg) => {
-            presentation.layout != PresentationLayout::Split
-                && cfg.has_visible_content(has_artwork)
+            presentation.layout != PresentationLayout::Split && cfg.has_visible_content(has_artwork)
         }
         DeckStyle::Custom | DeckStyle::Hidden => false,
     }
@@ -671,14 +675,8 @@ pub(super) fn floating_chrome_hits_pointer(
     px: f32,
     py: f32,
 ) -> bool {
-    StageFloatingChromeGeometry::resolve(
-        width,
-        height,
-        curtain_offset_y,
-        presentation,
-        has_artwork,
-    )
-    .hit_contains(px, py, chrome_opacity)
+    StageFloatingChromeGeometry::resolve(width, height, curtain_offset_y, presentation, has_artwork)
+        .hit_contains(px, py, chrome_opacity)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -936,14 +934,7 @@ pub(super) fn render_stage_floating_chrome(
                             cfg.cover && artwork.is_some(),
                         );
                         render_airy_deck(
-                            app,
-                            frame,
-                            app_icons,
-                            content_w,
-                            language,
-                            artwork,
-                            cfg,
-                            centered,
+                            app, frame, app_icons, content_w, language, artwork, cfg, centered,
                         );
                     }
                     DeckStyle::Custom | DeckStyle::Hidden => {}
@@ -972,7 +963,11 @@ fn render_stage_dock_bar(
     let show_controls_col = cfg.controls || cfg.progress;
     let inner_w = (dock_w - space::LG * 2.0).max(120.0);
     let thumb_size = if show_cover { 48.0 } else { 0.0 };
-    let thumb_take = if show_cover { thumb_size + space::MD } else { 0.0 };
+    let thumb_take = if show_cover {
+        thumb_size + space::MD
+    } else {
+        0.0
+    };
     let controls_w = if !show_controls_col {
         0.0
     } else if show_track {
@@ -1046,7 +1041,11 @@ fn render_stage_track_widget(
 ) {
     let p = palette();
     let fg = p.on_artwork_scrim;
-    let text_align = if centered { Align::Center } else { Align::Start };
+    let text_align = if centered {
+        Align::Center
+    } else {
+        Align::Start
+    };
     if serif {
         let display_font = super::fonts::stage_display_font();
         let (title_size, subtitle_size) = if in_tight_context {
@@ -1505,8 +1504,8 @@ fn render_lyrics_card_region(
     let show_cover_card = cfg.cover && artwork.is_some();
     let content_w = elastic_card_width(area_w, area_h, configured_max_w, show_cover_card);
     let has_subtitle = app.current_track().and_then(stage_subtitle).is_some();
-    let card_h = estimate_airy_deck_height(content_w, cfg, artwork.is_some(), has_subtitle)
-        .min(area_h);
+    let card_h =
+        estimate_airy_deck_height(content_w, cfg, artwork.is_some(), has_subtitle).min(area_h);
 
     let centered_text = placement.align_x == AlignX::Center;
     render_anchored_box(
@@ -1665,15 +1664,7 @@ fn render_compact_lyrics_layout(
                 frame.spacer(top_clearance);
             }
             if has_track && let Some(cfg) = airy_cfg {
-                render_stage_track_widget(
-                    app,
-                    frame,
-                    inner_w,
-                    language,
-                    cfg.serif,
-                    true,
-                    false,
-                );
+                render_stage_track_widget(app, frame, inner_w, language, cfg.serif, true, false);
                 frame.spacer(space::MD);
             }
 
@@ -1844,66 +1835,66 @@ fn render_lyrics_stream(
             .width(width)
             .height(height)
             .show(|frame| {
-            let window_top = scroll_y - height * 0.6;
-            let window_bottom = scroll_y + height * 1.6;
-            let mut pending_spacer = top_padding;
-            let current_anchor = anchor_idx.unwrap_or(0);
+                let window_top = scroll_y - height * 0.6;
+                let window_bottom = scroll_y + height * 1.6;
+                let mut pending_spacer = top_padding;
+                let current_anchor = anchor_idx.unwrap_or(0);
 
-            for (index, cue) in document.cues.iter().enumerate() {
-                let is_active = active.contains(&index);
-                let line_height = cue_heights.get(index).copied().unwrap_or(52.0);
-                let cue_top = cue_tops.get(index).copied().unwrap_or(0.0);
-                let cue_center = cue_centers.get(index).copied().unwrap_or(cue_top);
-                let in_window = cue_top + line_height >= window_top && cue_top <= window_bottom;
+                for (index, cue) in document.cues.iter().enumerate() {
+                    let is_active = active.contains(&index);
+                    let line_height = cue_heights.get(index).copied().unwrap_or(52.0);
+                    let cue_top = cue_tops.get(index).copied().unwrap_or(0.0);
+                    let cue_center = cue_centers.get(index).copied().unwrap_or(cue_top);
+                    let in_window = cue_top + line_height >= window_top && cue_top <= window_bottom;
 
-                let edge_fade = lyrics_edge_fade(cue_top - scroll_y, line_height, height);
+                    let edge_fade = lyrics_edge_fade(cue_top - scroll_y, line_height, height);
 
-                // Highlight & scale belong exclusively to the currently playing
-                // lyric — dragging previews position without prematurely
-                // enlarging unconfirmed lines.
-                let start_ms = document.effective_cue_start_ms(index).unwrap_or(0);
-                let end_ms = document
-                    .effective_cue_end_ms(index)
-                    .unwrap_or_else(|| start_ms.saturating_add(4_000));
-                let w = cue_animation_weight_for_span(start_ms, end_ms, position_ms);
-                let weight = if is_active { w.max(0.15) } else { w };
+                    // Highlight & scale belong exclusively to the currently playing
+                    // lyric — dragging previews position without prematurely
+                    // enlarging unconfirmed lines.
+                    let start_ms = document.effective_cue_start_ms(index).unwrap_or(0);
+                    let end_ms = document
+                        .effective_cue_end_ms(index)
+                        .unwrap_or_else(|| start_ms.saturating_add(4_000));
+                    let w = cue_animation_weight_for_span(start_ms, end_ms, position_ms);
+                    let weight = if is_active { w.max(0.15) } else { w };
 
-                if edge_fade <= 0.001 || !(in_window || is_active || weight > 0.02) {
-                    pending_spacer += line_height;
-                    continue;
+                    if edge_fade <= 0.001 || !(in_window || is_active || weight > 0.02) {
+                        pending_spacer += line_height;
+                        continue;
+                    }
+                    if pending_spacer > 0.0 {
+                        frame.spacer(pending_spacer);
+                        pending_spacer = 0.0;
+                    }
+
+                    let dist_ratio =
+                        ((cue_center - focal_content_y).abs() / (height * 0.55)).clamp(0.0, 1.0);
+                    let is_past = index < current_anchor && !is_active;
+
+                    // Non-interactive column (no `.id(...)`) so cursor stays
+                    // normal default arrow at rest and never shows a hand or
+                    // hover box. Use `min_height` so wrapped multi-line lyrics
+                    // can never overflow into the next cue.
+                    frame
+                        .column()
+                        .width(row_width)
+                        .min_height(line_height)
+                        .padding_xy(space::XS, CUE_ROW_PAD_Y)
+                        .gap(CUE_INNER_GAP)
+                        .cross(Align::Start)
+                        .bg(Color::TRANSPARENT)
+                        .style(frameless_row_style)
+                        .show(|frame| {
+                            lyric_cue_texts(
+                                frame, cue, text_width, compact, weight, dist_ratio, edge_fade,
+                                is_past,
+                            );
+                        });
                 }
-                if pending_spacer > 0.0 {
-                    frame.spacer(pending_spacer);
-                    pending_spacer = 0.0;
-                }
 
-                let dist_ratio =
-                    ((cue_center - focal_content_y).abs() / (height * 0.55)).clamp(0.0, 1.0);
-                let is_past = index < current_anchor && !is_active;
-
-                // Non-interactive column (no `.id(...)`) so cursor stays
-                // normal default arrow at rest and never shows a hand or
-                // hover box. Use `min_height` so wrapped multi-line lyrics
-                // can never overflow into the next cue.
-                frame
-                    .column()
-                    .width(row_width)
-                    .min_height(line_height)
-                    .padding_xy(space::XS, CUE_ROW_PAD_Y)
-                    .gap(CUE_INNER_GAP)
-                    .cross(Align::Start)
-                    .bg(Color::TRANSPARENT)
-                    .style(frameless_row_style)
-                    .show(|frame| {
-                        lyric_cue_texts(
-                            frame, cue, text_width, compact, weight, dist_ratio, edge_fade,
-                            is_past,
-                        );
-                    });
-            }
-
-            frame.spacer(pending_spacer + bottom_padding);
-        });
+                frame.spacer(pending_spacer + bottom_padding);
+            });
     });
 
     // Unconditionally lock the scroll viewport to our spring/drag position in
@@ -1955,7 +1946,9 @@ pub(super) fn lyrics_edge_fade(cue_top_y: f32, cue_height: f32, viewport_h: f32)
 /// ([`App::LYRIC_CUE_RELEASE_MS`]) (ADR-0014 `INV-SYNC-05`).
 #[cfg(test)]
 pub(super) fn cue_animation_weight(cue: &wavora_domain::LyricCue, position_ms: u64) -> f32 {
-    let end_ms = cue.end_ms.unwrap_or_else(|| cue.start_ms.saturating_add(4_000));
+    let end_ms = cue
+        .end_ms
+        .unwrap_or_else(|| cue.start_ms.saturating_add(4_000));
     cue_animation_weight_for_span(cue.start_ms, end_ms, position_ms)
 }
 

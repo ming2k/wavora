@@ -25,8 +25,8 @@ pub use abi::{
     VFX_PARTICLE_MIN_COUNT, VFX_PARTICLE_STRIDE_WORDS, VFX_UNIFORM_TEX_WIDTH,
     VFX_UNIFORM_VEC4_COUNT, VfxLyricCue, VfxLyricFrame, VfxLyricSegment, VfxPointerInput,
     VfxPointerTracker, VfxPushConstants, VfxTrackMeta, VfxUniforms, normalize_frequency_hz,
-    normalize_loudness_db, normalize_pitch_hz, pack_audio_texture,
-    pack_conditioned_audio_texture, pack_smoothed_audio_texture, srgb_to_linear_vec4,
+    normalize_loudness_db, normalize_pitch_hz, pack_audio_texture, pack_conditioned_audio_texture,
+    pack_smoothed_audio_texture, srgb_to_linear_vec4,
 };
 pub use compiler::{
     CompiledVfxShader, SPIRV_MAGIC, VFX_COMPILER_ABI_VERSION, VFX_PARTICLE_WORKGROUP_SIZE,
@@ -40,8 +40,8 @@ pub use conditioning::{
 };
 pub use gpu::VfxGpuState;
 pub use lyrics_raster::{
-    AsyncLyricRasterizer, LYRIC_TEX_HEIGHT, LYRIC_TEX_WIDTH, RasterizedLyric,
-    RasterizedTrackInfo, TRACK_INFO_TEX_HEIGHT, TRACK_INFO_TEX_WIDTH, VfxLyricRasterizer,
+    AsyncLyricRasterizer, LYRIC_TEX_HEIGHT, LYRIC_TEX_WIDTH, RasterizedLyric, RasterizedTrackInfo,
+    TRACK_INFO_TEX_HEIGHT, TRACK_INFO_TEX_WIDTH, VfxLyricRasterizer,
 };
 pub use manager::VfxManager;
 pub use manifest::{
@@ -51,9 +51,10 @@ pub use manifest::{
     PRESENTATION_DEFAULT_COMPACT_DOCK_WIDTH, PRESENTATION_DEFAULT_DETACHED_LYRICS_WIDTH,
     PRESENTATION_DEFAULT_DOCK_WIDTH, PRESENTATION_MAX_OFFSET_X, PRESENTATION_MAX_OFFSET_Y,
     PRESENTATION_MAX_WIDTH, PRESENTATION_MIN_WIDTH, PlacementSpec, PresentationLayout,
-    ResolvedPresentation, ResolvedSlot, ShaderFormat, SlotPlacement, VFX_MANIFEST_SCHEMA, VFX_SHADER_ABI_VERSION,
-    VfxConfig, VfxManifest, VfxPack, VfxPackSource, VfxParamSpec, VfxParticlesSpec, VfxPaths,
-    VfxPresentationSpec, VfxShaderAsset, WAVORA_VFX_DIR_ENV, discover_packs,
+    ResolvedPresentation, ResolvedSlot, ShaderFormat, SlotPlacement, VFX_MANIFEST_SCHEMA,
+    VFX_SHADER_ABI_VERSION, VfxConfig, VfxManifest, VfxPack, VfxPackSource, VfxParamSpec,
+    VfxParticlesSpec, VfxPaths, VfxPresentationSpec, VfxShaderAsset, WAVORA_VFX_DIR_ENV,
+    discover_packs,
 };
 pub use sentinel::{STABLE_FRAME_THRESHOLD, VfxSentinel};
 
@@ -198,13 +199,12 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(mix(accent, vec3<f32>(1.0, pitch, 0.8), lyric.a), 1.0);
 }
 ";
-        let first = compile_vfx_wgsl(wgsl, Some(&cache))
-            .expect("WGSL should compile to valid SPIR-V");
+        let first =
+            compile_vfx_wgsl(wgsl, Some(&cache)).expect("WGSL should compile to valid SPIR-V");
         assert!(!first.from_cache);
         assert_eq!(first.spirv.first().copied(), Some(SPIRV_MAGIC));
 
-        let second = compile_vfx_wgsl(wgsl, Some(&cache))
-            .expect("second compile should hit cache");
+        let second = compile_vfx_wgsl(wgsl, Some(&cache)).expect("second compile should hit cache");
         assert!(second.from_cache);
         assert_eq!(first.spirv, second.spirv);
         assert_eq!(first.cache_hash, second.cache_hash);
@@ -273,9 +273,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 ",
         );
-        let err =
-            validate_vfx_spirv(&big_pc_spv).expect_err("oversized push constants must fail");
-        assert!(err.contains("push-constant size"), "unexpected error: {err}");
+        let err = validate_vfx_spirv(&big_pc_spv).expect_err("oversized push constants must fail");
+        assert!(
+            err.contains("push-constant size"),
+            "unexpected error: {err}"
+        );
 
         // Reject truncated SPIR-V instruction.
         let mut truncated = spv_bytes[..24].to_vec();
@@ -302,10 +304,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             spv_op(2, 17),
             5347, // OpCapability PhysicalStorageBufferAddresses
         ];
-        let bad_cap_bytes: Vec<u8> = bad_cap_words
-            .iter()
-            .flat_map(|w| w.to_le_bytes())
-            .collect();
+        let bad_cap_bytes: Vec<u8> = bad_cap_words.iter().flat_map(|w| w.to_le_bytes()).collect();
         let err = validate_vfx_spirv(&bad_cap_bytes)
             .expect_err("PhysicalStorageBufferAddresses must be rejected");
         assert!(err.contains("disallowed"), "unexpected error: {err}");
@@ -454,8 +453,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             assert_eq!(pack.manifest.entry_format(), Some(ShaderFormat::Spirv));
             let asset = pack.read_entry_asset().expect("read .spv asset");
             assert!(matches!(asset, VfxShaderAsset::Spirv(_)));
-            let ready = prepare_vfx_shader(&asset, Some(&paths.cache_dir))
-                .expect("validate .spv pack");
+            let ready =
+                prepare_vfx_shader(&asset, Some(&paths.cache_dir)).expect("validate .spv pack");
             assert_eq!(ready.spirv, compiled.spirv);
         }
     }
@@ -850,7 +849,10 @@ onset_sensitivity = 1.8
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(got_curr && got_next, "target window cues must complete promptly");
+        assert!(
+            got_curr && got_next,
+            "target window cues must complete promptly"
+        );
         assert!(!async_raster.has_pending());
     }
 
@@ -918,7 +920,10 @@ onset_sensitivity = 1.8
         let mut mgr2 = VfxManager::new(paths);
         mgr2.apply_config(&exported);
         assert_eq!(mgr2.active_pack_id(), Some("neon"));
-        assert_eq!(mgr2.resolved_presentation().lyrics.style, LyricsStyle::Custom);
+        assert_eq!(
+            mgr2.resolved_presentation().lyrics.style,
+            LyricsStyle::Custom
+        );
         assert!((mgr2.render_scale() - 1.0).abs() < f32::EPSILON);
         assert!((mgr2.smoothing() - 0.25).abs() < f32::EPSILON);
         assert!((mgr2.conditioning().spectrum_tilt - 0.9).abs() < f32::EPSILON);
@@ -1041,7 +1046,10 @@ deck = "dock"
             .expect("valid shorthand deck")
             .effective_presentation()
             .resolve();
-        assert_eq!(r_short.deck.style, DeckStyle::Dock(DockDeckConfig::default()));
+        assert_eq!(
+            r_short.deck.style,
+            DeckStyle::Dock(DockDeckConfig::default())
+        );
 
         // Mismatched style-private options are rejected.
         let mismatched = r#"
@@ -1243,9 +1251,8 @@ max_width = -10.0
                     });
                 assert_eq!(ov_compiled.spirv.first().copied(), Some(SPIRV_MAGIC));
             }
-            if let Some((particle_asset, count)) = pack
-                .read_particles_asset()
-                .expect("read particles shader")
+            if let Some((particle_asset, count)) =
+                pack.read_particles_asset().expect("read particles shader")
             {
                 assert!(
                     (VFX_PARTICLE_MIN_COUNT..=VFX_PARTICLE_MAX_COUNT).contains(&count),
@@ -1469,7 +1476,10 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
         let mut rasterizer = VfxLyricRasterizer::new();
         let meta = VfxTrackMeta::new("晴天", "周杰伦", Some("叶惠美".to_owned()));
         let out = rasterizer.rasterize_track_info(&meta);
-        assert_eq!((out.width, out.height), (TRACK_INFO_TEX_WIDTH, TRACK_INFO_TEX_HEIGHT));
+        assert_eq!(
+            (out.width, out.height),
+            (TRACK_INFO_TEX_WIDTH, TRACK_INFO_TEX_HEIGHT)
+        );
         assert_eq!(
             out.rgba.len(),
             (TRACK_INFO_TEX_WIDTH * TRACK_INFO_TEX_HEIGHT * 4) as usize
@@ -1488,9 +1498,18 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
                 }
             }
         }
-        assert!(r_lit > 50, "expected title pixels in R channel, got {r_lit}");
-        assert!(g_lit > 30, "expected artist pixels in G channel, got {g_lit}");
-        assert!(b_lit > 20, "expected album pixels in B channel, got {b_lit}");
+        assert!(
+            r_lit > 50,
+            "expected title pixels in R channel, got {r_lit}"
+        );
+        assert!(
+            g_lit > 30,
+            "expected artist pixels in G channel, got {g_lit}"
+        );
+        assert!(
+            b_lit > 20,
+            "expected album pixels in B channel, got {b_lit}"
+        );
 
         // Verify off-thread AsyncLyricRasterizer produces track info cleanly.
         let mut async_raster = AsyncLyricRasterizer::new();

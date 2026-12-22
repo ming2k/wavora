@@ -1,13 +1,13 @@
 //! 2D Optics canvas fallback renderer (night gradient, drifting starfield,
 //! procedural ambient material field, light lobes, and horizon glow).
 
+use crate::VisualState;
 use crate::material::MATERIAL_OVERSCAN;
 use crate::scene::{
     LightAudioResponse, LightFalloff, LightMaterialKind, LightPalette, LightSource,
     LightSourceShape, SUBJECT_EFFECTS, VisualPreset, finite_or,
 };
 use crate::target::PaintTarget;
-use crate::VisualState;
 use optics_gfx::{GradientStop, Image, rgba};
 use std::sync::LazyLock;
 use wavora_audio_analysis::{AudioFeatures, SPECTRUM_BANDS};
@@ -92,7 +92,11 @@ fn draw_night_gradient(canvas: &mut dyn PaintTarget, width: f32, height: f32) {
 }
 
 #[cfg(test)]
-pub(crate) fn draw_backdrop(canvas: &mut dyn PaintTarget, state: &VisualState, preset: VisualPreset) {
+pub(crate) fn draw_backdrop(
+    canvas: &mut dyn PaintTarget,
+    state: &VisualState,
+    preset: VisualPreset,
+) {
     draw_backdrop_with_material(canvas, state, preset, None);
 }
 

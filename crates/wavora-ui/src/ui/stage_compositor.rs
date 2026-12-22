@@ -145,13 +145,7 @@ impl StageCompositor {
         self.icons = Icons::EMPTY;
     }
 
-    fn ensure_target(
-        &mut self,
-        device: &Device,
-        phys_w: u32,
-        phys_h: u32,
-        scale: f32,
-    ) -> bool {
+    fn ensure_target(&mut self, device: &Device, phys_w: u32, phys_h: u32, scale: f32) -> bool {
         if self.surface.is_none() || self.phys_width != phys_w || self.phys_height != phys_h {
             // Drop in reverse ownership order before recreating at the new extent.
             self.canvas = None;
@@ -168,7 +162,8 @@ impl StageCompositor {
             // `encoder_scale(scale, scale)` transform into the snapshot
             // DisplayList and rasterizes glyphs at `scale`; keep the offscreen
             // Canvas at 1.0 so the scene is never double-scaled (`scale * scale`).
-            let Ok(capture_image) = Image::render_target(device, phys_w, phys_h, Format::Rgba8Unorm)
+            let Ok(capture_image) =
+                Image::render_target(device, phys_w, phys_h, Format::Rgba8Unorm)
             else {
                 return false;
             };

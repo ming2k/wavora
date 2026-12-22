@@ -218,7 +218,13 @@ pub(super) fn sidebar(
                             .gap(space::XXS)
                             .cross(Align::Stretch)
                             .show(|frame| {
-                                sidebar_playlists(app, frame, app_icons, playlist_artwork, language);
+                                sidebar_playlists(
+                                    app,
+                                    frame,
+                                    app_icons,
+                                    playlist_artwork,
+                                    language,
+                                );
                             });
                     });
             }

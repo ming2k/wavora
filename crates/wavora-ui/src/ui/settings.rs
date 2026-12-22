@@ -1,8 +1,6 @@
 //! Settings: grouped cards of labelled rows, one control per row.
 
-use super::equalizer::{
-    self, EffectsMutation, GAIN_STEP_DB, STEREO_WIDTH_STEP, format_gain_db,
-};
+use super::equalizer::{self, EffectsMutation, GAIN_STEP_DB, STEREO_WIDTH_STEP, format_gain_db};
 use super::kit::{self, Tone};
 use super::*;
 use wavora_app::AppearancePreference;
@@ -259,7 +257,13 @@ fn sfx_settings(
                 );
             });
             if !compact {
-                equalizer::sfx_equalizer_actions(frame, app_icons, &effects, language, &mut mutations);
+                equalizer::sfx_equalizer_actions(
+                    frame,
+                    app_icons,
+                    &effects,
+                    language,
+                    &mut mutations,
+                );
             }
         });
         if compact {

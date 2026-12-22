@@ -27,13 +27,13 @@ mod tests;
 use chrome::{compact_navigation, main_content, sidebar, sidebar_intrinsic_width, transient_toast};
 use library::library;
 use lyrics::{floating_chrome_hits_pointer, lyrics_with_offset, render_stage_floating_chrome};
-pub use stage_compositor::StageCompositor;
 use menu_ui::{track_playlist_picker, track_row_menu};
 use player::{playback_mode_toast, playback_speed_toast, player_bar};
 use playlists::playlists as playlists_page;
 use queue::{queue, queue_layout, queue_panel_animation};
 use recent::recent;
 use settings::settings;
+pub use stage_compositor::StageCompositor;
 
 // Cross-module helpers live in their own modules; feature modules reach
 // them with a plain `use` sibling import rather than a re-export here
@@ -393,9 +393,7 @@ pub fn build(
             if let Some(mut compositor) = host.compositor.take() {
                 compositor.release();
             }
-        } else if !lyrics_visible
-            && let Some(compositor) = host.compositor.as_mut()
-        {
+        } else if !lyrics_visible && let Some(compositor) = host.compositor.as_mut() {
             // Release full-screen offscreen VRAM while browsing non-Lyrics views.
             compositor.release_targets();
         }
@@ -488,10 +486,11 @@ pub fn build(
 
     if lyrics_visible {
         let curtain = lyrics_curtain_geometry(height, lyrics_progress);
-        let mut presentation = stage_host.as_ref().map_or_else(
-            wavora_visuals::vfx::ResolvedPresentation::default,
-            |host| host.renderer.vfx().resolved_presentation(),
-        );
+        let mut presentation = stage_host
+            .as_ref()
+            .map_or_else(wavora_visuals::vfx::ResolvedPresentation::default, |host| {
+                host.renderer.vfx().resolved_presentation()
+            });
         let top_radii = [curtain.top_radius, curtain.top_radius, 0.0, 0.0];
         let window_rect = Rect {
             x: 0.0,
@@ -508,9 +507,9 @@ pub fn build(
         let fg_offset_y = curtain.sheet_y + curtain.content_parallax_y;
 
         app.set_visual_viewport(Some((0.0, curtain.sheet_y, width, height)));
-        let overlay_post_active = stage_host.as_ref().is_some_and(|host| {
-            host.device.is_some() && host.renderer.vfx().has_active_overlay()
-        });
+        let overlay_post_active = stage_host
+            .as_ref()
+            .is_some_and(|host| host.device.is_some() && host.renderer.vfx().has_active_overlay());
 
         let mut vfx_lyric_frame = None;
         let mut full_scene_post_composited = false;
@@ -538,11 +537,7 @@ pub fn build(
             {
                 let vfx = host.renderer.vfx_mut();
                 vfx.set_display_scale(frame.scale());
-                vfx.set_pointer_input(build_vfx_pointer_input(
-                    app,
-                    curtain_rect,
-                    pointer_occluded,
-                ));
+                vfx.set_pointer_input(build_vfx_pointer_input(app, curtain_rect, pointer_occluded));
                 vfx.set_track_meta(build_vfx_track_meta(app));
             }
 
@@ -716,8 +711,9 @@ pub fn build(
                 presentation.lyrics.style = wavora_visuals::vfx::LyricsStyle::Scroll;
             }
             if presentation.deck.style == wavora_visuals::vfx::DeckStyle::Custom {
-                presentation.deck.style =
-                    wavora_visuals::vfx::DeckStyle::Airy(wavora_visuals::vfx::AiryDeckConfig::default());
+                presentation.deck.style = wavora_visuals::vfx::DeckStyle::Airy(
+                    wavora_visuals::vfx::AiryDeckConfig::default(),
+                );
             }
         }
         let vfx_takes_over_stage = stage_display.is_some()
@@ -774,54 +770,46 @@ pub fn build(
                 ..PlaceOpts::exact(curtain_rect)
             },
             |frame| {
-                frame
-                    .stack()
-                    .width(width)
-                    .height(height)
-                    .show(|frame| {
-                        if let Some((stage_list, stage_revision)) = stage_display {
+                frame.stack().width(width).height(height).show(|frame| {
+                    if let Some((stage_list, stage_revision)) = stage_display {
+                        frame
+                            .viewport("visual-stage", Some(stage_list), stage_revision)
+                            .width(width)
+                            .height(height)
+                            .corner_radii(top_radii)
+                            .show();
+                    }
+                    if !full_scene_post_composited {
+                        if !vfx_takes_over_stage {
                             frame
-                                .viewport("visual-stage", Some(stage_list), stage_revision)
+                                .row()
                                 .width(width)
                                 .height(height)
+                                .bg(palette.curtain_veil())
                                 .corner_radii(top_radii)
-                                .show();
+                                .show(|_| {});
                         }
-                        if !full_scene_post_composited {
-                            if !vfx_takes_over_stage {
-                                frame
-                                    .row()
-                                    .width(width)
-                                    .height(height)
-                                    .bg(palette.curtain_veil())
-                                    .corner_radii(top_radii)
-                                    .show(|_| {});
+                        frame.column().width(width).height(height).show(|frame| {
+                            if curtain.content_parallax_y > 0.0 {
+                                frame.spacer(curtain.content_parallax_y);
                             }
-                            frame
-                                .column()
-                                .width(width)
-                                .height(height)
-                                .show(|frame| {
-                                    if curtain.content_parallax_y > 0.0 {
-                                        frame.spacer(curtain.content_parallax_y);
-                                    }
-                                    let prev_opacity = frame.opacity();
-                                    frame.set_opacity(prev_opacity * curtain.content_opacity);
-                                    lyrics_with_offset(
-                                        app,
-                                        frame,
-                                        app_icons,
-                                        width,
-                                        height,
-                                        fg_offset_y,
-                                        language,
-                                        galleries.current,
-                                        presentation,
-                                    );
-                                    frame.set_opacity(prev_opacity);
-                                });
-                        }
-                    });
+                            let prev_opacity = frame.opacity();
+                            frame.set_opacity(prev_opacity * curtain.content_opacity);
+                            lyrics_with_offset(
+                                app,
+                                frame,
+                                app_icons,
+                                width,
+                                height,
+                                fg_offset_y,
+                                language,
+                                galleries.current,
+                                presentation,
+                            );
+                            frame.set_opacity(prev_opacity);
+                        });
+                    }
+                });
             },
         );
 

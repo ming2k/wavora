@@ -140,27 +140,54 @@ pub(super) fn home(
                 .gap(space::XXL)
                 .cross(Align::Stretch)
                 .show(|frame| {
-                // Section 1: "For you today" — fixed Daily Mix + Quick Actions.
-                frame
-                    .column()
-                    .gap(space::MD)
-                    .cross(Align::Stretch)
-                    .show(|frame| {
-                        kit::section_header(
-                            frame,
-                            "home-for-you",
-                            text(language, Key::ForYou),
-                            None,
-                        );
-                        if content_width >= WIDE_HERO_BREAKPOINT {
-                            let hero_width = ((content_width - space::MD) * 0.58).floor();
-                            let actions_width = (content_width - space::MD - hero_width).max(1.0);
-                            frame.row().gap(space::MD).show(|frame| {
+                    // Section 1: "For you today" — fixed Daily Mix + Quick Actions.
+                    frame
+                        .column()
+                        .gap(space::MD)
+                        .cross(Align::Stretch)
+                        .show(|frame| {
+                            kit::section_header(
+                                frame,
+                                "home-for-you",
+                                text(language, Key::ForYou),
+                                None,
+                            );
+                            if content_width >= WIDE_HERO_BREAKPOINT {
+                                let hero_width = ((content_width - space::MD) * 0.58).floor();
+                                let actions_width =
+                                    (content_width - space::MD - hero_width).max(1.0);
+                                frame.row().gap(space::MD).show(|frame| {
+                                    if let Some(act) = daily_mix_hero(
+                                        frame,
+                                        app_icons,
+                                        hero_width,
+                                        HERO_HEIGHT,
+                                        &daily_summary,
+                                        daily_playing,
+                                        language,
+                                        galleries,
+                                    ) {
+                                        action = Some(act);
+                                    }
+                                    if let Some(act) = quick_actions_stack(
+                                        frame,
+                                        app_icons,
+                                        actions_width,
+                                        continue_preview.as_ref(),
+                                        favorite_count,
+                                        total_tracks,
+                                        language,
+                                        galleries,
+                                    ) {
+                                        action = Some(act);
+                                    }
+                                });
+                            } else {
                                 if let Some(act) = daily_mix_hero(
                                     frame,
                                     app_icons,
-                                    hero_width,
-                                    HERO_HEIGHT,
+                                    content_width,
+                                    176.0,
                                     &daily_summary,
                                     daily_playing,
                                     language,
@@ -171,7 +198,7 @@ pub(super) fn home(
                                 if let Some(act) = quick_actions_stack(
                                     frame,
                                     app_icons,
-                                    actions_width,
+                                    content_width,
                                     continue_preview.as_ref(),
                                     favorite_count,
                                     total_tracks,
@@ -180,147 +207,121 @@ pub(super) fn home(
                                 ) {
                                     action = Some(act);
                                 }
+                            }
+                        });
+
+                    // Section 2: "Recently played" — compact 2-column track grid.
+                    if !recent_items.is_empty() {
+                        frame
+                            .column()
+                            .gap(space::MD)
+                            .cross(Align::Stretch)
+                            .show(|frame| {
+                                if kit::section_header(
+                                    frame,
+                                    "home-recent-all",
+                                    text(language, Key::RecentlyPlayed),
+                                    Some(text(language, Key::SeeAll)),
+                                ) {
+                                    action = Some(HomeAction::OpenRecent);
+                                }
+                                let (clicked, ctx) = track_grid(
+                                    frame,
+                                    app_icons,
+                                    "home-recent",
+                                    &recent_items,
+                                    content_width,
+                                    is_playing,
+                                    galleries,
+                                );
+                                if let Some(item) = clicked {
+                                    action = Some(if item.active {
+                                        HomeAction::TogglePlayback
+                                    } else {
+                                        HomeAction::PlayRecent(item.source_index)
+                                    });
+                                }
+                                if ctx.is_some() {
+                                    context_menu = ctx;
+                                }
                             });
-                        } else {
-                            if let Some(act) = daily_mix_hero(
-                                frame,
-                                app_icons,
-                                content_width,
-                                176.0,
-                                &daily_summary,
-                                daily_playing,
-                                language,
-                                galleries,
-                            ) {
-                                action = Some(act);
-                            }
-                            if let Some(act) = quick_actions_stack(
-                                frame,
-                                app_icons,
-                                content_width,
-                                continue_preview.as_ref(),
-                                favorite_count,
-                                total_tracks,
-                                language,
-                                galleries,
-                            ) {
-                                action = Some(act);
-                            }
-                        }
-                    });
+                    }
 
-                // Section 2: "Recently played" — compact 2-column track grid.
-                if !recent_items.is_empty() {
-                    frame
-                        .column()
-                        .gap(space::MD)
-                        .cross(Align::Stretch)
-                        .show(|frame| {
-                            if kit::section_header(
-                                frame,
-                                "home-recent-all",
-                                text(language, Key::RecentlyPlayed),
-                                Some(text(language, Key::SeeAll)),
-                            ) {
-                                action = Some(HomeAction::OpenRecent);
-                            }
-                            let (clicked, ctx) = track_grid(
-                                frame,
-                                app_icons,
-                                "home-recent",
-                                &recent_items,
-                                content_width,
-                                is_playing,
-                                galleries,
-                            );
-                            if let Some(item) = clicked {
-                                action = Some(if item.active {
-                                    HomeAction::TogglePlayback
-                                } else {
-                                    HomeAction::PlayRecent(item.source_index)
-                                });
-                            }
-                            if ctx.is_some() {
-                                context_menu = ctx;
-                            }
-                        });
-                }
+                    // Section 3: "Most played" (play_count >= 2) or deduplicated
+                    // "Today's picks" fallback while the user has no repeat plays yet.
+                    if !most_played_items.is_empty() {
+                        frame
+                            .column()
+                            .gap(space::MD)
+                            .cross(Align::Stretch)
+                            .show(|frame| {
+                                if kit::section_header(
+                                    frame,
+                                    "home-most-played-all",
+                                    text(language, Key::MostPlayed),
+                                    Some(text(language, Key::PlayAll)),
+                                ) {
+                                    action = Some(HomeAction::PlayMostPlayed(0));
+                                }
+                                let (clicked, ctx) = track_grid(
+                                    frame,
+                                    app_icons,
+                                    "home-most-played",
+                                    &most_played_items,
+                                    content_width,
+                                    is_playing,
+                                    galleries,
+                                );
+                                if let Some(item) = clicked {
+                                    action = Some(if item.active {
+                                        HomeAction::TogglePlayback
+                                    } else {
+                                        HomeAction::PlayMostPlayed(item.source_index)
+                                    });
+                                }
+                                if ctx.is_some() {
+                                    context_menu = ctx;
+                                }
+                            });
+                    } else if !daily_summary.tracks.is_empty() {
+                        frame
+                            .column()
+                            .gap(space::MD)
+                            .cross(Align::Stretch)
+                            .show(|frame| {
+                                if kit::section_header(
+                                    frame,
+                                    "home-todays-picks-all",
+                                    text(language, Key::TodaysPicks),
+                                    Some(text(language, Key::PlayAll)),
+                                ) {
+                                    action = Some(HomeAction::PlayDailyMix(0));
+                                }
+                                let (clicked, ctx) = track_grid(
+                                    frame,
+                                    app_icons,
+                                    "home-daily",
+                                    &daily_summary.tracks,
+                                    content_width,
+                                    is_playing,
+                                    galleries,
+                                );
+                                if let Some(item) = clicked {
+                                    action = Some(if item.active {
+                                        HomeAction::TogglePlayback
+                                    } else {
+                                        HomeAction::PlayDailyMix(item.source_index)
+                                    });
+                                }
+                                if ctx.is_some() {
+                                    context_menu = ctx;
+                                }
+                            });
+                    }
 
-                // Section 3: "Most played" (play_count >= 2) or deduplicated
-                // "Today's picks" fallback while the user has no repeat plays yet.
-                if !most_played_items.is_empty() {
-                    frame
-                        .column()
-                        .gap(space::MD)
-                        .cross(Align::Stretch)
-                        .show(|frame| {
-                            if kit::section_header(
-                                frame,
-                                "home-most-played-all",
-                                text(language, Key::MostPlayed),
-                                Some(text(language, Key::PlayAll)),
-                            ) {
-                                action = Some(HomeAction::PlayMostPlayed(0));
-                            }
-                            let (clicked, ctx) = track_grid(
-                                frame,
-                                app_icons,
-                                "home-most-played",
-                                &most_played_items,
-                                content_width,
-                                is_playing,
-                                galleries,
-                            );
-                            if let Some(item) = clicked {
-                                action = Some(if item.active {
-                                    HomeAction::TogglePlayback
-                                } else {
-                                    HomeAction::PlayMostPlayed(item.source_index)
-                                });
-                            }
-                            if ctx.is_some() {
-                                context_menu = ctx;
-                            }
-                        });
-                } else if !daily_summary.tracks.is_empty() {
-                    frame
-                        .column()
-                        .gap(space::MD)
-                        .cross(Align::Stretch)
-                        .show(|frame| {
-                            if kit::section_header(
-                                frame,
-                                "home-todays-picks-all",
-                                text(language, Key::TodaysPicks),
-                                Some(text(language, Key::PlayAll)),
-                            ) {
-                                action = Some(HomeAction::PlayDailyMix(0));
-                            }
-                            let (clicked, ctx) = track_grid(
-                                frame,
-                                app_icons,
-                                "home-daily",
-                                &daily_summary.tracks,
-                                content_width,
-                                is_playing,
-                                galleries,
-                            );
-                            if let Some(item) = clicked {
-                                action = Some(if item.active {
-                                    HomeAction::TogglePlayback
-                                } else {
-                                    HomeAction::PlayDailyMix(item.source_index)
-                                });
-                            }
-                            if ctx.is_some() {
-                                context_menu = ctx;
-                            }
-                        });
-                }
-
-                frame.spacer(space::LG);
-            });
-    });
+                    frame.spacer(space::LG);
+                });
+        });
 
     if let Some((track_id, anchor)) = context_menu {
         crate::ui::menu_ui::open_track_row_menu(app, frame, track_id, anchor);

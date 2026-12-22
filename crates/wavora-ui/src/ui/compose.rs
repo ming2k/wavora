@@ -165,93 +165,93 @@ where
             left: 0.0,
         })
         .show(|frame| {
-        if opts.show_header {
-            let header_theme = frame.theme().with_fg(p.text_tertiary);
-            frame
-                .row()
-                .width(row_width)
-                .height(30.0)
-                .gap(space::LG)
-                .padding_xy(space::MD, 0.0)
-                .items_center()
-                .show(|frame| {
-                    with_theme(frame, header_theme, |frame| {
-                        for (column, &col_width) in columns.iter().zip(&col_widths) {
+            if opts.show_header {
+                let header_theme = frame.theme().with_fg(p.text_tertiary);
+                frame
+                    .row()
+                    .width(row_width)
+                    .height(30.0)
+                    .gap(space::LG)
+                    .padding_xy(space::MD, 0.0)
+                    .items_center()
+                    .show(|frame| {
+                        with_theme(frame, header_theme, |frame| {
+                            for (column, &col_width) in columns.iter().zip(&col_widths) {
+                                frame.row().width(col_width).items_center().show(|frame| {
+                                    frame
+                                        .text(column.title)
+                                        .width(col_width)
+                                        .max_width(col_width)
+                                        .size(type_scale::CAPTION)
+                                        .weight(600.0)
+                                        .ellipsis()
+                                        .show();
+                                });
+                            }
+                        });
+                    });
+            }
+            if row_count > 0 && start_row > 0 {
+                let top_spacer = start_row as f32 * row_step - gap;
+                if top_spacer > 0.0 {
+                    frame.spacer(top_spacer);
+                }
+            }
+            let row_id = format!("{id}-row");
+            for row in start_row..end_row {
+                let selected = row_selected(row);
+                frame.push_id_int(i64::try_from(row).unwrap_or(i64::MAX));
+                let (response, ()) = frame
+                    .row()
+                    .id(&row_id)
+                    .width(row_width)
+                    .height(row_height)
+                    .gap(space::LG)
+                    .padding_xy(space::MD, 0.0)
+                    .items_center()
+                    .bg(if selected {
+                        p.surface_selected
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .corner_radii(radius::MD)
+                    .show(|frame| {
+                        for (column_index, &col_width) in col_widths.iter().enumerate() {
+                            let text = cell(row, column_index);
                             frame.row().width(col_width).items_center().show(|frame| {
+                                let color = match (selected, column_index) {
+                                    (true, 0) => p.accent_ink,
+                                    (_, 0) => p.text,
+                                    _ => p.text_secondary,
+                                };
                                 frame
-                                    .text(column.title)
+                                    .text(&text)
                                     .width(col_width)
                                     .max_width(col_width)
-                                    .size(type_scale::CAPTION)
-                                    .weight(600.0)
+                                    .size(type_scale::LABEL)
+                                    .weight(if column_index == 0 { 550.0 } else { 400.0 })
+                                    .color(color)
                                     .ellipsis()
                                     .show();
                             });
                         }
                     });
-                });
-        }
-        if row_count > 0 && start_row > 0 {
-            let top_spacer = start_row as f32 * row_step - gap;
-            if top_spacer > 0.0 {
-                frame.spacer(top_spacer);
+                if response.clicked {
+                    result.clicked = true;
+                    result.selected = Some(row);
+                }
+                if response.right_clicked {
+                    result.context_row = Some((row, response.rect));
+                }
+                frame.pop_id();
             }
-        }
-        let row_id = format!("{id}-row");
-        for row in start_row..end_row {
-            let selected = row_selected(row);
-            frame.push_id_int(i64::try_from(row).unwrap_or(i64::MAX));
-            let (response, ()) = frame
-                .row()
-                .id(&row_id)
-                .width(row_width)
-                .height(row_height)
-                .gap(space::LG)
-                .padding_xy(space::MD, 0.0)
-                .items_center()
-                .bg(if selected {
-                    p.surface_selected
-                } else {
-                    Color::TRANSPARENT
-                })
-                .corner_radii(radius::MD)
-                .show(|frame| {
-                    for (column_index, &col_width) in col_widths.iter().enumerate() {
-                        let text = cell(row, column_index);
-                        frame.row().width(col_width).items_center().show(|frame| {
-                            let color = match (selected, column_index) {
-                                (true, 0) => p.accent_ink,
-                                (_, 0) => p.text,
-                                _ => p.text_secondary,
-                            };
-                            frame
-                                .text(&text)
-                                .width(col_width)
-                                .max_width(col_width)
-                                .size(type_scale::LABEL)
-                                .weight(if column_index == 0 { 550.0 } else { 400.0 })
-                                .color(color)
-                                .ellipsis()
-                                .show();
-                        });
-                    }
-                });
-            if response.clicked {
-                result.clicked = true;
-                result.selected = Some(row);
+            if row_count > 0 && end_row < row_count {
+                let bottom_spacer = (row_count - end_row) as f32 * row_step - gap;
+                if bottom_spacer > 0.0 {
+                    frame.spacer(bottom_spacer);
+                }
             }
-            if response.right_clicked {
-                result.context_row = Some((row, response.rect));
-            }
-            frame.pop_id();
-        }
-        if row_count > 0 && end_row < row_count {
-            let bottom_spacer = (row_count - end_row) as f32 * row_step - gap;
-            if bottom_spacer > 0.0 {
-                frame.spacer(bottom_spacer);
-            }
-        }
-    });
+        });
     result
 }
 

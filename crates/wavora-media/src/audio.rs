@@ -60,7 +60,11 @@ impl OutputTransportProfile {
     /// Resolves the transport profile from `PipeWire` sink metadata
     /// (`device.api`, `api.bluez5.codec`, `node.name`).
     #[must_use]
-    pub fn detect(device_api: Option<&str>, bluez_codec: Option<&str>, node_name: Option<&str>) -> Self {
+    pub fn detect(
+        device_api: Option<&str>,
+        bluez_codec: Option<&str>,
+        node_name: Option<&str>,
+    ) -> Self {
         let is_bluez = device_api == Some("bluez5")
             || node_name.is_some_and(|n| n.starts_with("bluez_output."));
         if is_bluez {
@@ -689,9 +693,7 @@ fn audio_worker(
             Ok(AudioCommand::SetStretchMode(mode)) => {
                 stretch_mode = mode;
                 if let Some(active) = playback.as_ref() {
-                    active
-                        .stretch_mode
-                        .store(mode.to_u8(), Ordering::Relaxed);
+                    active.stretch_mode.store(mode.to_u8(), Ordering::Relaxed);
                 }
             }
             Ok(AudioCommand::SetEffects(next_effects)) => {
@@ -792,7 +794,9 @@ fn audio_worker(
                         active.refresh_sink_latency();
                     }
                     gst::MessageView::StateChanged(sc)
-                        if sc.src().is_some_and(|s| s == active.pipeline.upcast_ref::<gst::Object>())
+                        if sc
+                            .src()
+                            .is_some_and(|s| s == active.pipeline.upcast_ref::<gst::Object>())
                             && sc.current() == gst::State::Playing =>
                     {
                         active.refresh_sink_latency();
@@ -1184,9 +1188,7 @@ impl Playback {
         let volume_element = make_element("volume", "wavora-volume")?;
         volume_element.set_property("volume", f64::from(volume));
         let sink = build_audio_sink()?;
-        let is_pipewire_sink = sink
-            .factory()
-            .is_some_and(|f| f.name() == "pipewiresink");
+        let is_pipewire_sink = sink.factory().is_some_and(|f| f.name() == "pipewiresink");
         let pipeline = gst::Pipeline::with_name("wavora-playback");
         pipeline
             .add_many([
@@ -1299,10 +1301,7 @@ impl Playback {
         })
     }
 
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss
-    )]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn analysis_at(&mut self, position_ms: u64, av_sync_offset_ms: i32) -> Option<AudioFeatures> {
         const MAX_PENDING_ANALYSIS_FRAMES: usize = 128;
         while let Ok(frame) = self.analysis.try_recv() {
@@ -1318,8 +1317,8 @@ impl Playback {
             }
         }
 
-        let speed = f32::from_bits(self.speed_bits.load(Ordering::Relaxed))
-            .clamp(MIN_SPEED, MAX_SPEED);
+        let speed =
+            f32::from_bits(self.speed_bits.load(Ordering::Relaxed)).clamp(MIN_SPEED, MAX_SPEED);
         // Strictly causal by default (0 ms speculative lead): visuals must never
         // precede audible sound, as human perception (ITU-R BT.1359) strongly
         // rejects visual-before-audio causality violations. Positive
@@ -2127,10 +2126,7 @@ mod tests {
         cut.equalizer.set_preamp(-12.0);
         let cut_rms = measure_max_rms(cut);
 
-        assert!(
-            flat_rms > 0.1,
-            "expected audible flat RMS, got {flat_rms}"
-        );
+        assert!(flat_rms > 0.1, "expected audible flat RMS, got {flat_rms}");
         assert!(
             cut_rms < flat_rms * 0.5,
             "expected -12 dB preamp to attenuate analyzed RMS (flat={flat_rms}, cut={cut_rms})"
@@ -2262,7 +2258,8 @@ mod tests {
         ]"#;
 
         // Own PID on BlueZ5 SBC: 164.854 ms + 21.333 ms + 100 ms + 35 ms = 321.187 ms -> rounds cleanly to 320 ms.
-        let (own_ns, own_snap) = parse_pipewire_dump_latency(dump, 4242).expect("own stream latency");
+        let (own_ns, own_snap) =
+            parse_pipewire_dump_latency(dump, 4242).expect("own stream latency");
         assert_eq!(own_snap.profile, OutputTransportProfile::BluetoothSbc);
         assert_eq!(own_ns, 320_000_000);
         assert_eq!(own_snap.total_ms, 320);

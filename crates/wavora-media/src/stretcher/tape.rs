@@ -230,7 +230,8 @@ impl TapeResampler {
             return;
         }
         // Place Butterworth cutoff at 0.44 * sr / speed to suppress aliasing.
-        let cutoff = (0.44 * self.sample_rate / f64::from(speed)).clamp(1_000.0, self.sample_rate * 0.46);
+        let cutoff =
+            (0.44 * self.sample_rate / f64::from(speed)).clamp(1_000.0, self.sample_rate * 0.46);
         let w0 = F64_TAU * cutoff / self.sample_rate;
         let cos_w0 = w0.cos();
         let sin_w0 = w0.sin();

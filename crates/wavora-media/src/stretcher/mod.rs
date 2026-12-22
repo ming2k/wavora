@@ -49,9 +49,15 @@ enum Engine {
 impl Engine {
     fn new(mode: TimeStretchMode, sample_rate: u32, channels: usize) -> Self {
         match mode {
-            TimeStretchMode::Music => Self::Music(Box::new(PhaseVocoder::new(sample_rate, channels))),
-            TimeStretchMode::Speech => Self::Speech(Box::new(PyramidWsola::new(sample_rate, channels))),
-            TimeStretchMode::Tape => Self::Tape(Box::new(TapeResampler::new(sample_rate, channels))),
+            TimeStretchMode::Music => {
+                Self::Music(Box::new(PhaseVocoder::new(sample_rate, channels)))
+            }
+            TimeStretchMode::Speech => {
+                Self::Speech(Box::new(PyramidWsola::new(sample_rate, channels)))
+            }
+            TimeStretchMode::Tape => {
+                Self::Tape(Box::new(TapeResampler::new(sample_rate, channels)))
+            }
         }
     }
 
@@ -90,11 +96,7 @@ impl Engine {
         }
     }
 
-    fn drain_for_passthrough(
-        &mut self,
-        xfade_tail: &mut Vec<f32>,
-        passthrough_out: &mut Vec<f32>,
-    ) {
+    fn drain_for_passthrough(&mut self, xfade_tail: &mut Vec<f32>, passthrough_out: &mut Vec<f32>) {
         match self {
             Self::Music(e) => e.drain_for_passthrough(xfade_tail, passthrough_out),
             Self::Speech(e) => e.drain_for_passthrough(xfade_tail, passthrough_out),
@@ -275,8 +277,11 @@ impl TimeStretcher {
         self.current_speed = cur;
 
         let clarity_enabled = self.mode != TimeStretchMode::Tape;
-        self.clarity
-            .process(&mut output[out_start..], self.current_speed, clarity_enabled);
+        self.clarity.process(
+            &mut output[out_start..],
+            self.current_speed,
+            clarity_enabled,
+        );
         self.apply_crossfade_if_pending(&mut output[out_start..]);
 
         // If the user returned to 1.0x and the speed ramp has settled, drain
@@ -301,8 +306,11 @@ impl TimeStretcher {
             let out_start = output.len();
             self.engine.flush(output, self.current_speed);
             let clarity_enabled = self.mode != TimeStretchMode::Tape;
-            self.clarity
-                .process(&mut output[out_start..], self.current_speed, clarity_enabled);
+            self.clarity.process(
+                &mut output[out_start..],
+                self.current_speed,
+                clarity_enabled,
+            );
             self.apply_crossfade_if_pending(&mut output[out_start..]);
         }
         self.clarity.reset();
@@ -501,7 +509,10 @@ mod tests {
                 stretcher.process(chunk, &mut output);
             }
             stretcher.flush(&mut output);
-            assert!(!output.is_empty(), "mode {mode:?} produced empty 192kHz output");
+            assert!(
+                !output.is_empty(),
+                "mode {mode:?} produced empty 192kHz output"
+            );
             assert!(
                 output.iter().all(|v| v.is_finite()),
                 "mode {mode:?} produced non-finite samples at 192kHz"
@@ -570,7 +581,10 @@ mod tests {
     fn rms_loudness_stays_consistent_across_speeds_and_modes() {
         let rate = 48_000_u32;
         let input = sine_stereo(rate, 440.0, rate as usize * 2);
-        let in_rms = (input.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>()
+        let in_rms = (input
+            .iter()
+            .map(|&v| f64::from(v) * f64::from(v))
+            .sum::<f64>()
             / input.len() as f64)
             .sqrt();
 
@@ -585,7 +599,10 @@ mod tests {
                 s.flush(&mut output);
                 // Measure steady-state middle half.
                 let mid = &output[output.len() / 4..(output.len() * 3) / 4];
-                let out_rms = (mid.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>()
+                let out_rms = (mid
+                    .iter()
+                    .map(|&v| f64::from(v) * f64::from(v))
+                    .sum::<f64>()
                     / mid.len().max(1) as f64)
                     .sqrt();
                 let diff_db = 20.0 * (out_rms / in_rms.max(1e-12)).log10();

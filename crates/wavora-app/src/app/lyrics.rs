@@ -189,9 +189,9 @@ impl App {
         }
         // Convert wall-clock Eye-Voice Span anticipation into source timeline ms
         // so the scroll spring always begins ~220 ms of real time before onset.
-        let scaled_anticipation_ms =
-            ((Self::ANTICIPATION_MS as f64) * f64::from(self.playback_speed.as_f32())).round()
-                as u64;
+        let scaled_anticipation_ms = ((Self::ANTICIPATION_MS as f64)
+            * f64::from(self.playback_speed.as_f32()))
+        .round() as u64;
         let lookahead_ms = position_ms.saturating_add(scaled_anticipation_ms);
         let cutoff = doc.cues.partition_point(|cue| {
             cue.start_ms.saturating_add_signed(doc.offset_ms) <= lookahead_ms

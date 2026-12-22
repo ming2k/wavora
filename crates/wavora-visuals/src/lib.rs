@@ -34,9 +34,9 @@ use crate::target::PaintTarget;
 use optics_gfx::Device;
 use std::ffi::c_void;
 use std::sync::{Arc, RwLock};
+use wavora_audio_analysis::AudioFeatures;
 #[cfg(test)]
 use wavora_audio_analysis::SPECTRUM_BANDS;
-use wavora_audio_analysis::AudioFeatures;
 
 /// Limit the envelope response to 33 ms during a stall so a late frame
 /// cannot push every meter to its peak. Motion uses elapsed time.
@@ -526,7 +526,7 @@ impl VisualRenderer {
         } else {
             self.stage_material.clear();
             self.cached_stage = None;
-        self.cached_scene = None;
+            self.cached_scene = None;
             self.last_stage_size = None;
         }
     }
@@ -754,14 +754,7 @@ impl VisualRenderer {
             artwork.map(|(ptr, _)| ptr),
         )?;
         let encoder = optics_gfx::Encoder::new().ok()?;
-        crate::target::draw_raw_image(
-            &encoder,
-            raw_img,
-            0.0,
-            0.0,
-            logical_size.0,
-            logical_size.1,
-        );
+        crate::target::draw_raw_image(&encoder, raw_img, 0.0, 0.0, logical_size.0, logical_size.1);
         let list = encoder.finish().ok()?;
         self.cached_stage = Some(list);
         self.stage_revision = self.stage_revision.wrapping_add(1).max(1);

@@ -1857,7 +1857,9 @@ mod hot_scan_tests {
             acoustic_fingerprint: Some(AcousticFingerprint::from_parts(1, vec![6; 200])),
         });
         cache.remove_dir_prefix(Path::new("/music/Album"));
-        assert!(cached_audio_evidence(&cache, Path::new("/music/Album/01.flac"), observed).is_none());
+        assert!(
+            cached_audio_evidence(&cache, Path::new("/music/Album/01.flac"), observed).is_none()
+        );
         assert!(
             cached_audio_evidence(&cache, Path::new("/music/Album2/01.flac"), sibling_id).is_some()
         );
