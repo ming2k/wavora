@@ -66,54 +66,48 @@ pub(super) fn folders(
             }
         },
     );
-    frame.size_next(width, (height - 72.0).max(80.0));
-    frame.scroll("folders-scroll", |frame| {
-        frame
-            .column()
-            .width(width - space::SM)
-            .gap(space::LG)
-            .cross(Align::Stretch)
-            .show(|frame| {
-                library_stats(app, frame, app_icons, width - space::SM, language);
-                folder_list(app, frame, app_icons, language);
-                scan_settings(app, frame, app_icons, language);
-                kit::card(frame, |frame| {
-                    frame.row().gap(space::SM).items_center().show(|frame| {
-                        kit::glyph(
-                            frame,
-                            app_icons.get(Glyph::Waveform),
-                            icon_size::MD,
-                            p.text_secondary,
-                        );
-                        kit::text(
-                            frame,
-                            text(language, Key::SupportedFormats),
-                            type_scale::LABEL,
-                            p.text_secondary,
-                        );
-                        kit::fill(frame);
-                        for format in FORMATS {
-                            kit::chip(frame, format, None, p.text_secondary, p.surface_sunken);
-                        }
-                    });
-                    frame.row().gap(space::SM).items_center().show(|frame| {
-                        kit::glyph(
-                            frame,
-                            app_icons.get(Glyph::Drive),
-                            icon_size::MD,
-                            p.text_secondary,
-                        );
-                        frame
-                            .text(text(language, Key::PrivacyGuarantee))
-                            .size(type_scale::LABEL)
-                            .color(p.text_secondary)
-                            .wrap(true)
-                            .max_width((width - 120.0).max(200.0))
-                            .show();
+    let _ = height;
+    let inner_width = (width - CONTENT_PAD).max(280.0);
+    frame
+        .scroll_area("folders-scroll")
+        .width(width)
+        .flex(1.0)
+        .padding_insets(Insets {
+            top: 0.0,
+            right: CONTENT_PAD,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .show(|frame| {
+            frame
+                .column()
+                .width(inner_width)
+                .gap(space::LG)
+                .cross(Align::Stretch)
+                .show(|frame| {
+                    library_stats(app, frame, app_icons, inner_width, language);
+                    folder_list(app, frame, app_icons, language);
+                    scan_settings(app, frame, app_icons, language);
+                    kit::card(frame, |frame| {
+                        format_chips(frame, app_icons, language);
+                        frame.row().gap(space::SM).items_center().show(|frame| {
+                            kit::glyph(
+                                frame,
+                                app_icons.get(Glyph::Drive),
+                                icon_size::MD,
+                                p.text_secondary,
+                            );
+                            frame
+                                .text(text(language, Key::PrivacyGuarantee))
+                                .size(type_scale::LABEL)
+                                .color(p.text_secondary)
+                                .wrap(true)
+                                .max_width((width - 120.0).max(200.0))
+                                .show();
+                        });
                     });
                 });
-            });
-    });
+        });
 }
 
 fn library_stats(
@@ -148,7 +142,7 @@ fn library_stats(
                     .width(tile)
                     .gap(space::XS)
                     .padding(space::LG)
-                    .bg(p.surface_sunken)
+                    .bg(p.surface_control)
                     .corner_radii(radius::LG)
                     .show(|frame| {
                         kit::glyph(frame, app_icons.get(*glyph), icon_size::MD, p.accent_ink);
@@ -167,9 +161,6 @@ fn library_stats(
 
 fn folder_list(app: &mut App, frame: &mut Frame, app_icons: &Icons, language: Language) {
     let p = palette();
-    let roots: Vec<std::path::PathBuf> = app.library_roots().to_vec();
-    let mut to_remove = None;
-    let mut copied = None;
     kit::card(frame, |frame| {
         frame
             .text(text(language, Key::MonitoredFolders))
@@ -177,81 +168,113 @@ fn folder_list(app: &mut App, frame: &mut Frame, app_icons: &Icons, language: La
             .weight(650.0)
             .color(p.text)
             .show();
-        if roots.is_empty() {
-            kit::text(
-                frame,
-                text(language, Key::NoMusicFolder),
-                type_scale::LABEL,
-                p.text_secondary,
-            );
-        }
-        for (index, root) in roots.iter().enumerate() {
-            frame.push_id_int(index as i64);
-            let path = root.display().to_string();
-            let name = root
-                .file_name()
-                .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
-            frame
-                .row()
-                .height(52.0)
-                .gap(space::MD)
-                .padding_xy(space::SM, 0.0)
-                .items_center()
-                .bg(p.surface_sunken)
-                .corner_radii(radius::MD)
-                .show(|frame| {
+        monitored_folder_rows(app, frame, app_icons, language);
+    });
+}
+
+/// Shared monitored-folder rows with Copy Path and Remove actions, used by both
+/// `Settings → Library` and the standalone `Folders` view.
+pub(super) fn monitored_folder_rows(
+    app: &mut App,
+    frame: &mut Frame,
+    app_icons: &Icons,
+    language: Language,
+) {
+    let p = palette();
+    let roots: Vec<std::path::PathBuf> = app.library_roots().to_vec();
+    let mut to_remove = None;
+    let mut copied = None;
+    if roots.is_empty() {
+        frame
+            .row()
+            .padding_xy(space::MD, space::SM)
+            .items_center()
+            .bg(p.surface_sunken)
+            .corner_radii(radius::MD)
+            .show(|frame| {
+                kit::text(
+                    frame,
+                    text(language, Key::NoMusicFolder),
+                    type_scale::CAPTION,
+                    p.text_secondary,
+                );
+            });
+    } else {
+        frame
+            .column()
+            .gap(space::XXS)
+            .padding(space::XS)
+            .cross(Align::Stretch)
+            .bg(p.surface_sunken)
+            .corner_radii(radius::MD)
+            .show(|frame| {
+                for (index, root) in roots.iter().enumerate() {
+                    frame.push_id_int(index as i64);
+                    let path = root.display().to_string();
+                    let name = root
+                        .file_name()
+                        .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
                     frame
                         .row()
-                        .width(36.0)
-                        .height(36.0)
+                        .height(52.0)
+                        .gap(space::MD)
+                        .padding_xy(space::SM, 0.0)
                         .items_center()
-                        .cross(Align::Center)
-                        .bg(p.accent_soft)
                         .corner_radii(radius::SM)
                         .show(|frame| {
-                            kit::fill(frame);
-                            kit::glyph(
+                            frame
+                                .row()
+                                .width(control::SM)
+                                .height(control::SM)
+                                .items_center()
+                                .cross(Align::Center)
+                                .bg(p.surface_raised)
+                                .corner_radii(radius::SM)
+                                .show(|frame| {
+                                    kit::fill(frame);
+                                    kit::glyph(
+                                        frame,
+                                        app_icons.get(Glyph::Folder),
+                                        icon_size::SM,
+                                        p.text_secondary,
+                                    );
+                                    kit::fill(frame);
+                                });
+                            frame.column().flex(1.0).gap(space::XXS).show(|frame| {
+                                kit::text_strong(frame, &name, type_scale::LABEL, p.text);
+                                kit::text_clip(frame, &path, type_scale::CAPTION, p.text_tertiary);
+                            });
+                            if kit::icon_button(
                                 frame,
-                                app_icons.solid(Glyph::Folder),
-                                icon_size::MD,
-                                p.accent_ink,
-                            );
-                            kit::fill(frame);
+                                "folder-copy",
+                                text(language, Key::CopyPath),
+                                app_icons.get(Glyph::Copy),
+                                control::SM,
+                                icon_size::SM,
+                                Tone::Ghost,
+                            )
+                            .clicked
+                            {
+                                copied = Some(path.clone());
+                            }
+                            if kit::icon_button(
+                                frame,
+                                "folder-remove",
+                                text(language, Key::RemoveFolder),
+                                app_icons.get(Glyph::Trash),
+                                control::SM,
+                                icon_size::SM,
+                                Tone::Ghost,
+                            )
+                            .clicked
+                            {
+                                to_remove = Some(index);
+                            }
                         });
-                    frame.column().flex(1.0).gap(space::XXS).show(|frame| {
-                        kit::text_strong(frame, &name, type_scale::LABEL, p.text);
-                        kit::text_clip(frame, &path, type_scale::CAPTION, p.text_tertiary);
-                    });
-                    if kit::icon_button(
-                        frame,
-                        "folder-copy",
-                        text(language, Key::CopyPath),
-                        app_icons.get(Glyph::Copy),
-                        control::SM,
-                        icon_size::SM,
-                        Tone::Ghost,
-                    )
-                    .clicked
-                    {
-                        copied = Some(path.clone());
-                    }
-                    if kit::icon_button(
-                        frame,
-                        "folder-remove",
-                        text(language, Key::RemoveFolder),
-                        app_icons.get(Glyph::Trash),
-                        control::SM,
-                        icon_size::SM,
-                        Tone::Ghost,
-                    )
-                    .clicked
-                    {
-                        to_remove = Some(index);
-                    }
-                });
-            frame.pop_id();
-        }
-    });
+                    frame.pop_id();
+                }
+            });
+    }
     if let Some(path) = copied {
         frame.copy(&path);
         app.set_toast(text(language, Key::PathCopied).to_string(), false);
@@ -261,6 +284,50 @@ fn folder_list(app: &mut App, frame: &mut Frame, app_icons: &Icons, language: La
     {
         app.set_toast(text(language, Key::FolderRemoved).to_string(), false);
     }
+}
+
+/// Inline pills for every built-in local audio decoder format.
+/// Splits into two balanced rows on narrow viewports so chips never overflow.
+pub(super) fn format_chip_pills(frame: &mut Frame, compact: bool) {
+    let p = palette();
+    if compact {
+        frame.column().gap(space::XS).show(|frame| {
+            for chunk in FORMATS.chunks(3) {
+                frame.row().gap(space::XS).items_center().show(|frame| {
+                    for format in chunk {
+                        kit::chip(frame, format, None, p.text_secondary, p.surface_control);
+                    }
+                });
+            }
+        });
+    } else {
+        frame.row().gap(space::XS).items_center().show(|frame| {
+            for format in FORMATS {
+                kit::chip(frame, format, None, p.text_secondary, p.surface_control);
+            }
+        });
+    }
+}
+
+/// Supported local audio format chips row.
+pub(super) fn format_chips(frame: &mut Frame, app_icons: &Icons, language: Language) {
+    let p = palette();
+    frame.row().gap(space::SM).items_center().show(|frame| {
+        kit::glyph(
+            frame,
+            app_icons.get(Glyph::Waveform),
+            icon_size::MD,
+            p.text_secondary,
+        );
+        kit::text(
+            frame,
+            text(language, Key::SupportedFormats),
+            type_scale::LABEL,
+            p.text_secondary,
+        );
+        kit::fill(frame);
+        format_chip_pills(frame, false);
+    });
 }
 
 fn scan_settings(app: &mut App, frame: &mut Frame, app_icons: &Icons, language: Language) {
@@ -296,7 +363,7 @@ fn scan_settings(app: &mut App, frame: &mut Frame, app_icons: &Icons, language: 
                 ScanPolicy::Startup => 0,
                 ScanPolicy::Manual => 1,
             };
-            if frame.segmented("folders-scan-policy", &mut index, &labels) {
+            if kit::segmented(frame, "folders-scan-policy", &mut index, &labels) {
                 app.set_scan_policy(if index == 1 {
                     ScanPolicy::Manual
                 } else {

@@ -624,6 +624,17 @@ pub fn parse_ttml(xml: &str) -> Result<LyricsDocument, LyricsValidationError> {
     Ok(doc)
 }
 
+/// Returns `true` if a local `.ttml` sidecar file exists beside `uri`.
+#[must_use]
+pub fn has_sidecar_lyrics(uri: &str) -> bool {
+    let Some(audio_path) = file_uri_to_path(uri) else {
+        return false;
+    };
+    lyric_sidecar_paths(&audio_path)
+        .into_iter()
+        .any(|candidate| candidate.is_file())
+}
+
 /// Loads the first existing TTML sidecar using the documented precedence.
 ///
 /// The collision-safe `<audio-filename>.ttml` name wins over the

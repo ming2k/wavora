@@ -1,7 +1,15 @@
 //! Domain types shared by Wavora's application and media layers.
 
+pub mod effects;
+
+pub use effects::{
+    AudioEffects, DEFAULT_STEREO_WIDTH, EQ_BAND_COUNT, EQ_BAND_FREQUENCIES, EQ_BAND_LABELS,
+    EQ_MAX_GAIN_DB, EQ_MIN_GAIN_DB, EqualizerPreset, EqualizerSettings, MAX_STEREO_WIDTH,
+    MIN_STEREO_WIDTH,
+};
+
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -81,16 +89,6 @@ pub struct Playlist {
     pub system_kind: Option<String>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
-}
-
-/// A decoded/encoded cover thumbnail stored alongside a track in the catalog.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArtworkThumbnail {
-    pub hash: [u8; 32],
-    pub mime_type: String,
-    pub width: u32,
-    pub height: u32,
-    pub data: Box<[u8]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -248,6 +246,50 @@ impl std::fmt::Display for PlaybackSpeed {
     }
 }
 
+/// Acoustic algorithm used when playing back at non-unity speed.
+///
+/// Each mode optimizes for a distinct listening intent:
+/// - [`Self::Music`]: stereo phase-locked frequency-domain vocoder with
+///   transient phase reset — preserves polyphonic harmony, percussive attacks,
+///   and stereo imaging.
+/// - [`Self::Speech`]: coarse-to-fine pyramid WSOLA — low-latency time-domain
+///   stretching that preserves vocal formants and spoken intelligibility.
+/// - [`Self::Tape`]: windowed-sinc varispeed resampling — couples pitch and
+///   tempo like analog tape with zero time-stretching artifacts.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "kebab-case")]
+pub enum TimeStretchMode {
+    #[default]
+    Music,
+    Speech,
+    Tape,
+}
+
+impl TimeStretchMode {
+    /// All modes in UI display order.
+    pub const ALL: [Self; 3] = [Self::Music, Self::Speech, Self::Tape];
+
+    /// Compact discriminant for lock-free atomic propagation to the audio thread.
+    #[must_use]
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Music => 0,
+            Self::Speech => 1,
+            Self::Tape => 2,
+        }
+    }
+
+    /// Reconstructs a mode from [`Self::to_u8`], defaulting to [`Self::Music`].
+    #[must_use]
+    pub const fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::Speech,
+            2 => Self::Tape,
+            _ => Self::Music,
+        }
+    }
+}
+
 /// An ordered playback context with repeat-one and shuffle-cycle semantics.
 ///
 /// Shuffle visits every other queue position before starting another cycle.
@@ -255,10 +297,12 @@ impl std::fmt::Display for PlaybackSpeed {
 /// distinct entries and Previous follows the order the listener heard.
 #[derive(Debug, Clone)]
 pub struct PlaybackQueue {
+    playlist_entries: Option<Vec<i64>>,
     entries: Vec<TrackId>,
     cursor: Option<usize>,
     shuffle_remaining: Vec<usize>,
     shuffle_history: Vec<usize>,
+    played_history: Vec<usize>,
     random_state: u64,
 }
 
@@ -275,14 +319,18 @@ impl PlaybackQueue {
 
     #[must_use]
     pub fn with_seed(entries: Vec<TrackId>, cursor: Option<usize>, seed: u64) -> Self {
+        let initial_cursor = cursor.unwrap_or_default();
+        let resolved_cursor = (initial_cursor < entries.len()).then_some(initial_cursor);
         let mut queue = Self {
+            playlist_entries: None,
             entries,
-            cursor: None,
+            cursor: resolved_cursor,
             shuffle_remaining: Vec::new(),
             shuffle_history: Vec::new(),
+            played_history: Vec::new(),
             random_state: seed.max(1),
         };
-        queue.select(cursor.unwrap_or_default());
+        queue.reset_shuffle_cycle();
         queue
     }
 
@@ -302,15 +350,169 @@ impl PlaybackQueue {
             .and_then(|index| self.entries.get(index).copied())
     }
 
-    pub fn replace(&mut self, entries: Vec<TrackId>, preferred: Option<TrackId>) {
-        let cursor = preferred.and_then(|id| entries.iter().position(|candidate| *candidate == id));
+    /// Reconciles the queue against an updated entry list while preserving the
+    /// existing shuffle order for surviving tracks. Returns `true` when the
+    /// queue entries or cursor actually changed.
+    pub fn replace(&mut self, entries: Vec<TrackId>, preferred: Option<TrackId>) -> bool {
+        self.playlist_entries = None;
+        let new_cursor = preferred
+            .and_then(|id| entries.iter().position(|candidate| *candidate == id))
+            .or_else(|| (!entries.is_empty()).then_some(0));
+
+        if self.entries == entries && self.cursor == new_cursor {
+            return false;
+        }
+
+        if self.entries.is_empty() || entries.is_empty() {
+            self.entries = entries;
+            self.cursor = new_cursor;
+            self.played_history.clear();
+            self.reset_shuffle_cycle();
+            return true;
+        }
+
+        let mut new_positions: HashMap<TrackId, VecDeque<usize>> =
+            HashMap::with_capacity(entries.len());
+        for (index, &track_id) in entries.iter().enumerate() {
+            new_positions.entry(track_id).or_default().push_back(index);
+        }
+
+        let mut old_to_new: Vec<Option<usize>> = Vec::with_capacity(self.entries.len());
+        for &track_id in &self.entries {
+            let mapped = new_positions
+                .get_mut(&track_id)
+                .and_then(VecDeque::pop_front);
+            old_to_new.push(mapped);
+        }
+
+        self.remap(entries, new_cursor, &old_to_new);
+        true
+    }
+
+    /// Builds a playlist queue with stable identities for repeated songs.
+    #[must_use]
+    pub fn from_playlist(items: Vec<(i64, TrackId)>, cursor: usize) -> Self {
+        let (ids, tracks) = items.into_iter().unzip();
+        let mut queue = Self::new(tracks, Some(cursor));
+        queue.playlist_entries = Some(ids);
+        queue
+    }
+
+    /// Reconciles a playlist edit by occurrence, including the shuffle history.
+    pub fn replace_playlist(&mut self, items: Vec<(i64, TrackId)>) -> bool {
+        let (ids, tracks): (Vec<_>, Vec<_>) = items.into_iter().unzip();
+        let Some(previous) = &self.playlist_entries else {
+            let changed = self.replace(tracks, self.current());
+            self.playlist_entries = Some(ids);
+            return changed;
+        };
+        if *previous == ids && self.entries == tracks {
+            return false;
+        }
+        let positions: HashMap<_, _> = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+        let mapping: Vec<_> = previous
+            .iter()
+            .map(|id| positions.get(id).copied())
+            .collect();
+        let cursor = self
+            .cursor
+            .and_then(|index| mapping[index])
+            .or_else(|| {
+                self.current()
+                    .and_then(|id| tracks.iter().position(|&t| t == id))
+            })
+            .or_else(|| (!tracks.is_empty()).then_some(0));
+        self.playlist_entries = Some(ids);
+        self.remap(tracks, cursor, &mapping);
+        true
+    }
+
+    fn remap(
+        &mut self,
+        entries: Vec<TrackId>,
+        new_cursor: Option<usize>,
+        old_to_new: &[Option<usize>],
+    ) {
+        let mut seen = vec![false; entries.len()];
+        if let Some(cursor) = new_cursor {
+            seen[cursor] = true;
+        }
+
+        let mut remapped_remaining = Vec::with_capacity(self.shuffle_remaining.len());
+        for &old_pos in &self.shuffle_remaining {
+            if let Some(Some(new_pos)) = old_to_new.get(old_pos)
+                && !seen[*new_pos]
+            {
+                seen[*new_pos] = true;
+                remapped_remaining.push(*new_pos);
+            }
+        }
+
+        // A completed shuffle cycle immediately seeds the next one. An
+        // occurrence may be both in history and upcoming in the new cycle.
+        let mut remapped_history = Vec::with_capacity(self.shuffle_history.len());
+        for &old_pos in &self.shuffle_history {
+            if let Some(Some(new_pos)) = old_to_new.get(old_pos)
+                && Some(*new_pos) != new_cursor
+            {
+                seen[*new_pos] = true;
+                remapped_history.push(*new_pos);
+            }
+        }
+
+        // Collect newly added positions, Fisher-Yates shuffle them in O(K),
+        // and place them behind the surviving upcoming entries (`shuffle_remaining`
+        // pops from the back, so prepending keeps the visible top of the queue
+        // completely stable and avoids O(K·N) Vec::insert shifting).
+        let mut added: Vec<usize> = seen
+            .iter()
+            .enumerate()
+            .filter_map(|(new_pos, already_placed)| (!already_placed).then_some(new_pos))
+            .collect();
+        self.shuffle_slice(&mut added);
+        added.extend(remapped_remaining);
+
+        let mut remapped_played = Vec::with_capacity(self.played_history.len());
+        for &old_pos in &self.played_history {
+            if let Some(Some(new_pos)) = old_to_new.get(old_pos)
+                && Some(*new_pos) != new_cursor
+                && !remapped_played.contains(new_pos)
+            {
+                remapped_played.push(*new_pos);
+            }
+        }
+
         self.entries = entries;
-        self.select(cursor.unwrap_or_default());
+        self.cursor = new_cursor;
+        self.shuffle_remaining = added;
+        self.shuffle_history = remapped_history;
+        self.played_history = remapped_played;
     }
 
     pub fn select(&mut self, position: usize) -> Option<TrackId> {
-        self.cursor = (position < self.entries.len()).then_some(position);
-        self.reset_shuffle_cycle();
+        if position >= self.entries.len() {
+            self.cursor = None;
+            return None;
+        }
+        if self.cursor == Some(position) {
+            return self.current();
+        }
+        if let Some(previous) = self.cursor {
+            self.shuffle_history
+                .retain(|candidate| *candidate != previous);
+            self.shuffle_history.push(previous);
+            self.record_played_position(previous);
+        }
+        self.played_history
+            .retain(|candidate| *candidate != position);
+        self.shuffle_history
+            .retain(|candidate| *candidate != position);
+        self.shuffle_remaining
+            .retain(|candidate| *candidate != position);
+        self.cursor = Some(position);
+        if self.entries.len() > 1 && self.shuffle_remaining.is_empty() {
+            self.fill_shuffle_remaining();
+        }
         self.current()
     }
 
@@ -340,6 +542,10 @@ impl PlaybackQueue {
         if next >= self.entries.len() {
             return None;
         }
+        if let Some(previous) = self.cursor {
+            self.record_played_position(previous);
+        }
+        self.played_history.retain(|candidate| *candidate != next);
         self.cursor = Some(next);
         self.current()
     }
@@ -354,10 +560,12 @@ impl PlaybackQueue {
             }
             self.shuffle_remaining
                 .retain(|position| *position != previous);
+            self.played_history.retain(|position| *position != previous);
             self.cursor = Some(previous);
             return self.current();
         }
         let previous = self.cursor?.checked_sub(1)?;
+        self.played_history.retain(|position| *position != previous);
         self.cursor = Some(previous);
         self.current()
     }
@@ -386,6 +594,23 @@ impl PlaybackQueue {
             .collect()
     }
 
+    /// Returns tracks previously played or skipped in this queue, most recent first.
+    #[must_use]
+    pub fn history(&self, limit: usize) -> Vec<(usize, TrackId)> {
+        self.played_history
+            .iter()
+            .rev()
+            .take(limit)
+            .filter_map(|&position| self.entries.get(position).copied().map(|id| (position, id)))
+            .collect()
+    }
+
+    fn record_played_position(&mut self, position: usize) {
+        self.played_history
+            .retain(|candidate| *candidate != position);
+        self.played_history.push(position);
+    }
+
     fn next_shuffled(&mut self) -> Option<TrackId> {
         if self.entries.len() == 1 {
             self.cursor = Some(0);
@@ -400,9 +625,16 @@ impl PlaybackQueue {
         }
         let next = self.shuffle_remaining.pop()?;
         if let Some(current) = self.cursor {
+            self.shuffle_history
+                .retain(|candidate| *candidate != current);
             self.shuffle_history.push(current);
+            self.record_played_position(current);
         }
+        self.played_history.retain(|candidate| *candidate != next);
         self.cursor = Some(next);
+        if self.shuffle_remaining.is_empty() {
+            self.fill_shuffle_remaining();
+        }
         self.current()
     }
 
@@ -415,9 +647,15 @@ impl PlaybackQueue {
         self.shuffle_remaining.clear();
         self.shuffle_remaining
             .extend((0..self.entries.len()).filter(|position| Some(*position) != self.cursor));
-        for index in (1..self.shuffle_remaining.len()).rev() {
+        let mut positions = std::mem::take(&mut self.shuffle_remaining);
+        self.shuffle_slice(&mut positions);
+        self.shuffle_remaining = positions;
+    }
+
+    fn shuffle_slice(&mut self, slice: &mut [usize]) {
+        for index in (1..slice.len()).rev() {
             let swap_with = usize::try_from(self.next_random()).unwrap_or_default() % (index + 1);
-            self.shuffle_remaining.swap(index, swap_with);
+            slice.swap(index, swap_with);
         }
     }
 
@@ -608,6 +846,21 @@ impl LyricCue {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LyricWindow {
+    pub prev: Option<usize>,
+    pub current: Option<usize>,
+    pub next: Option<usize>,
+    /// Normalized progress `[0.0, 1.0]` within `current` (`0.0` when absent).
+    pub current_progress: f32,
+    /// Elapsed seconds since `current` started (`0.0` when absent).
+    pub current_age_sec: f32,
+    /// Seconds elapsed since `prev` ended (`0.0` when absent).
+    pub prev_age_sec: f32,
+    /// Seconds remaining until `next` starts (`0.0` when absent).
+    pub next_eta_sec: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LyricsValidationError(pub String);
 
@@ -679,6 +932,28 @@ impl LyricsDocument {
         Ok(())
     }
 
+    /// Returns the offset-adjusted start time (ms) of cue `index`.
+    #[must_use]
+    pub fn effective_cue_start_ms(&self, index: usize) -> Option<u64> {
+        self.cues
+            .get(index)
+            .map(|cue| cue.start_ms.saturating_add_signed(self.offset_ms))
+    }
+
+    /// Returns the offset-adjusted end time (ms) of cue `index`, falling back
+    /// to the next cue's effective start or `start + 4000 ms` when omitted.
+    #[must_use]
+    pub fn effective_cue_end_ms(&self, index: usize) -> Option<u64> {
+        let cue = self.cues.get(index)?;
+        let start = cue.start_ms.saturating_add_signed(self.offset_ms);
+        let end = cue
+            .end_ms
+            .map(|end| end.saturating_add_signed(self.offset_ms))
+            .or_else(|| self.effective_cue_start_ms(index + 1))
+            .unwrap_or_else(|| start.saturating_add(4_000));
+        Some(end.max(start))
+    }
+
     /// Returns one active cue per track in stable document order.
     #[must_use]
     pub fn active_cue_indices(&self, position_ms: u64) -> Vec<usize> {
@@ -700,6 +975,61 @@ impl LyricsDocument {
         }
         active.sort_unstable();
         active
+    }
+
+    /// Resolves the authoritative 3-slot lyric window (`prev`, `current`, `next`)
+    /// and offset-aligned progress/age timings at `position_ms` (ADR-0013 `INV-SYNC-01`).
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn resolve_lyric_window(&self, position_ms: u64) -> Option<LyricWindow> {
+        if self.cues.is_empty() {
+            return None;
+        }
+        let current = self.active_cue_indices(position_ms).first().copied();
+        let (prev, next) = if let Some(ci) = current {
+            (
+                ci.checked_sub(1),
+                (ci + 1 < self.cues.len()).then_some(ci + 1),
+            )
+        } else {
+            let cutoff = self.cues.partition_point(|cue| {
+                cue.start_ms.saturating_add_signed(self.offset_ms) <= position_ms
+            });
+            (
+                cutoff.checked_sub(1),
+                (cutoff < self.cues.len()).then_some(cutoff),
+            )
+        };
+
+        let (current_progress, current_age_sec) = if let Some(ci) = current {
+            let start = self.effective_cue_start_ms(ci).unwrap_or(0);
+            let end = self.effective_cue_end_ms(ci).unwrap_or(start);
+            let span = end.saturating_sub(start).max(1) as f32;
+            let elapsed = position_ms.saturating_sub(start) as f32;
+            ((elapsed / span).clamp(0.0, 1.0), elapsed * 0.001)
+        } else {
+            (0.0, 0.0)
+        };
+
+        let prev_age_sec = prev.map_or(0.0, |pi| {
+            let end = self.effective_cue_end_ms(pi).unwrap_or(0);
+            (position_ms.saturating_sub(end) as f32) * 0.001
+        });
+
+        let next_eta_sec = next.map_or(0.0, |ni| {
+            let start = self.effective_cue_start_ms(ni).unwrap_or(position_ms);
+            (start.saturating_sub(position_ms) as f32) * 0.001
+        });
+
+        Some(LyricWindow {
+            prev,
+            current,
+            next,
+            current_progress,
+            current_age_sec,
+            prev_age_sec,
+            next_eta_sec,
+        })
     }
 }
 
@@ -1330,6 +1660,18 @@ mod tests {
     }
 
     #[test]
+    fn playlist_reorder_preserves_shuffle_history_for_identical_songs() {
+        let track = TrackId::new();
+        let mut queue = PlaybackQueue::from_playlist(vec![(1, track), (2, track)], 0);
+        assert_eq!(queue.next(PlaybackMode::Shuffle), Some(track));
+        assert_eq!(queue.current_position(), Some(1));
+        assert!(queue.replace_playlist(vec![(2, track), (1, track)]));
+        assert_eq!(queue.current_position(), Some(0));
+        assert_eq!(queue.previous(PlaybackMode::Shuffle), Some(track));
+        assert_eq!(queue.current_position(), Some(1));
+    }
+
+    #[test]
     fn queue_positions_preserve_duplicate_playlist_entries() {
         let duplicate = TrackId::new();
         let last = TrackId::new();
@@ -1341,6 +1683,77 @@ mod tests {
         );
         assert_eq!(queue.previous(PlaybackMode::Sequential), Some(duplicate));
         assert_eq!(queue.current_position(), Some(0));
+    }
+
+    #[test]
+    fn replace_preserves_existing_shuffle_order_across_reloads_and_additions() {
+        let first = TrackId::new();
+        let second = TrackId::new();
+        let third = TrackId::new();
+        let fourth = TrackId::new();
+        let added = TrackId::new();
+        let mut queue = PlaybackQueue::with_seed(vec![first, second, third, fourth], Some(0), 41);
+        let initial_upcoming = queue.upcoming(PlaybackMode::Shuffle, 10);
+
+        // Identical reload must be a no-op and keep the exact shuffle order.
+        assert!(!queue.replace(vec![first, second, third, fourth], Some(first)));
+        assert_eq!(queue.upcoming(PlaybackMode::Shuffle, 10), initial_upcoming);
+
+        // Adding a track keeps the visible upcoming prefix completely unchanged
+        // and queues the new track behind it in the same cycle.
+        assert!(queue.replace(vec![first, second, third, fourth, added], Some(first)));
+        let after_add = queue.upcoming(PlaybackMode::Shuffle, 10);
+        assert_eq!(after_add.len(), 5);
+        assert_eq!(&after_add[..4], initial_upcoming.as_slice());
+        assert_eq!(after_add[4], (4, added));
+    }
+
+    #[test]
+    fn select_keeps_remaining_shuffle_order_intact() {
+        let entries: Vec<TrackId> = (0..5).map(|_| TrackId::new()).collect();
+        let mut queue = PlaybackQueue::with_seed(entries, Some(0), 53);
+        let before = queue.upcoming(PlaybackMode::Shuffle, 10);
+        let chosen_pos = before[2].0;
+
+        queue.select(chosen_pos);
+        let after = queue.upcoming(PlaybackMode::Shuffle, 10);
+        assert_eq!(after[0].0, chosen_pos);
+        let remaining_before: Vec<usize> = before
+            .iter()
+            .skip(1)
+            .map(|(pos, _)| *pos)
+            .filter(|pos| *pos != chosen_pos)
+            .collect();
+        let remaining_after: Vec<usize> = after.iter().skip(1).map(|(pos, _)| *pos).collect();
+        assert_eq!(remaining_after, remaining_before);
+
+        // Selecting back and forth does not duplicate history entries.
+        queue.select(0);
+        queue.select(chosen_pos);
+        assert_eq!(
+            queue.previous(PlaybackMode::Shuffle),
+            Some(queue.entries()[0])
+        );
+        assert_eq!(queue.previous(PlaybackMode::Shuffle), None);
+    }
+
+    #[test]
+    fn shuffle_upcoming_never_empties_at_end_of_cycle() {
+        let entries: Vec<TrackId> = (0..3).map(|_| TrackId::new()).collect();
+        let mut queue = PlaybackQueue::with_seed(entries, Some(0), 71);
+        let first = queue.current().expect("first");
+        let second = queue.next(PlaybackMode::Shuffle).expect("second");
+        let third = queue.next(PlaybackMode::Shuffle).expect("third");
+        assert_ne!(first, second);
+        assert_ne!(second, third);
+        assert_ne!(first, third);
+
+        // On the final track of the cycle, upcoming is already refilled for the
+        // next cycle while previous() still walks back cleanly.
+        let upcoming = queue.upcoming(PlaybackMode::Shuffle, 10);
+        assert_eq!(upcoming.len(), 3);
+        assert_eq!(upcoming[0].1, third);
+        assert_eq!(queue.previous(PlaybackMode::Shuffle), Some(second));
     }
 
     #[test]
@@ -1490,5 +1903,100 @@ mod tests {
         for pair in PlaybackSpeed::ALL.windows(2) {
             assert!(pair[0].as_f32() < pair[1].as_f32());
         }
+    }
+
+    #[test]
+    fn playback_queue_tracks_played_history_across_skips_and_replays() {
+        let t1 = TrackId(Uuid::from_u128(1));
+        let t2 = TrackId(Uuid::from_u128(2));
+        let t3 = TrackId(Uuid::from_u128(3));
+        let t4 = TrackId(Uuid::from_u128(4));
+        let mut queue = PlaybackQueue::with_seed(vec![t1, t2, t3, t4], Some(0), 42);
+        assert_eq!(queue.history(10), [] as [(usize, TrackId); 0]);
+
+        // Skipping forward keeps skipped tracks in history, most recent first.
+        assert_eq!(queue.next(PlaybackMode::Sequential), Some(t2));
+        assert_eq!(queue.history(10), vec![(0, t1)]);
+
+        assert_eq!(queue.select(3), Some(t4));
+        assert_eq!(queue.history(10), vec![(1, t2), (0, t1)]);
+
+        // Replaying a track from history moves the current one into history
+        // and removes the replayed track from history while it is active.
+        assert_eq!(queue.select(0), Some(t1));
+        assert_eq!(queue.history(10), vec![(3, t4), (1, t2)]);
+
+        // Updating queue entries preserves surviving history indices.
+        assert!(queue.replace(vec![t1, t4], Some(t1)));
+        assert_eq!(queue.history(10), vec![(1, t4)]);
+    }
+
+    #[test]
+    fn resolve_lyric_window_applies_offset_uniformly_across_active_and_gap_states() {
+        let doc = LyricsDocument {
+            offset_ms: 500,
+            media: None,
+            metadata: LyricsMetadata::default(),
+            tracks: vec![LyricTrack {
+                id: "main".into(),
+                role: "main".into(),
+                label: None,
+                language: None,
+                direction: None,
+            }],
+            cues: vec![
+                LyricCue {
+                    id: "c1".into(),
+                    track_id: "main".into(),
+                    start_ms: 1_000,
+                    end_ms: Some(3_000),
+                    texts: vec![LyricText {
+                        kind: "original".into(),
+                        language: None,
+                        direction: None,
+                        text: "Line 1".into(),
+                        segments: Vec::new(),
+                    }],
+                },
+                LyricCue {
+                    id: "c2".into(),
+                    track_id: "main".into(),
+                    start_ms: 5_000,
+                    end_ms: Some(7_000),
+                    texts: vec![LyricText {
+                        kind: "original".into(),
+                        language: None,
+                        direction: None,
+                        text: "Line 2".into(),
+                        segments: Vec::new(),
+                    }],
+                },
+            ],
+        };
+
+        // Effective cues are [1500..3500) and [5500..7500).
+        // Before first cue (at 1000 ms): next = 0, eta = 0.5s.
+        let before = doc.resolve_lyric_window(1_000).expect("window");
+        assert_eq!(before.prev, None);
+        assert_eq!(before.current, None);
+        assert_eq!(before.next, Some(0));
+        assert!((before.next_eta_sec - 0.5).abs() < 1e-4);
+
+        // Midpoint of first cue (at 2500 ms): progress = 0.5, age = 1.0s, next = 1, eta = 3.0s.
+        let mid = doc.resolve_lyric_window(2_500).expect("window");
+        assert_eq!(mid.prev, None);
+        assert_eq!(mid.current, Some(0));
+        assert_eq!(mid.next, Some(1));
+        assert!((mid.current_progress - 0.5).abs() < 1e-4);
+        assert!((mid.current_age_sec - 1.0).abs() < 1e-4);
+        assert!((mid.next_eta_sec - 3.0).abs() < 1e-4);
+
+        // Gap between cues (at 4500 ms): prev = 0 (age 1.0s), current = None, next = 1 (eta 1.0s).
+        let gap = doc.resolve_lyric_window(4_500).expect("window");
+        assert_eq!(gap.prev, Some(0));
+        assert_eq!(gap.current, None);
+        assert_eq!(gap.next, Some(1));
+        assert!((gap.prev_age_sec - 1.0).abs() < 1e-4);
+        assert!((gap.next_eta_sec - 1.0).abs() < 1e-4);
     }
 }

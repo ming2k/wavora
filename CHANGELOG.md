@@ -9,21 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Pause now pins the progress bar at the pause point instead of snapping
-  it back to the start: Paused/Stopped re-report the last known playhead
-  instead of zero.
-- Cursor and chrome motion no longer stutter while the stage animates:
-  `animation_pending` no longer gates the host cadence on the 30 fps
-  stage-tick flag, so hover highlights, toasts, and the queue panel
-  animate at the display rate (off-tick frames still skip the paint).
-- The ambient halo no longer swells when frames run late: perceptual
-  envelopes and meter ballistics clamp their smoothing dt to the nominal
-  stage interval, breaking the feedback loop where jitter made peaks ride
-  at full level (visually larger halo) and the larger halo cost more fill
-  (more lag).
-
-### Fixed
-
+- Stage animation now counts elapsed time once on high-refresh displays.
+  Cursor motion and controls continue updating between stage frames.
+- Late frames no longer cause large jumps in meter and light intensity.
+- Reloading the default theme preserves edited lighting and tuning.
+- The GPU image wrapper rejects incomplete RGBA8 buffers before upload.
 - Removed the `audio/opus` claim from the desktop integration: the
   decoder stack has no Opus decoder, so file managers offered an
   "Open with Wavora" action that always failed.
@@ -31,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   seconds (`SIGNATURE_SECONDS`), not the previously documented 90.
 
 ### Added
+
+- Headless library queries and transactional playlist imports and exports.
+- GPU background, lyric and unified stage packs with a built-in Chroma Wave shader.
+- First-launch music discovery and a content-addressed artwork cache.
 
 - `wavora_media::SUPPORTED_AUDIO_EXTENSIONS`,
   `SUPPORTED_AUDIO_MIME_TYPES`, and `mime_types_for_extension` as the
@@ -44,23 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Lowered the default ambient brightness by roughly 30% for a darker,
-  more atmospheric stage: the night base gradient now sits in the 2–6/255
-  band (peaking at `#06090F` instead of `#090D15`), lobe peak alphas for
-  the diffuse/focused/halo falloffs were reduced in step, and the vignette
-  edge darkening was deepened from 118 to 132. The former defaults were
-  calibrated to survive the content-panel scrims, which the unmasked stage
-  viewport does not carry, leaving the scene reading as a backlit panel
-  rather than glow from darkness. Existing `config.json` files are
-  unaffected; the glow slider (0.25–1.50) retains full brightening
-  headroom above the new baseline.
-- Contained the ambient light footprint: the default source radius
-  dropped from 0.48 to 0.32 window widths (the Add-action slots from
-  0.48/0.42 to 0.32/0.28), and every falloff profile now decays to zero
-  at 0.72 of its radius instead of trailing to the bounding edge. A
-  half-window-radius pool with a full-length tail read as broad ambient
-  wash rather than light in a dark room; the visible pool is now roughly
-  half its former diameter. The radius slider (0.05–2.0) is unchanged.
+- The visual stage targets 60 updates per second. The built-in fallback
+  uses softer ambient lighting. External packs replace the numbered
+  effects and the `--preset` selector.
+- Release builds use the locked Optics v0.0.119 source for native archives
+  and Rust wrappers. Packaging waits for CI verification.
 
 ## [0.0.9] - 2026-07-29
 

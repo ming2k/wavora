@@ -5,7 +5,7 @@
 //! while a scanner reconciles moves and metadata-only edits.
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,8 +16,10 @@ use wavora_media::{
     acoustic_fingerprints_match,
 };
 
+mod playlists;
+
 const FAVORITES_KIND: &str = "favorites";
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const EXACT_DURATION_TOLERANCE_MS: u64 = 1_500;
 const MIN_FUZZY_DURATION_TOLERANCE_MS: u64 = 3_000;
 const MAX_FUZZY_DURATION_TOLERANCE_MS: u64 = 10_000;
@@ -48,6 +50,14 @@ pub enum CatalogError {
     PlaylistNotFound,
     #[error("system playlists cannot be renamed or deleted")]
     SystemPlaylist,
+    #[error("unsupported catalog schema version {0}")]
+    UnsupportedSchema(i64),
+    #[error("playlist ID already exists with different contents")]
+    PlaylistConflict,
+    #[error("unknown or unavailable track {0}")]
+    UnavailableTrack(TrackId),
+    #[error("invalid playlist entry or destination")]
+    InvalidEntry,
     #[error("no library scan is active")]
     NoActiveScan,
 }
@@ -59,6 +69,12 @@ pub struct PlaylistEntry {
     pub track_id: TrackId,
     pub position: i64,
     pub added_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MostPlayedTrack {
+    pub track: Track,
+    pub play_count: u64,
 }
 
 struct ScanSession {
@@ -618,28 +634,7 @@ impl Catalog {
     ///
     /// Returns an error for an empty name or a failed catalog transaction.
     pub fn create_playlist(&mut self, name: &str) -> Result<Playlist, CatalogError> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(CatalogError::EmptyPlaylistName);
-        }
-        let playlist = Playlist {
-            id: PlaylistId::new(),
-            name: name.to_owned(),
-            system_kind: None,
-            created_at_ms: unix_time_ms(),
-            updated_at_ms: unix_time_ms(),
-        };
-        self.connection.execute(
-            "INSERT INTO playlists (id, name, system_kind, created_at_ms, updated_at_ms)
-             VALUES (?1, ?2, NULL, ?3, ?4)",
-            params![
-                playlist.id.to_string(),
-                playlist.name,
-                playlist.created_at_ms,
-                playlist.updated_at_ms
-            ],
-        )?;
-        Ok(playlist)
+        self.create_playlist_with_tracks(PlaylistId::new(), name, &[])
     }
 
     /// Loads user-created playlists in display order.
@@ -665,11 +660,13 @@ impl Catalog {
         if name.is_empty() {
             return Err(CatalogError::EmptyPlaylistName);
         }
-        ensure_manual_playlist(&self.connection, playlist_id)?;
-        self.connection.execute(
+        let tx = self.connection.savepoint()?;
+        ensure_manual_playlist(&tx, playlist_id)?;
+        tx.execute(
             "UPDATE playlists SET name = ?2, updated_at_ms = ?3 WHERE id = ?1",
             params![playlist_id.to_string(), name, unix_time_ms()],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -679,11 +676,13 @@ impl Catalog {
     ///
     /// Returns an error for a missing/system playlist or a database failure.
     pub fn delete_playlist(&mut self, playlist_id: PlaylistId) -> Result<(), CatalogError> {
-        ensure_manual_playlist(&self.connection, playlist_id)?;
-        self.connection.execute(
+        let tx = self.connection.savepoint()?;
+        ensure_manual_playlist(&tx, playlist_id)?;
+        tx.execute(
             "DELETE FROM playlists WHERE id = ?1",
             params![playlist_id.to_string()],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -697,10 +696,32 @@ impl Catalog {
         playlist_id: PlaylistId,
         track_id: TrackId,
     ) -> Result<PlaylistEntry, CatalogError> {
-        ensure_playlist_exists(&self.connection, playlist_id)?;
+        self.append_track(playlist_id, track_id, false)?
+            .ok_or(CatalogError::InvalidEntry)
+    }
+
+    fn append_track(
+        &mut self,
+        playlist_id: PlaylistId,
+        track_id: TrackId,
+        unique: bool,
+    ) -> Result<Option<PlaylistEntry>, CatalogError> {
         // A savepoint nests inside the scan-wide transaction while behaving
         // like a standalone transaction outside of one.
         let transaction = self.connection.savepoint()?;
+        if unique {
+            ensure_manual_playlist(&transaction, playlist_id)?;
+            if transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM playlist_items WHERE playlist_id=?1 AND track_id=?2)",
+                params![playlist_id.to_string(), track_id.to_string()],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Ok(None);
+            }
+            playlists::ensure_available(&transaction, &[track_id])?;
+        } else {
+            ensure_playlist_exists(&transaction, playlist_id)?;
+        }
         let position = transaction.query_row(
             "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_items WHERE playlist_id = ?1",
             params![playlist_id.to_string()],
@@ -723,13 +744,92 @@ impl Catalog {
             params![playlist_id.to_string(), added_at_ms],
         )?;
         transaction.commit()?;
-        Ok(PlaylistEntry {
+        Ok(Some(PlaylistEntry {
             id,
             playlist_id,
             track_id,
             position,
             added_at_ms,
-        })
+        }))
+    }
+
+    /// Returns whether `track_id` already exists in `playlist_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a missing playlist or a failed query.
+    pub fn playlist_contains_track(
+        &self,
+        playlist_id: PlaylistId,
+        track_id: TrackId,
+    ) -> Result<bool, CatalogError> {
+        ensure_playlist_exists(&self.connection, playlist_id)?;
+        let exists: bool = self.connection.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM playlist_items
+                WHERE playlist_id = ?1 AND track_id = ?2
+            )",
+            params![playlist_id.to_string(), track_id.to_string()],
+            |row| row.get(0),
+        )?;
+        Ok(exists)
+    }
+
+    /// Returns the IDs of all user playlists containing `track_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the catalog cannot be queried.
+    pub fn playlists_containing_track(
+        &self,
+        track_id: TrackId,
+    ) -> Result<Vec<PlaylistId>, CatalogError> {
+        let mut statement = self.connection.prepare(
+            "SELECT DISTINCT item.playlist_id
+             FROM playlist_items item
+             JOIN playlists p ON p.id = item.playlist_id
+             WHERE item.track_id = ?1 AND p.system_kind IS NULL",
+        )?;
+        let rows =
+            statement.query_map(params![track_id.to_string()], |row| row.get::<_, String>(0))?;
+        let mut playlists = Vec::new();
+        for row in rows {
+            let raw = row?;
+            if let Ok(id) = raw.parse::<PlaylistId>() {
+                playlists.push(id);
+            }
+        }
+        Ok(playlists)
+    }
+
+    /// Removes all occurrences of `track_id` from `playlist_id`.
+    ///
+    /// Returns the number of removed entries.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a missing playlist or a failed transaction.
+    pub fn remove_track_from_playlist(
+        &mut self,
+        playlist_id: PlaylistId,
+        track_id: TrackId,
+    ) -> Result<usize, CatalogError> {
+        ensure_playlist_exists(&self.connection, playlist_id)?;
+        let playlist_str = playlist_id.to_string();
+        let transaction = self.connection.savepoint()?;
+        let removed = transaction.execute(
+            "DELETE FROM playlist_items WHERE playlist_id = ?1 AND track_id = ?2",
+            params![&playlist_str, track_id.to_string()],
+        )?;
+        if removed > 0 {
+            normalize_positions(&transaction, &playlist_str)?;
+            transaction.execute(
+                "UPDATE playlists SET updated_at_ms = ?2 WHERE id = ?1",
+                params![&playlist_str, unix_time_ms()],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(removed)
     }
 
     /// Loads stable playlist-entry identities in playback order.
@@ -750,22 +850,7 @@ impl Catalog {
     ///
     /// Returns an error for a missing playlist or an invalid catalog record.
     pub fn playlist_tracks(&self, playlist_id: PlaylistId) -> Result<Vec<Track>, CatalogError> {
-        ensure_playlist_exists(&self.connection, playlist_id)?;
-        let mut statement = self.connection.prepare(
-            "SELECT t.id, t.uri, t.title, t.artist, t.album, t.duration_ms, t.codec,
-                    EXISTS (
-                        SELECT 1 FROM playlist_items favorite
-                        JOIN playlists fp ON fp.id = favorite.playlist_id
-                        WHERE favorite.track_id = t.id AND fp.system_kind = 'favorites'
-                    ), t.available, ta.artwork_hash
-             FROM playlist_items item
-             JOIN tracks t ON t.id = item.track_id
-             LEFT JOIN track_artworks ta ON ta.track_id = t.id
-             WHERE item.playlist_id = ?1
-             ORDER BY item.position, item.id",
-        )?;
-        let rows = statement.query_map(params![playlist_id.to_string()], track_from_row)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        query_playlist_tracks(&self.connection, playlist_id)
     }
 
     /// Removes one occurrence from a playlist and compacts its positions.
@@ -774,29 +859,7 @@ impl Catalog {
     ///
     /// Returns an error when the transaction cannot be committed.
     pub fn remove_playlist_entry(&mut self, entry_id: i64) -> Result<(), CatalogError> {
-        let playlist_id: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT playlist_id FROM playlist_items WHERE id = ?1",
-                params![entry_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(playlist_id) = playlist_id else {
-            return Ok(());
-        };
-        let transaction = self.connection.savepoint()?;
-        transaction.execute(
-            "DELETE FROM playlist_items WHERE id = ?1",
-            params![entry_id],
-        )?;
-        normalize_positions(&transaction, &playlist_id)?;
-        transaction.execute(
-            "UPDATE playlists SET updated_at_ms = ?2 WHERE id = ?1",
-            params![playlist_id, unix_time_ms()],
-        )?;
-        transaction.commit()?;
-        Ok(())
+        self.edit_entry(None, entry_id, None)
     }
 
     /// Moves one playlist occurrence to a zero-based position.
@@ -809,42 +872,7 @@ impl Catalog {
         entry_id: i64,
         new_position: usize,
     ) -> Result<(), CatalogError> {
-        let playlist_id: String = self
-            .connection
-            .query_row(
-                "SELECT playlist_id FROM playlist_items WHERE id = ?1",
-                params![entry_id],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or(CatalogError::PlaylistNotFound)?;
-        let transaction = self.connection.savepoint()?;
-        let mut ids = {
-            let mut statement = transaction.prepare(
-                "SELECT id FROM playlist_items WHERE playlist_id = ?1 ORDER BY position, id",
-            )?;
-            statement
-                .query_map(params![playlist_id], |row| row.get::<_, i64>(0))?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        let Some(old_position) = ids.iter().position(|candidate| *candidate == entry_id) else {
-            return Ok(());
-        };
-        let id = ids.remove(old_position);
-        let target = new_position.min(ids.len());
-        ids.insert(target, id);
-        for (position, id) in ids.into_iter().enumerate() {
-            transaction.execute(
-                "UPDATE playlist_items SET position = ?2 WHERE id = ?1",
-                params![id, i64::try_from(position).unwrap_or(i64::MAX)],
-            )?;
-        }
-        transaction.execute(
-            "UPDATE playlists SET updated_at_ms = ?2 WHERE id = ?1",
-            params![playlist_id, unix_time_ms()],
-        )?;
-        transaction.commit()?;
-        Ok(())
+        self.edit_entry(None, entry_id, Some(new_position))
     }
 
     /// Adds or removes a track from the built-in favorites playlist.
@@ -943,6 +971,63 @@ impl Catalog {
         query_recent_tracks(&self.connection, limit)
     }
 
+    /// Loads the most played available tracks with at least `min_plays` plays,
+    /// highest play count first, breaking ties by most recent playback.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the catalog cannot be queried.
+    pub fn most_played_tracks(
+        &self,
+        limit: usize,
+        min_plays: u64,
+    ) -> Result<Vec<MostPlayedTrack>, CatalogError> {
+        query_most_played_tracks(&self.connection, limit, min_plays)
+    }
+
+    /// Local calendar day as `YYYYMMDD` (falling back to UTC epoch day), used
+    /// to keep daily mixes stable throughout the user's local day.
+    #[must_use]
+    pub fn local_day_seed(&self) -> u64 {
+        query_local_day_seed(&self.connection)
+    }
+
+    /// Reads the persisted daily-mix refresh salt for `day` (`0` when unset or
+    /// stored for an earlier day).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the catalog cannot be queried.
+    pub fn daily_mix_salt(&self, day: u64) -> Result<u64, CatalogError> {
+        query_daily_mix_salt(&self.connection, day)
+    }
+
+    /// Persists the daily-mix refresh salt for `day` so manual refreshes
+    /// survive app restarts within the same local day.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when updating the catalog fails.
+    pub fn set_daily_mix_salt(&self, day: u64, salt: u64) -> Result<(), CatalogError> {
+        let encoded = format!("{day}:{salt}");
+        self.connection.execute(
+            "INSERT INTO catalog_state (key, value) VALUES ('daily_mix_seed', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![encoded],
+        )?;
+        Ok(())
+    }
+
+    /// Returns the set of artwork content hashes currently referenced by
+    /// available tracks, used to garbage-collect unreferenced disk cache files.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when querying the catalog fails.
+    pub fn active_artwork_hashes(&self) -> Result<HashSet<[u8; 32]>, CatalogError> {
+        query_active_artwork_hashes(&self.connection)
+    }
+
     /// Loads the restart track identity.
     ///
     /// # Errors
@@ -1006,6 +1091,10 @@ impl CatalogReader {
                 "PRAGMA foreign_keys = ON;
                  PRAGMA query_only = ON;",
             )?;
+            let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            if version != SCHEMA_VERSION {
+                return Err(CatalogError::UnsupportedSchema(version));
+            }
             conn
         };
         Ok(Self { connection })
@@ -1086,15 +1175,7 @@ impl CatalogReader {
     ///
     /// Returns an error when querying the catalog fails.
     pub fn playlist_tracks(&self, playlist_id: PlaylistId) -> Result<Vec<Track>, CatalogError> {
-        ensure_playlist_exists(&self.connection, playlist_id)?;
-        tracks_query(
-            &self.connection,
-            "t.id IN (
-                 SELECT item.track_id FROM playlist_items item
-                 WHERE item.playlist_id = ?1
-             )",
-            params![playlist_id.to_string()],
-        )
+        query_playlist_tracks(&self.connection, playlist_id)
     }
 
     /// Loads playlist entries.
@@ -1118,6 +1199,29 @@ impl CatalogReader {
         query_recent_tracks(&self.connection, limit)
     }
 
+    /// Loads the most played available tracks with at least `min_plays` plays.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when querying the catalog fails.
+    pub fn most_played_tracks(
+        &self,
+        limit: usize,
+        min_plays: u64,
+    ) -> Result<Vec<MostPlayedTrack>, CatalogError> {
+        query_most_played_tracks(&self.connection, limit, min_plays)
+    }
+
+    /// Returns the set of artwork content hashes currently referenced by
+    /// available tracks, used to garbage-collect unreferenced disk cache files.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when querying the catalog fails.
+    pub fn active_artwork_hashes(&self) -> Result<HashSet<[u8; 32]>, CatalogError> {
+        query_active_artwork_hashes(&self.connection)
+    }
+
     /// Loads the last selected track ID.
     ///
     /// # Errors
@@ -1127,49 +1231,44 @@ impl CatalogReader {
         query_last_track_id(&self.connection)
     }
 
-    /// Returns a cached thumbnail for `uri` if stored in the catalog.
+    /// Returns the cached artwork content hash for `uri`, if recorded in the catalog.
     ///
     /// # Errors
     ///
     /// Returns an error when querying the catalog fails.
-    pub fn artwork_by_uri(
-        &self,
-        uri: &str,
-    ) -> Result<Option<wavora_domain::ArtworkThumbnail>, CatalogError> {
-        let row = self
+    pub fn artwork_hash_by_uri(&self, uri: &str) -> Result<Option<[u8; 32]>, CatalogError> {
+        let hash_bytes: Option<Option<Vec<u8>>> = self
             .connection
             .query_row(
-                "SELECT a.hash, a.mime_type, a.width, a.height, a.data
-                 FROM tracks t
-                 JOIN track_artworks ta ON ta.track_id = t.id
-                 JOIN artworks a ON a.hash = ta.artwork_hash
-                 WHERE t.uri = ?1
-                 ORDER BY t.updated_at_ms DESC
+                "SELECT artwork_hash
+                 FROM tracks
+                 WHERE uri = ?1
+                 ORDER BY updated_at_ms DESC
                  LIMIT 1",
                 params![uri],
-                |row| {
-                    let hash_bytes: Vec<u8> = row.get(0)?;
-                    let mime_type: String = row.get(1)?;
-                    let width: i64 = row.get(2)?;
-                    let height: i64 = row.get(3)?;
-                    let data: Vec<u8> = row.get(4)?;
-                    Ok((hash_bytes, mime_type, width, height, data))
-                },
+                |row| row.get(0),
             )
             .optional()?;
-        Ok(
-            row.and_then(|(hash_bytes, mime_type, width, height, data)| {
-                let hash: [u8; 32] = hash_bytes.try_into().ok()?;
-                Some(wavora_domain::ArtworkThumbnail {
-                    hash,
-                    mime_type,
-                    width: u32::try_from(width).unwrap_or_default(),
-                    height: u32::try_from(height).unwrap_or_default(),
-                    data: data.into_boxed_slice(),
-                })
-            }),
-        )
+        Ok(hash_bytes
+            .flatten()
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok()))
     }
+}
+
+fn query_active_artwork_hashes(connection: &Connection) -> Result<HashSet<[u8; 32]>, CatalogError> {
+    let mut statement = connection.prepare(
+        "SELECT DISTINCT artwork_hash
+         FROM tracks
+         WHERE available = 1 AND artwork_hash IS NOT NULL",
+    )?;
+    let rows = statement.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+    let mut hashes = HashSet::new();
+    for bytes in rows.collect::<Result<Vec<_>, _>>()? {
+        if let Ok(hash) = <[u8; 32]>::try_from(bytes) {
+            hashes.insert(hash);
+        }
+    }
+    Ok(hashes)
 }
 
 fn query_audio_signature(
@@ -1234,6 +1333,27 @@ fn query_audio_evidence_cache(
     Ok(cache)
 }
 
+fn query_playlist_tracks(
+    connection: &Connection,
+    playlist_id: PlaylistId,
+) -> Result<Vec<Track>, CatalogError> {
+    ensure_playlist_exists(connection, playlist_id)?;
+    let mut statement = connection.prepare(
+        "SELECT t.id, t.uri, t.title, t.artist, t.album, t.duration_ms, t.codec,
+                    EXISTS (
+                        SELECT 1 FROM playlist_items favorite
+                        JOIN playlists fp ON fp.id = favorite.playlist_id
+                        WHERE favorite.track_id = t.id AND fp.system_kind = 'favorites'
+                    ), t.available, t.artwork_hash
+             FROM playlist_items item
+             JOIN tracks t ON t.id = item.track_id
+             WHERE item.playlist_id = ?1
+             ORDER BY item.position, item.id",
+    )?;
+    let rows = statement.query_map(params![playlist_id.to_string()], track_from_row)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
 fn query_playlists(connection: &Connection) -> Result<Vec<Playlist>, CatalogError> {
     let mut statement = connection.prepare(
         "SELECT id, name, system_kind, created_at_ms, updated_at_ms
@@ -1272,10 +1392,9 @@ fn query_recent_tracks(connection: &Connection, limit: usize) -> Result<Vec<Trac
                     SELECT 1 FROM playlist_items favorite
                     JOIN playlists fp ON fp.id = favorite.playlist_id
                     WHERE favorite.track_id = t.id AND fp.system_kind = 'favorites'
-                ), t.available, ta.artwork_hash
+                ), t.available, t.artwork_hash
          FROM playback_history h
          JOIN tracks t ON t.id = h.track_id
-         LEFT JOIN track_artworks ta ON ta.track_id = t.id
          WHERE t.available = 1
          ORDER BY h.last_played_at_ms DESC
          LIMIT ?1",
@@ -1285,6 +1404,78 @@ fn query_recent_tracks(connection: &Connection, limit: usize) -> Result<Vec<Trac
         track_from_row,
     )?;
     rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
+fn query_most_played_tracks(
+    connection: &Connection,
+    limit: usize,
+    min_plays: u64,
+) -> Result<Vec<MostPlayedTrack>, CatalogError> {
+    let min_plays = i64::try_from(min_plays.max(1)).unwrap_or(i64::MAX);
+    let mut statement = connection.prepare(
+        "SELECT t.id, t.uri, t.title, t.artist, t.album, t.duration_ms, t.codec,
+                EXISTS (
+                    SELECT 1 FROM playlist_items favorite
+                    JOIN playlists fp ON fp.id = favorite.playlist_id
+                    WHERE favorite.track_id = t.id AND fp.system_kind = 'favorites'
+                ), t.available, t.artwork_hash,
+                h.play_count
+         FROM playback_history h
+         JOIN tracks t ON t.id = h.track_id
+         WHERE t.available = 1 AND h.play_count >= ?1
+         ORDER BY h.play_count DESC, h.last_played_at_ms DESC
+         LIMIT ?2",
+    )?;
+    let rows = statement.query_map(
+        params![min_plays, i64::try_from(limit).unwrap_or(i64::MAX)],
+        |row| {
+            let track = track_from_row(row)?;
+            let count: i64 = row.get(10)?;
+            Ok(MostPlayedTrack {
+                track,
+                play_count: u64::try_from(count.max(0)).unwrap_or(0),
+            })
+        },
+    )?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
+fn query_daily_mix_salt(connection: &Connection, day: u64) -> Result<u64, CatalogError> {
+    let stored: Option<String> = connection
+        .query_row(
+            "SELECT value FROM catalog_state WHERE key = 'daily_mix_seed'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(raw) = stored else {
+        return Ok(0);
+    };
+    let Some((stored_day, stored_salt)) = raw.split_once(':') else {
+        return Ok(0);
+    };
+    if stored_day.parse::<u64>().ok() == Some(day) {
+        Ok(stored_salt.parse::<u64>().unwrap_or(0))
+    } else {
+        Ok(0)
+    }
+}
+
+fn query_local_day_seed(connection: &Connection) -> u64 {
+    connection
+        .query_row(
+            "SELECT CAST(strftime('%Y%m%d', 'now', 'localtime') AS INTEGER)",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .ok()
+        .and_then(|value| u64::try_from(value).ok())
+        .filter(|&value| value > 0)
+        .unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs() / 86_400)
+        })
 }
 
 fn query_last_track_id(connection: &Connection) -> Result<Option<TrackId>, CatalogError> {
@@ -1299,21 +1490,49 @@ fn query_last_track_id(connection: &Connection) -> Result<Option<TrackId>, Catal
 }
 
 fn migrate(connection: &Connection) -> Result<(), CatalogError> {
-    let mut version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version != 0 && version != SCHEMA_VERSION {
-        // Uncompromised schema without backward compatibility burden:
-        // Outdated database versions are reset cleanly to the canonical schema.
-        connection.execute_batch(
-            "BEGIN IMMEDIATE;
-             DROP TABLE IF EXISTS playlist_items;
-             DROP TABLE IF EXISTS playlists;
-             DROP TABLE IF EXISTS playback_history;
-             DROP TABLE IF EXISTS catalog_state;
-             DROP TABLE IF EXISTS tracks;
-             PRAGMA user_version = 0;
-             COMMIT;",
+    let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version == 1 {
+        // In-place v1 -> v2 upgrade (ADR-0008): preserve tracks, playlists,
+        // favorites, and playback history while moving artwork thumbnails out
+        // of SQLite into `$XDG_CACHE_HOME`. Tracks that previously had an
+        // artwork entry have `modified_ns` invalidated so the next scan
+        // transparently backfills their 384px CAS thumbnail and raw-byte hash.
+        let has_track_artworks: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'track_artworks')",
+            [],
+            |row| row.get(0),
         )?;
-        version = 0;
+        connection.execute_batch("BEGIN IMMEDIATE;")?;
+        let migration_result = (|| -> Result<(), rusqlite::Error> {
+            connection.execute_batch(
+                "ALTER TABLE tracks
+                     ADD COLUMN artwork_hash BLOB
+                     CHECK(artwork_hash IS NULL OR length(artwork_hash) = 32);",
+            )?;
+            if has_track_artworks {
+                connection.execute_batch(
+                    "UPDATE tracks
+                     SET modified_ns = -1
+                     WHERE id IN (SELECT track_id FROM track_artworks);",
+                )?;
+            }
+            connection.execute_batch(
+                "DROP TABLE IF EXISTS track_artworks;
+                 DROP TABLE IF EXISTS artworks;
+                 PRAGMA user_version = 2;
+                 COMMIT;",
+            )
+        })();
+        if let Err(error) = migration_result {
+            let _ = connection.execute_batch("ROLLBACK;");
+            return Err(error.into());
+        }
+        // Reclaim freed BLOB pages immediately so `library.sqlite3` shrinks on disk.
+        let _ = connection.execute_batch("VACUUM");
+        return Ok(());
+    }
+    if version != 0 && version != SCHEMA_VERSION {
+        return Err(CatalogError::UnsupportedSchema(version));
     }
     if version == 0 {
         connection.execute_batch(
@@ -1327,6 +1546,7 @@ fn migrate(connection: &Connection) -> Result<(), CatalogError> {
                  album              TEXT NOT NULL,
                  duration_ms        INTEGER NOT NULL,
                  codec              TEXT NOT NULL,
+                 artwork_hash       BLOB CHECK(artwork_hash IS NULL OR length(artwork_hash) = 32),
                  device             INTEGER,
                  inode              INTEGER,
                  size_bytes         INTEGER NOT NULL,
@@ -1380,23 +1600,10 @@ fn migrate(connection: &Connection) -> Result<(), CatalogError> {
                  key                TEXT PRIMARY KEY NOT NULL,
                  value              TEXT NOT NULL
              );
-              PRAGMA user_version = 1;
-              COMMIT;",
+             PRAGMA user_version = 2;
+             COMMIT;",
         )?;
     }
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS artworks (
-             hash      BLOB PRIMARY KEY NOT NULL,
-             mime_type TEXT NOT NULL,
-             width     INTEGER NOT NULL,
-             height    INTEGER NOT NULL,
-             data      BLOB NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS track_artworks (
-             track_id     TEXT PRIMARY KEY NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
-             artwork_hash BLOB NOT NULL REFERENCES artworks(hash) ON DELETE CASCADE
-         );",
-    )?;
     Ok(())
 }
 
@@ -1412,23 +1619,6 @@ fn reconcile_track(
         insert_track(connection, id, scanned, now, epoch)?;
     } else {
         update_track(connection, id, scanned, now, epoch)?;
-    }
-    if let Some(thumbnail) = scanned.artwork.as_ref() {
-        connection.execute(
-            "INSERT OR IGNORE INTO artworks (hash, mime_type, width, height, data)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                thumbnail.hash.as_slice(),
-                thumbnail.mime_type.as_str(),
-                i64::from(thumbnail.width),
-                i64::from(thumbnail.height),
-                thumbnail.data.as_ref(),
-            ],
-        )?;
-        connection.execute(
-            "INSERT OR REPLACE INTO track_artworks (track_id, artwork_hash) VALUES (?1, ?2)",
-            params![id.to_string(), thumbnail.hash.as_slice()],
-        )?;
     }
     Ok(id)
 }
@@ -1622,15 +1812,20 @@ fn insert_track(
     epoch: i64,
 ) -> Result<(), rusqlite::Error> {
     let acoustic_fingerprint = acoustic_fingerprint_blob(&scanned.acoustic_fingerprint);
+    let artwork_hash = scanned
+        .track
+        .artwork_hash
+        .as_ref()
+        .map(<[u8; 32]>::as_slice);
     connection.execute(
         "INSERT INTO tracks (
-             id, uri, path, title, artist, album, duration_ms, codec,
+             id, uri, path, title, artist, album, duration_ms, codec, artwork_hash,
              device, inode, size_bytes, modified_ns, audio_signature,
              acoustic_fingerprint_algorithm, acoustic_fingerprint,
              available, created_at_ms, updated_at_ms, scan_epoch
          ) VALUES (
-             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-             ?9, ?10, ?11, ?12, ?13, ?14, ?15, 1, ?16, ?16, ?17
+             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+             ?10, ?11, ?12, ?13, ?14, ?15, ?16, 1, ?17, ?17, ?18
          )",
         params![
             id.to_string(),
@@ -1641,6 +1836,7 @@ fn insert_track(
             scanned.track.album,
             sqlite_u64(scanned.track.duration_ms),
             scanned.track.codec,
+            artwork_hash,
             scanned
                 .file
                 .device
@@ -1669,14 +1865,19 @@ fn update_track(
     epoch: i64,
 ) -> Result<(), rusqlite::Error> {
     let acoustic_fingerprint = acoustic_fingerprint_blob(&scanned.acoustic_fingerprint);
+    let artwork_hash = scanned
+        .track
+        .artwork_hash
+        .as_ref()
+        .map(<[u8; 32]>::as_slice);
     connection.execute(
         "UPDATE tracks SET
              uri = ?2, path = ?3, title = ?4, artist = ?5, album = ?6,
-             duration_ms = ?7, codec = ?8, device = ?9, inode = ?10,
-             size_bytes = ?11, modified_ns = ?12, audio_signature = ?13,
-             acoustic_fingerprint_algorithm = ?14,
-             acoustic_fingerprint = ?15, available = 1, updated_at_ms = ?16,
-             scan_epoch = ?17
+             duration_ms = ?7, codec = ?8, artwork_hash = ?9, device = ?10, inode = ?11,
+             size_bytes = ?12, modified_ns = ?13, audio_signature = ?14,
+             acoustic_fingerprint_algorithm = ?15,
+             acoustic_fingerprint = ?16, available = 1, updated_at_ms = ?17,
+             scan_epoch = ?18
          WHERE id = ?1",
         params![
             id.to_string(),
@@ -1687,6 +1888,7 @@ fn update_track(
             scanned.track.album,
             sqlite_u64(scanned.track.duration_ms),
             scanned.track.codec,
+            artwork_hash,
             scanned
                 .file
                 .device
@@ -1721,9 +1923,8 @@ where
                     SELECT 1 FROM playlist_items favorite
                     JOIN playlists fp ON fp.id = favorite.playlist_id
                     WHERE favorite.track_id = t.id AND fp.system_kind = 'favorites'
-                ), t.available, ta.artwork_hash
+                ), t.available, t.artwork_hash
          FROM tracks t
-         LEFT JOIN track_artworks ta ON ta.track_id = t.id
          WHERE {condition} ORDER BY t.updated_at_ms DESC LIMIT 1"
     );
     connection
@@ -1746,9 +1947,8 @@ where
                     SELECT 1 FROM playlist_items favorite
                     JOIN playlists fp ON fp.id = favorite.playlist_id
                     WHERE favorite.track_id = t.id AND fp.system_kind = 'favorites'
-                ), t.available, ta.artwork_hash
+                ), t.available, t.artwork_hash
          FROM tracks t
-         LEFT JOIN track_artworks ta ON ta.track_id = t.id
          WHERE {condition}
          ORDER BY lower(t.artist), lower(t.title), t.id"
     );
@@ -1947,19 +2147,6 @@ fn normalize_positions(connection: &Connection, playlist_id: &str) -> Result<(),
             params![id, i64::try_from(position).unwrap_or(i64::MAX)],
         )?;
     }
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS artworks (
-             hash      BLOB PRIMARY KEY NOT NULL,
-             mime_type TEXT NOT NULL,
-             width     INTEGER NOT NULL,
-             height    INTEGER NOT NULL,
-             data      BLOB NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS track_artworks (
-             track_id     TEXT PRIMARY KEY NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
-             artwork_hash BLOB NOT NULL REFERENCES artworks(hash) ON DELETE CASCADE
-         );",
-    )?;
     Ok(())
 }
 
@@ -2043,7 +2230,6 @@ mod tests {
             },
             audio_signature: [signature_byte; 32],
             acoustic_fingerprint: acoustic_fingerprint(u32::from(signature_byte)),
-            artwork: None,
         }
     }
 
@@ -2213,6 +2399,59 @@ mod tests {
         assert_ne!(restored.id, first.id);
         assert_ne!(restored.id, second.id);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn playlist_import_rolls_back_on_mid_batch_failure() {
+        let mut catalog = Catalog::in_memory().unwrap();
+        let track = catalog
+            .reconcile(&scanned(Path::new("/music/test.flac"), "Song", 4))
+            .unwrap();
+        catalog
+            .connection
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_second BEFORE INSERT ON playlist_items
+            WHEN NEW.position = 1 BEGIN SELECT RAISE(ABORT, 'injected fault'); END;",
+            )
+            .unwrap();
+        let id = PlaylistId::new();
+        assert!(matches!(
+            catalog.create_playlist_with_tracks(id, "Mix", &[track.id, track.id]),
+            Err(CatalogError::Database(_))
+        ));
+        assert_eq!(catalog.playlists().unwrap(), []);
+        assert_eq!(catalog.playlist_entries(id).unwrap(), []);
+        assert!(catalog.connection.is_autocommit());
+    }
+
+    #[test]
+    fn playlist_manual_edits_reject_wrong_owner_system_and_missing_tracks() {
+        let mut catalog = Catalog::in_memory().unwrap();
+        let track = catalog
+            .reconcile(&scanned(Path::new("/music/test.flac"), "Song", 4))
+            .unwrap();
+        let a = catalog.create_playlist("A").unwrap();
+        let b = catalog.create_playlist("B").unwrap();
+        let entry = catalog.add_unique(a.id, track.id).unwrap().unwrap();
+        let system = catalog.favorites_playlist_id().unwrap();
+        assert!(matches!(
+            catalog.add_unique(system, track.id),
+            Err(CatalogError::SystemPlaylist)
+        ));
+        assert!(matches!(
+            catalog.edit_manual_entry(b.id, entry.id, None),
+            Err(CatalogError::InvalidEntry)
+        ));
+        assert!(matches!(
+            catalog.edit_manual_entry(a.id, entry.id, Some(1)),
+            Err(CatalogError::InvalidEntry)
+        ));
+        catalog.set_available(track.id, false).unwrap();
+        assert!(matches!(
+            catalog.add_unique(b.id, track.id),
+            Err(CatalogError::UnavailableTrack(_))
+        ));
+        assert_eq!(catalog.playlist_entries(a.id).unwrap(), [entry]);
     }
 
     #[test]
@@ -2434,27 +2673,166 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .expect("column names");
         assert!(columns.iter().any(|c| c == "scan_epoch"));
+        assert!(columns.iter().any(|c| c == "artwork_hash"));
         assert!(columns.iter().any(|c| c == "acoustic_fingerprint"));
         assert!(columns.iter().any(|c| c == "audio_signature"));
         assert!(columns.iter().any(|c| c == "available"));
     }
 
     #[test]
-    fn resets_outdated_schema_version_cleanly_to_canonical_schema() {
+    fn rejects_unknown_schema_without_destroying_user_data() {
         let connection = Connection::open_in_memory().expect("connection");
         connection
             .execute_batch(
                 "CREATE TABLE tracks (id TEXT PRIMARY KEY NOT NULL);
-                 PRAGMA user_version = 2;",
+                 CREATE TABLE artworks (hash BLOB PRIMARY KEY NOT NULL, data BLOB NOT NULL);
+                 PRAGMA user_version = 99;",
             )
             .expect("outdated schema");
 
-        migrate(&connection).expect("migration reset");
+        assert!(matches!(
+            migrate(&connection),
+            Err(CatalogError::UnsupportedSchema(99))
+        ));
+        connection
+            .prepare("SELECT hash FROM artworks")
+            .expect("original table");
 
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("schema version");
+        assert_eq!(version, 99);
+    }
+
+    #[test]
+    fn migrates_v1_catalog_to_v2_preserving_playlists_and_history() {
+        let connection = Connection::open_in_memory().expect("connection");
+        let track_id = TrackId::new();
+        let playlist_id = PlaylistId::new();
+        let sig = [9_u8; 32];
+        let old_art_hash = [3_u8; 32];
+        connection
+            .execute_batch(
+                "CREATE TABLE tracks (
+                     id TEXT PRIMARY KEY NOT NULL,
+                     uri TEXT NOT NULL,
+                     path TEXT NOT NULL,
+                     title TEXT NOT NULL,
+                     artist TEXT NOT NULL,
+                     album TEXT NOT NULL,
+                     duration_ms INTEGER NOT NULL,
+                     codec TEXT NOT NULL,
+                     device INTEGER,
+                     inode INTEGER,
+                     size_bytes INTEGER NOT NULL,
+                     modified_ns INTEGER NOT NULL,
+                     audio_signature BLOB NOT NULL,
+                     acoustic_fingerprint_algorithm INTEGER,
+                     acoustic_fingerprint BLOB,
+                     available INTEGER NOT NULL,
+                     scan_epoch INTEGER NOT NULL DEFAULT 0,
+                     created_at_ms INTEGER NOT NULL,
+                     updated_at_ms INTEGER NOT NULL
+                 );
+                 CREATE TABLE playlists (
+                     id TEXT PRIMARY KEY NOT NULL,
+                     name TEXT NOT NULL,
+                     system_kind TEXT UNIQUE,
+                     created_at_ms INTEGER NOT NULL,
+                     updated_at_ms INTEGER NOT NULL
+                 );
+                 CREATE TABLE playlist_items (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     playlist_id TEXT NOT NULL,
+                     track_id TEXT NOT NULL,
+                     position INTEGER NOT NULL,
+                     added_at_ms INTEGER NOT NULL
+                 );
+                 CREATE TABLE playback_history (
+                     track_id TEXT PRIMARY KEY NOT NULL,
+                     last_played_at_ms INTEGER NOT NULL,
+                     play_count INTEGER NOT NULL
+                 );
+                 CREATE TABLE catalog_state (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+                 CREATE TABLE artworks (hash BLOB PRIMARY KEY NOT NULL, mime_type TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, data BLOB NOT NULL);
+                 CREATE TABLE track_artworks (track_id TEXT PRIMARY KEY NOT NULL, artwork_hash BLOB NOT NULL);
+                 PRAGMA user_version = 1;",
+            )
+            .expect("create v1 schema");
+        connection
+            .execute(
+                "INSERT INTO tracks (id, uri, path, title, artist, album, duration_ms, codec, size_bytes, modified_ns, audio_signature, available, scan_epoch, created_at_ms, updated_at_ms)
+                 VALUES (?1, 'file:///music/a.flac', '/music/a.flac', 'A', 'Artist', 'Album', 120000, 'FLAC', 1024, 555, ?2, 1, 1, 100, 100)",
+                params![track_id.to_string(), sig.as_slice()],
+            )
+            .expect("insert v1 track");
+        connection
+            .execute(
+                "INSERT INTO artworks (hash, mime_type, width, height, data) VALUES (?1, 'image/jpeg', 64, 64, X'FFD8FFD9')",
+                params![old_art_hash.as_slice()],
+            )
+            .expect("insert v1 artwork");
+        connection
+            .execute(
+                "INSERT INTO track_artworks (track_id, artwork_hash) VALUES (?1, ?2)",
+                params![track_id.to_string(), old_art_hash.as_slice()],
+            )
+            .expect("insert v1 track_artwork");
+        connection
+            .execute(
+                "INSERT INTO playlists (id, name, system_kind, created_at_ms, updated_at_ms) VALUES (?1, 'My Mix', NULL, 100, 100)",
+                params![playlist_id.to_string()],
+            )
+            .expect("insert v1 playlist");
+        connection
+            .execute(
+                "INSERT INTO playlist_items (playlist_id, track_id, position, added_at_ms) VALUES (?1, ?2, 0, 100)",
+                params![playlist_id.to_string(), track_id.to_string()],
+            )
+            .expect("insert v1 playlist item");
+        connection
+            .execute(
+                "INSERT INTO playback_history (track_id, last_played_at_ms, play_count) VALUES (?1, 999, 7)",
+                params![track_id.to_string()],
+            )
+            .expect("insert v1 history");
+
+        migrate(&connection).expect("migrate v1 to v2");
+
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("version");
         assert_eq!(version, SCHEMA_VERSION);
+        let legacy_tables: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('artworks', 'track_artworks')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count legacy tables");
+        assert_eq!(legacy_tables, 0);
+
+        // User playlists, playback history, and tracks survive intact.
+        let modified_ns: i64 = connection
+            .query_row(
+                "SELECT modified_ns FROM tracks WHERE id = ?1",
+                params![track_id.to_string()],
+                |row| row.get(0),
+            )
+            .expect("track survived");
+        assert_eq!(modified_ns, -1);
+        let playlist_count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM playlist_items", [], |row| row.get(0))
+            .expect("playlist survived");
+        assert_eq!(playlist_count, 1);
+        let play_count: i64 = connection
+            .query_row(
+                "SELECT play_count FROM playback_history WHERE track_id = ?1",
+                params![track_id.to_string()],
+                |row| row.get(0),
+            )
+            .expect("history survived");
+        assert_eq!(play_count, 7);
     }
 
     #[test]
@@ -2537,6 +2915,62 @@ mod tests {
         assert_eq!(recent.len(), 2);
         assert_eq!(recent[0].id, kept.id);
         assert_eq!(recent[1].id, fresh.id);
+    }
+
+    #[test]
+    fn most_played_tracks_orders_by_play_count_and_recency() {
+        let mut catalog = Catalog::in_memory().expect("catalog");
+        catalog.begin_scan(Path::new("/music"));
+        let once = catalog
+            .reconcile(&scanned(Path::new("/music/once.flac"), "Once", 61))
+            .expect("once");
+        let thrice = catalog
+            .reconcile(&scanned(Path::new("/music/thrice.flac"), "Thrice", 62))
+            .expect("thrice");
+        let twice_newer = catalog
+            .reconcile(&scanned(Path::new("/music/twice-new.flac"), "TwiceNew", 63))
+            .expect("twice_newer");
+        let twice_older = catalog
+            .reconcile(&scanned(Path::new("/music/twice-old.flac"), "TwiceOld", 64))
+            .expect("twice_older");
+        catalog.finish_scan().expect("finish scan");
+
+        catalog.record_played(once.id).expect("once");
+        catalog.record_played(twice_older.id).expect("old 1");
+        catalog.record_played(twice_older.id).expect("old 2");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        catalog.record_played(twice_newer.id).expect("new 1");
+        catalog.record_played(twice_newer.id).expect("new 2");
+        catalog.record_played(thrice.id).expect("thrice 1");
+        catalog.record_played(thrice.id).expect("thrice 2");
+        catalog.record_played(thrice.id).expect("thrice 3");
+
+        let top = catalog.most_played_tracks(10, 2).expect("most played");
+        assert_eq!(top.len(), 3);
+        assert_eq!(top[0].track.id, thrice.id);
+        assert_eq!(top[0].play_count, 3);
+        assert_eq!(top[1].track.id, twice_newer.id);
+        assert_eq!(top[1].play_count, 2);
+        assert_eq!(top[2].track.id, twice_older.id);
+        assert_eq!(top[2].play_count, 2);
+        // Single-play track is excluded when min_plays == 2.
+        assert!(!top.iter().any(|entry| entry.track.id == once.id));
+
+        assert!(catalog.local_day_seed() > 20_000_000);
+        assert_eq!(catalog.daily_mix_salt(20_261_216).expect("default salt"), 0);
+        catalog
+            .set_daily_mix_salt(20_261_216, 3)
+            .expect("persist salt");
+        assert_eq!(
+            catalog.daily_mix_salt(20_261_216).expect("same day salt"),
+            3
+        );
+        assert_eq!(
+            catalog
+                .daily_mix_salt(20_261_217)
+                .expect("next day resets salt"),
+            0
+        );
     }
 
     #[test]
@@ -2715,7 +3149,7 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_persists_artwork_thumbnail_and_hash_across_queries() {
+    fn reconcile_persists_artwork_hash_across_queries_and_active_set() {
         let root = std::env::temp_dir().join(format!("wavora-art-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::create_dir_all(&root);
@@ -2726,13 +3160,6 @@ mod tests {
         let payload = vec![0xFF_u8, 0xD8, 0xFF, 0xD9];
         let hash = wavora_media::artwork_hash(&payload);
         item.track.artwork_hash = Some(hash);
-        item.artwork = Some(wavora_domain::ArtworkThumbnail {
-            hash,
-            mime_type: "image/jpeg".to_owned(),
-            width: 64,
-            height: 64,
-            data: payload.clone().into_boxed_slice(),
-        });
 
         let stored = catalog.reconcile(&item).expect("reconcile");
         assert_eq!(stored.artwork_hash, Some(hash));
@@ -2741,13 +3168,14 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].artwork_hash, Some(hash));
 
+        let active = catalog.active_artwork_hashes().expect("active hashes");
+        assert_eq!(active, HashSet::from([hash]));
+
         let reader = catalog.reader().expect("reader");
-        let thumb = reader
-            .artwork_by_uri(&stored.uri)
-            .expect("query artwork")
-            .expect("thumbnail exists");
-        assert_eq!(thumb.hash, hash);
-        assert_eq!(thumb.data.as_ref(), payload.as_slice());
+        let queried = reader
+            .artwork_hash_by_uri(&stored.uri)
+            .expect("query artwork hash");
+        assert_eq!(queried, Some(hash));
 
         drop(reader);
         drop(catalog);

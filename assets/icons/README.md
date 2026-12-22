@@ -31,11 +31,13 @@ are what makes a glyph look the same in a browser preview and in the app.
 
 - **Outline** glyphs (`outline/`) are pure strokes. Every glyph has one, except
   the transport controls, which only exist filled.
-- **Solid** glyphs (`solid/`) mark the *selected* destination. They reuse the
-  outline geometry, filled **and** stroked, so the silhouette and weight match
-  the outline exactly. Counters (the hole in a disc, the hands of a clock, the
-  hub of a gear) are sub-paths wound against the outer shape and enlarged by
-  1 unit, because the 2-unit stroke trims 1 unit from each side of the hole.
+- **Solid** glyphs (`solid/`) mark the *selected* destination (and filled-only
+  transport controls). They are drawn as pure fills (`fill="currentColor"`, no
+  stroke on filled silhouettes) sized directly to match the outline extents.
+  Counters (the hole in a disc, the hands of a clock, the hub of a gear) are
+  reverse-wound (CCW) sub-paths cut out cleanly under the non-zero fill rule.
+  Only open line segments in mixed glyphs (`music`, `playlist`) carry an
+  explicit 2-unit round stroke.
 
 Only destinations carry a solid form: Home, Songs (`music`), Albums (`album`),
 Stage, Favorites (`heart`), Recent (`clock`), Folders (`folder`), Playlists,
@@ -48,8 +50,8 @@ the accent tint instead of a second glyph.
 |---|---|
 | Destinations | `home` `music` `album` `stage` `heart` `clock` `folder` `playlist` `settings` |
 | Player | `play` `pause` `skip-back` `skip-forward` `shuffle` `repeat` `repeat-one` `volume-high` `volume-low` `volume-mute` `lyrics` `queue` `speed` `waveform` `disc-play` |
-| Library | `artist` `drive` `folder-plus` `image` |
-| Actions | `search` `plus` `x` `check` `chevron-left` `chevron-right` `chevron-down` `more` `trash` `edit` `refresh` `sliders` `grid` `list` `arrow-up` `arrow-down` `external` `copy` |
+| Library | `artist` `drive` `folder-plus` `playlist-plus` `image` |
+| Actions | `search` `plus` `x` `check` `chevron-left` `chevron-right` `chevron-down` `chevron-up` `more` `trash` `edit` `refresh` `rotate-ccw` `sliders` `grid` `list` `arrow-up` `arrow-down` `external` `copy` |
 | Interface | `sun` `moon` `monitor` `sidebar` `info` `alert` `globe` `palette` |
 | Brand | `wavora` — the logo's waveform W on the glyph grid |
 
@@ -60,6 +62,8 @@ an accent tile.
 
 ## Checks
 
-`cargo test -p wavora-ui` decodes and registers every glyph through the same
-lowering the app uses, asserts that each declared solid form registered, and
-that every asset is on the 24-unit grid with round caps and joins.
+`cargo nextest run -p wavora-ui` decodes and registers every glyph through the
+same lowering the app uses, asserts that each declared solid form registered,
+that no glyph doubles fill and stroke on the same geometry, that cutout counters
+are wound opposite to their outer silhouette, and that every asset is on the
+24-unit grid with round caps and joins on strokes.

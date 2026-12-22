@@ -1,17 +1,17 @@
-use crate::artwork::{ArtworkCache, ArtworkGallery, configure_artwork_catalog};
+use crate::artwork::{ArtworkCache, ArtworkGallery, configure_artwork_store};
 use crate::ui::icons::Icons;
-use optics_app::{Application, Config, DevtoolsMode, RecordHost, StartHost, StopHost};
-use optics_ui::{TextBuf, key};
-use optics_window::{record_mark_static, request_animation_frame, request_frame_skip_render};
+use optics_app::{Application, Config, DevtoolsMode, StartHost, StopHost};
+use optics_ui::{MouseButton, TextBuf, key};
+use optics_window::{record_mark_static, request_frame_skip_render};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use wavora_app::{
-    App, AppError, PersistenceStore, PlaylistDisplay, PresentationDecision, ShortcutAction, View,
-    VisualStage, command_line_paths, command_line_preset, command_line_view,
+    App, AppError, PersistenceStore, PresentationDecision, ShortcutAction, View,
+    command_line_paths, command_line_view, discover_default_music_dir,
 };
 use wavora_i18n::{Key, text};
 use wavora_visuals::{VisualRenderer, shared_state};
@@ -38,39 +38,34 @@ pub enum UiError {
     Window(#[from] optics_app::RunError),
 }
 
-/// Oldest Optics release this host can *run* against.
-///
-/// `v0.0.96` replaced the `optics_app_opts.inspector` flag with the
-/// `devtools` policy enum (ADR-0195), so the options struct this binary embeds
-/// has a different layout: an older `liboptics_app` would read the activation
-/// policy out of the wrong bytes.
-const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 96);
-
-/// Whether a linked Optics version can stand in for the pinned one.
-#[must_use]
-fn optics_version_supported(version: (u32, u32, u32)) -> bool {
-    version.0 == MINIMUM_LINKED_OPTICS.0 && version >= MINIMUM_LINKED_OPTICS
-}
-
-/// Parses `major.minor.patch`, the only spelling the Optics libraries report.
-fn parse_optics_version(text: &str) -> Option<(u32, u32, u32)> {
-    let mut parts = text.trim().split('.');
-    let mut part = || parts.next()?.parse::<u32>().ok();
-    let version = (part()?, part()?, part()?);
-    if parts.next().is_some() {
-        return None;
-    }
-    Some(version)
-}
+/// The VFX compute pipeline requires the adopted Optics graphics ABI.
+const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 119);
 
 /// Refuses to start on an Optics older than [`MINIMUM_LINKED_OPTICS`].
 fn require_supported_optics() -> Result<(), UiError> {
-    for (library, version) in [
-        ("liboptics_window", optics_window::version()),
-        ("liboptics_ui", optics_ui::version()),
-        ("liboptics_gfx", optics_gfx::version()),
+    let (major, minor, patch) = MINIMUM_LINKED_OPTICS;
+    for (library, ok, version) in [
+        (
+            "liboptics_window",
+            optics_window::version_check(major, minor, patch),
+            optics_window::version(),
+        ),
+        (
+            "liboptics_ui",
+            optics_ui::version_check(
+                i32::try_from(major).unwrap_or(i32::MAX),
+                i32::try_from(minor).unwrap_or(i32::MAX),
+                i32::try_from(patch).unwrap_or(i32::MAX),
+            ),
+            optics_ui::version(),
+        ),
+        (
+            "liboptics_gfx",
+            optics_gfx::version_check(major, minor, patch),
+            optics_gfx::version(),
+        ),
     ] {
-        if !parse_optics_version(version).is_some_and(optics_version_supported) {
+        if !ok {
             return Err(UiError::OpticsTooOld {
                 library,
                 found: version.to_owned(),
@@ -98,6 +93,7 @@ pub fn shortcut_action(k: i32) -> Option<ShortcutAction> {
         KEY_FAVORITE => Some(ShortcutAction::ToggleFavorite),
         KEY_SPEED_DOWN => Some(ShortcutAction::CyclePlaybackSpeedReverse),
         KEY_SPEED_UP => Some(ShortcutAction::CyclePlaybackSpeed),
+        key::F11 => Some(ShortcutAction::ToggleFullscreen),
         key::ESCAPE => Some(ShortcutAction::LeaveVisualStage),
         _ => None,
     }
@@ -131,10 +127,15 @@ const fn devtools_mode() -> DevtoolsMode {
 pub fn run() -> Result<(), UiError> {
     require_supported_optics()?;
     let store = PersistenceStore::discover()?;
-    let (persistent, recovered_files) = store.load_resilient()?;
+    let (mut persistent, recovered_files) = store.load_resilient()?;
     let paths = command_line_paths();
+    if persistent
+        .config
+        .seed_default_music_root(discover_default_music_dir().as_deref(), !paths.is_empty())
+    {
+        let _ = store.save(&persistent);
+    }
     let requested_view = command_line_view();
-    let requested_preset = command_line_preset();
     let visuals = shared_state(&persistent.config.visual_stage);
     let paint_visuals = visuals.clone();
     let mut app = App::new(
@@ -145,13 +146,19 @@ pub fn run() -> Result<(), UiError> {
         &paths,
         visuals,
     )?;
-    app.set_animation_callback(request_animation_frame);
+    app.set_system_locale(optics_window::system_locale());
+    app.set_animation_callback(Application::request_frame);
+    let wake_ui = || {
+        let _ = Application::post(|| {});
+    };
+    app.set_wakeup_callback(wake_ui);
+    wavora_visuals::set_material_wakeup_callback(wake_ui);
     if let Some(view) = requested_view {
-        app.view = view;
-    }
-    if let Some(preset) = requested_preset {
-        let theme = VisualStage::theme_index_for_effect(preset);
-        app.apply_visual_theme(theme);
+        if view == View::Lyrics {
+            app.open_lyrics_sheet_immediate();
+        } else {
+            app.view = view;
+        }
     }
     if !recovered_files.is_empty() {
         let backups = recovered_files
@@ -171,14 +178,15 @@ pub fn run() -> Result<(), UiError> {
     // Wavora paints its own palette every frame; the window follows the
     // desktop scheme so `Application::prefers_dark` stays live for the
     // "System" appearance.
-    let window = Config::new("Wavora — local audio space")?
+    let mut applied_language = app.language;
+    let mut applied_fullscreen = false;
+    let window = Config::new(text(applied_language, Key::WindowTitle))?
         .app_id("io.github.ming2k.Wavora")?
         .size(1380, 860)
         .devtools(devtools_mode());
-    configure_artwork_catalog(app.catalog_path());
+    configure_artwork_store(app.catalog_path(), app.artwork_cache_dir());
     let artwork = Rc::new(RefCell::new(ArtworkCache::default()));
     let build_artwork = Rc::clone(&artwork);
-    let paint_artwork = Rc::clone(&artwork);
     let playlist_artwork = Rc::new(RefCell::new(ArtworkGallery::default()));
     let build_playlist_artwork = Rc::clone(&playlist_artwork);
     let queue_artwork = Rc::new(RefCell::new(ArtworkGallery::default()));
@@ -192,10 +200,28 @@ pub fn run() -> Result<(), UiError> {
     let stop_playlist_artwork = Rc::clone(&playlist_artwork);
     let stop_queue_artwork = Rc::clone(&queue_artwork);
     let visual_renderer = Rc::new(RefCell::new(VisualRenderer::default()));
+    visual_renderer
+        .borrow_mut()
+        .vfx_mut()
+        .apply_config(app.vfx_config());
+    if let Some(crashed_pack) = visual_renderer
+        .borrow_mut()
+        .vfx_mut()
+        .take_startup_crash_notice()
+    {
+        app.set_toast(
+            format!(
+                "Quarantined VFX pack `{crashed_pack}` after previous crash; reverted to safe theme"
+            ),
+            true,
+        );
+    }
     let build_visual_renderer = Rc::clone(&visual_renderer);
-    let paint_visual_renderer = Rc::clone(&visual_renderer);
     let stop_visual_renderer = Rc::clone(&visual_renderer);
-    let build_visuals = paint_visuals.clone();
+    let stage_compositor = Rc::new(RefCell::new(None::<crate::ui::StageCompositor>));
+    let build_stage_compositor = Rc::clone(&stage_compositor);
+    let stop_stage_compositor = Rc::clone(&stage_compositor);
+    let build_visuals = paint_visuals;
     // Device-backed texture uploads happen in the build callback using the
     // borrowed device from `on_start`, and are released in `on_stop` before
     // Optics destroys the device.
@@ -235,6 +261,7 @@ pub fn run() -> Result<(), UiError> {
         .on_start(move |host: StartHost| {
             let mut ui = host.ui();
             start_icons.set(Icons::register(&mut ui));
+            crate::ui::fonts::register_stage_fonts(&mut ui);
             *start_device.borrow_mut() = Some(host.optics_gfx_device());
             true
         })
@@ -242,32 +269,85 @@ pub fn run() -> Result<(), UiError> {
             let mut ui = host.ui();
             stop_icons.get().unregister(&mut ui);
             stop_icons.set(Icons::EMPTY);
+            crate::ui::fonts::reset_stage_fonts();
             stop_audio.stop();
             stop_artwork.borrow_mut().release();
             stop_playlist_artwork.borrow_mut().release();
             stop_queue_artwork.borrow_mut().release();
             stop_album_artwork.borrow_mut().release();
             stop_visual_renderer.borrow_mut().release();
+            if let Some(mut compositor) = stop_stage_compositor.borrow_mut().take() {
+                compositor.release();
+            }
             *stop_device.borrow_mut() = None;
-        })
-        .on_record(move |mut host: RecordHost| {
-            presents_counter.fetch_add(1, Ordering::Relaxed);
-            let artwork = paint_artwork.borrow().texture();
-            let encoder = host.encoder();
-            paint_visual_renderer.borrow_mut().paint(
-                &encoder,
-                host.scale(),
-                &paint_visuals,
-                artwork,
-            );
         })
         .run(move |frame, input| {
             let (width, height) = input.display_size();
             app.set_display_size(width, height);
-            let (_, scroll_y) = input.scroll();
-            let (_, scroll_pixels_y) = input.scroll_pixels();
+            app.set_pointer_state(
+                input.cursor(),
+                input.mouse_down(MouseButton::Left),
+                input.mouse_pressed(MouseButton::Left),
+                input.mouse_released(MouseButton::Left),
+            );
+            let (_scroll_x, scroll_y) = input.scroll();
+            let (_scroll_pixels_x, scroll_pixels_y) = input.scroll_pixels();
             app.set_wheel_scroll_y(scroll_y + scroll_pixels_y / 40.0);
-            if !app.text_input_focused && input.mods() == 0 {
+            let shortcut_mod = frame.key_convention().shortcut_mod();
+            if input.mods() == shortcut_mod {
+                const KEY_F: i32 = b'f' as i32;
+                const KEY_K: i32 = b'k' as i32;
+                const KEY_O: i32 = b'o' as i32;
+                for event in input.pressed_keys() {
+                    if event.repeat {
+                        continue;
+                    }
+                    match event.key {
+                        KEY_F => {
+                            app.close_lyrics_sheet();
+                            if app.view != View::Favorites {
+                                app.view = View::Library;
+                            }
+                            crate::ui::kit::request_search_focus();
+                        }
+                        KEY_K => {
+                            app.close_lyrics_sheet();
+                            app.view = View::Library;
+                            crate::ui::kit::request_search_focus();
+                        }
+                        KEY_O => {
+                            let language = app.language;
+                            if let Ok(uris) =
+                                optics_window::pick_files(Some(text(language, Key::AddFile)))
+                            {
+                                for uri in uris {
+                                    app.add_music_file_by_uri(&uri);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            } else if app.text_input_focused && input.mods() == 0 {
+                for event in input.pressed_keys() {
+                    if event.repeat {
+                        continue;
+                    }
+                    if event.key == key::F11 {
+                        crate::ui::kit::clear_focus(frame);
+                        app.toggle_stage_fullscreen();
+                    } else if event.key == key::ESCAPE {
+                        if matches!(app.view, View::Library | View::Favorites)
+                            && !search_buf.as_str().is_empty()
+                        {
+                            search_buf.set("");
+                            app.set_search("");
+                        } else {
+                            crate::ui::kit::clear_focus(frame);
+                        }
+                    }
+                }
+            } else if !app.text_input_focused && input.mods() == 0 {
                 for event in input.pressed_keys() {
                     if !event.repeat
                         && let Some(action) = shortcut_action(event.key)
@@ -277,30 +357,28 @@ pub fn run() -> Result<(), UiError> {
                 }
             }
             app.tick();
+            frame.set_language(Some(app.language.bcp47()));
             crate::ui::style::set_system_prefers_dark(Application::prefers_dark());
-            let is_lyrics_immersive = app.view == View::Lyrics && width >= 720.0;
-            let show_sidebar = width >= 760.0 && !is_lyrics_immersive;
+            let is_lyrics_settled = app.lyrics_sheet_settled_open();
+            let show_sidebar = width >= 760.0 && !is_lyrics_settled;
             let optics = build_device.borrow();
             let optics = optics.as_ref();
+            // One shared 4 ms synchronous CAS budget across every gallery this
+            // frame so cached local covers appear on Frame 1 without ever
+            // exceeding the frame budget even when multiple surfaces open at once.
+            let frame_sync_deadline = Instant::now() + Duration::from_millis(4);
+            let mut artwork_changed = false;
             let artwork = {
                 let mut cache = build_artwork.borrow_mut();
                 cache.select(app.current_track().map(|track| track.uri.as_str()));
                 if let Some(device) = optics {
-                    cache.prepare(device);
+                    artwork_changed |= cache.prepare(device);
                 }
                 cache.texture()
             };
-            if let Some(device) = optics {
-                build_visual_renderer
-                    .borrow_mut()
-                    .prepare(device, &build_visuals);
-            }
-            if (app.view == View::Playlists
-                && !app.playlist_detail_open()
-                && app.playlist_display() == PlaylistDisplay::Covers)
-                || show_sidebar
-            {
+            if app.view == View::Playlists || show_sidebar {
                 let mut gallery = build_playlist_artwork.borrow_mut();
+                gallery.set_frame_sync_deadline(frame_sync_deadline);
                 gallery.synchronize(
                     app.playlist_previews()
                         .iter()
@@ -308,33 +386,48 @@ pub fn run() -> Result<(), UiError> {
                 );
                 gallery.set_active(true);
                 if let Some(device) = optics {
-                    gallery.prepare(device);
+                    artwork_changed |= gallery.prepare(device);
                 }
             } else {
                 build_playlist_artwork.borrow_mut().set_active(false);
             }
             if app.queue_panel_progress() > f32::EPSILON {
                 let mut gallery = build_queue_artwork.borrow_mut();
+                gallery.set_frame_sync_deadline(frame_sync_deadline);
                 app.queue_items();
                 let tracks = app.tracks();
                 let queue_items = app.derived_queue();
-                gallery.synchronize(queue_items.iter().filter_map(|(_, track_index)| {
-                    tracks
-                        .get(*track_index)
-                        .map(|track| (track.id, std::slice::from_ref(&track.uri)))
-                }));
+                let history_items = app.derived_queue_history();
+                gallery.synchronize(queue_items.iter().chain(history_items.iter()).filter_map(
+                    |(_, track_index)| {
+                        tracks
+                            .get(*track_index)
+                            .map(|track| (track.id, std::slice::from_ref(&track.uri)))
+                    },
+                ));
                 gallery.set_active(true);
                 if let Some(device) = optics {
-                    gallery.prepare(device);
+                    artwork_changed |= gallery.prepare(device);
                 }
             } else {
                 build_queue_artwork.borrow_mut().set_active(false);
             }
+            // Upload any album covers whose background decode finished since
+            // the previous frame BEFORE `ui::build`, sharing the same 4 ms
+            // synchronous CAS budget so cached covers render on Frame 1.
+            {
+                let mut album_gallery = build_album_artwork.borrow_mut();
+                album_gallery.set_frame_sync_deadline(frame_sync_deadline);
+                if let Some(device) = optics {
+                    artwork_changed |= album_gallery.prepare(device);
+                }
+            }
             let current_icons = build_icons.get();
             {
+                let mut renderer = build_visual_renderer.borrow_mut();
+                let mut compositor = build_stage_compositor.borrow_mut();
                 let playlist_gallery = build_playlist_artwork.borrow();
                 let queue_gallery = build_queue_artwork.borrow();
-                let album_gallery = build_album_artwork.borrow();
                 crate::ui::build(
                     &mut app,
                     frame,
@@ -345,18 +438,41 @@ pub fn run() -> Result<(), UiError> {
                         current: artwork,
                         playlists: &playlist_gallery,
                         queue: &queue_gallery,
-                        albums: &album_gallery,
+                        albums: &build_album_artwork,
+                        device: optics,
                     },
+                    Some(crate::ui::StageHost {
+                        renderer: &mut renderer,
+                        device: optics,
+                        visuals: &build_visuals,
+                        compositor: &mut compositor,
+                        input,
+                    }),
                     &mut search_buf,
                     &mut playlist_name_buf,
                 );
+            }
+            if app.language != applied_language {
+                applied_language = app.language;
+                frame.set_language(Some(applied_language.bcp47()));
+                optics_window::set_title(text(applied_language, Key::WindowTitle));
+            }
+            if app.stage_fullscreen() != applied_fullscreen {
+                applied_fullscreen = app.stage_fullscreen();
+                if applied_fullscreen {
+                    optics_window::window_fullscreen();
+                } else {
+                    optics_window::window_windowed();
+                }
             }
             // Covers the views drew this frame: reconcile the album gallery
             // with exactly that set (decodes land on a later frame).
             {
                 let requests = crate::ui::take_album_requests();
                 let mut gallery = build_album_artwork.borrow_mut();
+                artwork_changed |= gallery.take_sync_uploaded();
                 if requests.is_empty() {
+                    gallery.synchronize(std::iter::empty::<(u64, &[String])>());
                     gallery.set_active(false);
                 } else {
                     let candidates: Vec<(u64, [String; 1])> = requests
@@ -370,23 +486,25 @@ pub fn run() -> Result<(), UiError> {
                     );
                     gallery.set_active(true);
                     if let Some(device) = optics {
-                        gallery.prepare(device);
+                        artwork_changed |= gallery.prepare(device);
                     }
                 }
             }
             if let Some(path) = app.take_path_clipboard_request() {
                 frame.copy(&path);
             }
-            let streaming = app.animation_pending()
-                || build_artwork.borrow().is_pending()
-                || build_album_artwork.borrow().is_pending()
-                || build_playlist_artwork.borrow().is_pending()
-                || build_queue_artwork.borrow().is_pending();
+            let ui_animating = crate::ui::take_ui_animations_pending();
+            let ui_frame_dirty = crate::ui::take_ui_frame_dirty();
+            let streaming = app.animation_pending() || frame.anim_pending() || ui_animating;
             if streaming {
-                request_animation_frame();
+                Application::request_frame();
             }
-            match app.presentation_decision(streaming) {
-                PresentationDecision::Present => {}
+            let decision =
+                app.presentation_decision(streaming, artwork_changed || ui_animating || ui_frame_dirty);
+            match decision {
+                PresentationDecision::Present => {
+                    presents_counter.fetch_add(1, Ordering::Relaxed);
+                }
                 PresentationDecision::SkipRender => request_frame_skip_render(),
                 PresentationDecision::MarkStatic => record_mark_static(),
             }
@@ -399,47 +517,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn optics_floor_accepts_the_pinned_release_and_newer() {
-        assert!(optics_version_supported((0, 0, 96)));
-        assert!(optics_version_supported((0, 0, 97)));
-        assert!(optics_version_supported((0, 1, 0)));
-    }
-
-    #[test]
-    fn optics_floor_refuses_older_releases() {
-        assert!(!optics_version_supported((0, 0, 95)));
-        assert!(!optics_version_supported((0, 0, 79)));
-        assert!(!optics_version_supported((0, 0, 1)));
-        assert!(!optics_version_supported((1, 0, 0)));
-    }
-
-    #[test]
-    fn optics_version_parses_the_reported_spelling_only() {
-        assert_eq!(parse_optics_version("0.0.96"), Some((0, 0, 96)));
-        assert_eq!(parse_optics_version(" 0.1.0 "), Some((0, 1, 0)));
-        assert_eq!(parse_optics_version("0.0"), None);
-        assert_eq!(parse_optics_version("0.0.96.1"), None);
-        assert_eq!(parse_optics_version("0.0.x"), None);
-    }
-
-    #[test]
-    fn every_linked_library_reports_the_version_shape_the_host_reads() {
-        for (library, version) in [
-            ("liboptics_window", optics_window::version()),
-            ("liboptics_ui", optics_ui::version()),
-            ("liboptics_gfx", optics_gfx::version()),
-        ] {
-            let parsed = parse_optics_version(version);
-            assert!(
-                parsed.is_some(),
-                "{library} reports `{version}`, which is not major.minor.patch"
-            );
-            assert_eq!(
-                parsed.map(|parsed| parsed.0),
-                Some(MINIMUM_LINKED_OPTICS.0),
-                "{library} reports `{version}`; a different major is a different ABI"
-            );
-        }
+    fn linked_optics_libraries_satisfy_minimum_floor() {
+        assert!(require_supported_optics().is_ok());
+        assert!(!optics_window::version_check(1, 0, 0));
+        assert!(!optics_ui::version_check(1, 0, 0));
+        assert!(!optics_gfx::version_check(1, 0, 0));
     }
 
     #[test]
@@ -452,7 +534,7 @@ mod tests {
         assert!(message.contains("liboptics_ui"), "{message}");
         assert!(message.contains("0.0.95"), "{message}");
         assert!(
-            message.contains("needs Optics 0.0.96 or newer"),
+            message.contains("needs Optics 0.0.119 or newer"),
             "the message must name the floor it enforces: {message}"
         );
     }
@@ -482,6 +564,14 @@ mod tests {
         assert_eq!(
             shortcut_action(i32::from(b']')),
             Some(ShortcutAction::CyclePlaybackSpeed)
+        );
+        assert_eq!(
+            shortcut_action(key::F11),
+            Some(ShortcutAction::ToggleFullscreen)
+        );
+        assert_eq!(
+            shortcut_action(key::ESCAPE),
+            Some(ShortcutAction::LeaveVisualStage)
         );
     }
 

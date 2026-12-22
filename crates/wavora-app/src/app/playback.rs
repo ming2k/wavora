@@ -10,7 +10,22 @@ impl App {
                 position_ms,
                 duration_ms,
             } => {
-                self.position_ms = position_ms;
+                // Guard against tiny backward jitter (<= 40 ms) when hardware
+                // clock polls arrive slightly behind display-rate extrapolation
+                // during steady playback, while honoring real seeks immediately.
+                const BACKWARD_JITTER_GUARD_MS: u64 = 40;
+                let now = Instant::now();
+                let smoothed = self.raw_smooth_position_ms();
+                let effective_pos = if self.playback_state == PlaybackState::Playing
+                    && smoothed > position_ms
+                    && smoothed.saturating_sub(position_ms) <= BACKWARD_JITTER_GUARD_MS
+                {
+                    smoothed
+                } else {
+                    position_ms
+                };
+                self.position_ms = effective_pos;
+                self.position_synced_at = now;
                 if duration_ms > 0 {
                     self.duration_ms = duration_ms;
                 }
@@ -23,6 +38,7 @@ impl App {
             AudioEvent::State(state) => {
                 if self.playback_state != state {
                     self.playback_state = state;
+                    self.position_synced_at = Instant::now();
                     self.transport_changed = true;
                 }
             }
@@ -71,6 +87,95 @@ impl App {
         );
         self.derived.invalidate_queue();
         self.play_track(track_id);
+    }
+
+    /// Deterministic track selection fixed for the user's current local day
+    /// (unless manually refreshed via [`App::refresh_daily_mix`]).
+    ///
+    /// Playing tracks never mutates the daily mix, so "For you today" stays
+    /// stable throughout the day.
+    pub fn daily_mix(&mut self) -> &[TrackId] {
+        let now = Instant::now();
+        let should_check_day = self
+            .daily_mix
+            .checked_at
+            .is_none_or(|checked| now.saturating_duration_since(checked) >= DAY_CHECK_INTERVAL);
+        if should_check_day {
+            let today = self.catalog.local_day_seed();
+            self.daily_mix.checked_at = Some(now);
+            if self.daily_mix.day != today {
+                self.daily_mix.day = today;
+                self.daily_mix.salt = self.catalog.daily_mix_salt(today).unwrap_or(0);
+                self.derived.daily_mix_dirty = true;
+            }
+        }
+        if self.derived.daily_mix_dirty {
+            self.daily_mix.tracks = select_daily_mix(
+                &self.tracks,
+                DAILY_MIX_LIMIT,
+                self.daily_mix.day,
+                self.daily_mix.salt,
+            );
+            self.derived.daily_mix_dirty = false;
+        }
+        &self.daily_mix.tracks
+    }
+
+    /// Manually shuffles today's daily mix to a fresh deterministic batch and
+    /// persists the salt for the current local day.
+    pub fn refresh_daily_mix(&mut self) {
+        if self.daily_mix.day == 0 {
+            self.daily_mix.day = self.catalog.local_day_seed();
+            self.daily_mix.checked_at = Some(Instant::now());
+        }
+        self.daily_mix.salt = self.daily_mix.salt.wrapping_add(1);
+        let _ = self
+            .catalog
+            .set_daily_mix_salt(self.daily_mix.day, self.daily_mix.salt);
+        self.derived.daily_mix_dirty = true;
+    }
+
+    /// Starts playing today's daily mix from `start`.
+    pub fn play_daily_mix(&mut self, start: usize) {
+        let tracks = self.daily_mix().to_vec();
+        if tracks.is_empty() {
+            return;
+        }
+        let start = start.min(tracks.len() - 1);
+        let track_id = tracks[start];
+        self.queue_source = QueueSource::DailyMix;
+        self.playback_queue = PlaybackQueue::new(tracks, Some(start));
+        self.derived.invalidate_queue();
+        self.play_track(track_id);
+    }
+
+    /// Starts playing the most-played track list from `index`.
+    pub fn play_most_played(&mut self, index: usize) {
+        let Some(track_id) = self.most_played.get(index).map(|entry| entry.track.id) else {
+            return;
+        };
+        self.queue_source = QueueSource::MostPlayed;
+        self.playback_queue = PlaybackQueue::new(
+            self.most_played
+                .iter()
+                .map(|entry| entry.track.id)
+                .collect(),
+            Some(index),
+        );
+        self.derived.invalidate_queue();
+        self.play_track(track_id);
+    }
+
+    /// Resumes the current track, or starts the most recent track (falling
+    /// back to the first library track when there is no history yet).
+    pub fn resume_or_play_recent(&mut self) {
+        if self.current_track().is_some() {
+            self.toggle_playback();
+        } else if !self.recent.is_empty() {
+            self.play_recent(0);
+        } else if !self.tracks.is_empty() {
+            self.play_index(0);
+        }
     }
 
     pub fn play_queue_position(&mut self, position: usize) {
@@ -139,6 +244,7 @@ impl App {
         let duration_ms = track.duration_ms;
         self.current_index = Some(index);
         self.position_ms = 0;
+        self.position_synced_at = Instant::now();
         self.duration_ms = duration_ms;
         self.seek_ratio = 0.0;
         self.playback_state = PlaybackState::Buffering;
@@ -147,7 +253,13 @@ impl App {
         self.loaded_uri = Some(uri.clone());
         self.refresh_current_lyrics();
         if let Err(error) = self.catalog.record_played(track_id) {
-            self.set_toast(format!("Could not update playback history: {error}"), true);
+            self.set_toast(
+                format!(
+                    "{}: {error}",
+                    text(self.language, Key::UpdatePlaybackHistoryFailed)
+                ),
+                true,
+            );
         } else {
             self.refresh_recent();
         }
@@ -165,7 +277,12 @@ impl App {
             .get(index)
             .is_some_and(|track| self.loaded_uri.as_deref() != Some(track.uri.as_str()));
         if needs_load {
-            self.play_index(index);
+            let track_id = self.tracks[index].id;
+            if self.playback_queue.current() == Some(track_id) {
+                self.play_track(track_id);
+            } else {
+                self.play_index(index);
+            }
             return;
         }
         if self.playback_state.is_active() {
@@ -185,6 +302,7 @@ impl App {
     pub fn previous(&mut self) {
         if self.position_ms > 4_000 {
             self.position_ms = 0;
+            self.position_synced_at = Instant::now();
             self.seek_ratio = 0.0;
             self.transport_changed = true;
             self.audio.seek(0);
@@ -195,6 +313,7 @@ impl App {
             self.play_track(track_id);
         } else {
             self.position_ms = 0;
+            self.position_synced_at = Instant::now();
             self.seek_ratio = 0.0;
             self.transport_changed = true;
             self.audio.seek(0);
@@ -238,6 +357,7 @@ impl App {
         if self.duration_ms > 0 {
             let position = target_ms.min(self.duration_ms);
             self.position_ms = position;
+            self.position_synced_at = Instant::now();
             self.seek_ratio = (position as f32 / self.duration_ms as f32).clamp(0.0, 1.0);
             self.transport_changed = true;
             self.audio.seek(position);
@@ -302,6 +422,12 @@ impl App {
 
     pub fn set_playback_speed(&mut self, speed: PlaybackSpeed) {
         if self.playback_speed != speed {
+            // Re-anchor the audible clock before switching speed so the
+            // already-elapsed interval is not retroactively rescaled.
+            if self.playback_state == PlaybackState::Playing {
+                self.position_ms = self.raw_smooth_position_ms();
+                self.position_synced_at = Instant::now();
+            }
             self.playback_speed = speed;
             self.audio.set_speed(speed.as_f32());
             self.config.playback_speed = speed;
@@ -311,9 +437,368 @@ impl App {
         }
     }
 
+    /// Current signed A/V sync offset in milliseconds (`-500..=500`, ADR-0014 `INV-SYNC-06`).
+    #[must_use]
+    pub const fn av_sync_offset_ms(&self) -> i32 {
+        self.config.av_sync_offset_ms
+    }
+
+    /// Live automatic audio output latency snapshot detected from `PipeWire`
+    /// (transport/codec profile + auto-compensated ms), if available.
+    #[must_use]
+    pub fn output_latency_snapshot(&self) -> Option<wavora_media::OutputLatencySnapshot> {
+        self.audio.output_latency_snapshot()
+    }
+
+    /// Updates the signed A/V sync offset (ms), propagating lock-free to the
+    /// audio worker for VFX feature alignment and persisting to config.
+    pub fn set_av_sync_offset_ms(&mut self, offset_ms: i32) {
+        let clamped = offset_ms.clamp(
+            crate::config::MIN_AV_SYNC_OFFSET_MS,
+            crate::config::MAX_AV_SYNC_OFFSET_MS,
+        );
+        if self.config.av_sync_offset_ms != clamped {
+            self.config.av_sync_offset_ms = clamped;
+            self.audio.set_av_sync_offset_ms(clamped);
+            self.transport_changed = true;
+            self.mark_persistence_dirty();
+            self.request_animation_frame();
+        }
+    }
+
+    pub fn set_time_stretch_mode(&mut self, mode: TimeStretchMode) {
+        if self.time_stretch_mode != mode {
+            self.time_stretch_mode = mode;
+            self.audio.set_stretch_mode(mode);
+            self.config.time_stretch_mode = mode;
+            self.mark_persistence_dirty();
+        }
+    }
+
+    /// Replaces the active audio effects configuration, pushes it to the
+    /// audio worker, and marks config persistence dirty when changed.
+    pub fn set_audio_effects(&mut self, effects: AudioEffects) {
+        let normalized = effects.normalized();
+        if self.audio_effects != normalized {
+            self.audio_effects = normalized;
+            self.audio.set_effects(normalized);
+            self.config.audio_effects = normalized;
+            self.mark_persistence_dirty();
+        }
+    }
+
+    pub fn set_eq_enabled(&mut self, enabled: bool) {
+        let mut next = self.audio_effects;
+        next.enabled = enabled;
+        self.set_audio_effects(next);
+    }
+
+    pub fn apply_eq_preset(&mut self, preset: EqualizerPreset) {
+        let mut next = self.audio_effects;
+        next.equalizer.apply_preset(preset);
+        if preset != EqualizerPreset::Flat {
+            next.enabled = true;
+        }
+        self.set_audio_effects(next);
+    }
+
+    pub fn set_eq_band(&mut self, band: usize, gain_db: f32) {
+        let mut next = self.audio_effects;
+        next.equalizer.set_band(band, gain_db);
+        if next.equalizer.bands_db.get(band).is_some_and(|g| g.abs() >= 0.05) {
+            next.enabled = true;
+        }
+        let prev_gain = self.audio_effects.equalizer.bands_db.get(band).copied();
+        self.set_audio_effects(next);
+        if let Some(actual) = self.audio_effects.equalizer.bands_db.get(band).copied()
+            && prev_gain.is_none_or(|prev| (prev - actual).abs() >= 0.05)
+        {
+            self.preview_eq_band_feedback(band, actual);
+        }
+    }
+
+    pub fn set_eq_preamp(&mut self, preamp_db: f32) {
+        let mut next = self.audio_effects;
+        next.equalizer.set_preamp(preamp_db);
+        if next.equalizer.preamp_db.abs() >= 0.05 {
+            next.enabled = true;
+        }
+        let prev = self.audio_effects.equalizer.preamp_db;
+        self.set_audio_effects(next);
+        let actual = self.audio_effects.equalizer.preamp_db;
+        if (prev - actual).abs() >= 0.05 {
+            self.preview_sfx_control_feedback(380.0 * 2.0_f32.powf(actual / 24.0), actual.abs() < 0.05, actual.abs() / 12.0);
+        }
+    }
+
+    pub fn set_stereo_width(&mut self, width: f32) {
+        let mut next = self.audio_effects;
+        next.stereo_width = width;
+        next = next.normalized();
+        if !next.is_stereo_width_neutral() {
+            next.enabled = true;
+        }
+        let prev = self.audio_effects.stereo_width;
+        self.set_audio_effects(next);
+        let actual = self.audio_effects.stereo_width;
+        if (prev - actual).abs() >= 0.005 {
+            let neutral = self.audio_effects.is_stereo_width_neutral();
+            self.preview_sfx_control_feedback(
+                440.0 * 2.0_f32.powf((actual - 1.0) * 0.5),
+                neutral,
+                (actual - 1.0).abs(),
+            );
+        }
+    }
+
+    fn preview_eq_band_feedback(&self, band: usize, gain_db: f32) {
+        #[allow(clippy::cast_precision_loss)]
+        let band_base = 240.0 * 2.0_f32.powf((band as f32) * 0.21);
+        let freq = band_base * 2.0_f32.powf(gain_db / 36.0);
+        self.preview_sfx_control_feedback(freq, gain_db.abs() < 0.05, gain_db.abs() / 12.0);
+    }
+
+    fn preview_sfx_control_feedback(&self, freq_hz: f32, at_detent: bool, intensity: f32) {
+        if !self.playback_state.is_playing() {
+            let scale = self.volume.clamp(0.25, 1.0);
+            let (level, duration_ms) = if at_detent {
+                (0.55 * scale, 28)
+            } else {
+                ((0.24 + intensity.clamp(0.0, 1.0) * 0.45) * scale, 45)
+            };
+            self.audio.preview_tone(freq_hz, level, duration_ms);
+        }
+    }
+
+    pub fn set_limiter_enabled(&mut self, enabled: bool) {
+        let mut next = self.audio_effects;
+        next.limiter = enabled;
+        self.set_audio_effects(next);
+    }
+
+    pub fn reset_audio_effects(&mut self) {
+        self.set_audio_effects(AudioEffects::default());
+    }
+
     /// The track under the playhead, if any.
     #[must_use]
     pub fn current_track(&self) -> Option<&Track> {
         self.current_index.and_then(|index| self.tracks.get(index))
+    }
+}
+
+/// Deterministic, artist-diversified, favorite-aware daily mix selection.
+///
+/// Uses bounded top-K candidate pools (never sorting the full library) so
+/// five-digit libraries stay fast, caps each primary artist to 2 tracks when
+/// enough distinct artists exist, and blends up to ~1/3 user favorites with
+/// the wider library while ordering the final mix by `(rank, index)`.
+fn select_daily_mix(tracks: &[Track], count: usize, day: u64, salt: u64) -> Vec<TrackId> {
+    const MAX_PER_ARTIST: usize = 2;
+
+    if count == 0 || tracks.is_empty() {
+        return Vec::new();
+    }
+    let pool_limit = count.saturating_mul(6).min(tracks.len());
+    let fav_quota = count / 3;
+
+    let mut fav_pool: Vec<(u64, usize)> = Vec::with_capacity(pool_limit + 1);
+    let mut all_pool: Vec<(u64, usize)> = Vec::with_capacity(pool_limit + 1);
+
+    for (index, track) in tracks.iter().enumerate() {
+        let rank = daily_mix_rank(&track.uri, day, salt);
+        push_bounded(&mut all_pool, (rank, index), pool_limit);
+        if track.favorite && fav_quota > 0 {
+            push_bounded(&mut fav_pool, (rank, index), pool_limit);
+        }
+    }
+
+    let mut chosen: Vec<(u64, usize, TrackId)> = Vec::with_capacity(count);
+    let mut seen_ids: HashSet<TrackId> = HashSet::with_capacity(count);
+    let mut artist_counts: HashMap<String, usize> = HashMap::new();
+
+    let try_add = |rank: u64,
+                   index: usize,
+                   enforce_cap: bool,
+                   chosen: &mut Vec<(u64, usize, TrackId)>,
+                   seen_ids: &mut HashSet<TrackId>,
+                   artist_counts: &mut HashMap<String, usize>|
+     -> bool {
+        let track = &tracks[index];
+        if seen_ids.contains(&track.id) {
+            return false;
+        }
+        let artist_key = normalized_primary_artist(&track.artist);
+        if enforce_cap
+            && !artist_key.is_empty()
+            && artist_counts.get(&artist_key).copied().unwrap_or(0) >= MAX_PER_ARTIST
+        {
+            return false;
+        }
+        seen_ids.insert(track.id);
+        if !artist_key.is_empty() {
+            *artist_counts.entry(artist_key).or_insert(0) += 1;
+        }
+        chosen.push((rank, index, track.id));
+        true
+    };
+
+    // Pass 1: seed up to `fav_quota` favorites while respecting artist diversity.
+    for &(rank, index) in &fav_pool {
+        if chosen.len() >= fav_quota {
+            break;
+        }
+        try_add(
+            rank,
+            index,
+            true,
+            &mut chosen,
+            &mut seen_ids,
+            &mut artist_counts,
+        );
+    }
+
+    // Pass 2: fill remaining slots from the wider library with artist diversity.
+    for &(rank, index) in &all_pool {
+        if chosen.len() >= count {
+            break;
+        }
+        try_add(
+            rank,
+            index,
+            true,
+            &mut chosen,
+            &mut seen_ids,
+            &mut artist_counts,
+        );
+    }
+
+    // Pass 3: relax artist cap only if the library has too few distinct artists.
+    if chosen.len() < count {
+        for &(rank, index) in &all_pool {
+            if chosen.len() >= count {
+                break;
+            }
+            try_add(
+                rank,
+                index,
+                false,
+                &mut chosen,
+                &mut seen_ids,
+                &mut artist_counts,
+            );
+        }
+    }
+
+    // Interleave favorites and library tracks naturally by deterministic rank.
+    chosen.sort_unstable_by_key(|&(rank, index, _)| (rank, index));
+    chosen.into_iter().map(|(_, _, id)| id).collect()
+}
+
+fn push_bounded(pool: &mut Vec<(u64, usize)>, item: (u64, usize), limit: usize) {
+    if pool.len() == limit && item >= pool[limit - 1] {
+        return;
+    }
+    let pos = pool.partition_point(|&existing| existing < item);
+    pool.insert(pos, item);
+    if pool.len() > limit {
+        pool.pop();
+    }
+}
+
+fn normalized_primary_artist(artist: &str) -> String {
+    let primary = artist.split(',').next().unwrap_or("").trim();
+    if primary.is_empty() || primary.eq_ignore_ascii_case("Unknown artist") {
+        String::new()
+    } else {
+        primary.to_lowercase()
+    }
+}
+
+fn daily_mix_rank(uri: &str, day: u64, salt: u64) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64
+        ^ day.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ salt.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    for byte in uri.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    // SplitMix64 finalizer so consecutive days/salts spread uniformly.
+    hash ^= hash >> 30;
+    hash = hash.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    hash ^= hash >> 27;
+    hash = hash.wrapping_mul(0x94d0_49bb_1331_11eb);
+    hash ^ (hash >> 31)
+}
+
+#[cfg(test)]
+mod daily_mix_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn sample_tracks(count: usize) -> Vec<Track> {
+        (0..count)
+            .map(|i| {
+                let path = format!("/music/artist-{i}/track-{i:03}.flac");
+                let mut track =
+                    Track::from_path(TrackId::new(), format!("file://{path}"), Path::new(&path));
+                track.artist = format!("Artist {i}");
+                track
+            })
+            .collect()
+    }
+
+    #[test]
+    fn daily_mix_is_stable_within_day_and_changes_across_days_or_refresh() {
+        let tracks = sample_tracks(60);
+        let first = select_daily_mix(&tracks, 20, 20_261_216, 0);
+        let again = select_daily_mix(&tracks, 20, 20_261_216, 0);
+        let refreshed = select_daily_mix(&tracks, 20, 20_261_216, 1);
+        let next_day = select_daily_mix(&tracks, 20, 20_261_217, 0);
+
+        assert_eq!(first.len(), 20);
+        assert_eq!(first, again);
+        assert_ne!(first, refreshed);
+        assert_ne!(first, next_day);
+    }
+
+    #[test]
+    fn daily_mix_enforces_artist_diversity_and_blends_favorites() {
+        let mut tracks = Vec::new();
+        // 30 tracks by one dominant artist + 30 tracks by distinct artists (6 favorited).
+        for i in 0..30 {
+            let path = format!("/music/dominant/track-{i:03}.flac");
+            let mut track =
+                Track::from_path(TrackId::new(), format!("file://{path}"), Path::new(&path));
+            track.artist = "Dominant Artist".to_owned();
+            tracks.push(track);
+        }
+        for i in 0..30 {
+            let path = format!("/music/other-{i}/track-{i:03}.flac");
+            let mut track =
+                Track::from_path(TrackId::new(), format!("file://{path}"), Path::new(&path));
+            track.artist = format!("Other Artist {i}");
+            track.favorite = i < 6;
+            tracks.push(track);
+        }
+
+        let mix = select_daily_mix(&tracks, 18, 20_261_216, 0);
+        assert_eq!(mix.len(), 18);
+
+        let by_id: HashMap<TrackId, &Track> = tracks.iter().map(|t| (t.id, t)).collect();
+        let dominant_count = mix
+            .iter()
+            .filter(|id| by_id[id].artist == "Dominant Artist")
+            .count();
+        let favorite_count = mix.iter().filter(|id| by_id[id].favorite).count();
+
+        assert!(
+            dominant_count <= 2,
+            "dominant artist should be capped at 2 tracks, got {dominant_count}"
+        );
+        assert_eq!(
+            favorite_count, 6,
+            "favorites quota (18/3 = 6) should be included"
+        );
     }
 }

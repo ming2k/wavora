@@ -11,17 +11,25 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+    with:
+      source_ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
   build-linux:
+    needs: verify
     name: Build self-contained Linux release
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -55,51 +63,22 @@ jobs:
             target
           key: ${{ runner.os }}-release-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
 
-      - name: Resolve pinned Optics rev from Cargo.lock
-        id: optics_rev
+      - name: Check Optics tag and select the native compiler
         run: |
-          set -euo pipefail
-          REV=$(grep -oP 'optics\.git\?rev=\K[0-9a-f]{40}' Cargo.lock | head -1)
-          if [ -z "$REV" ]; then
-            echo "::error::Could not find optics rev in Cargo.lock"
-            exit 1
-          fi
-          echo "Resolved Optics rev: $REV"
-          echo "rev=$REV" >> "$GITHUB_OUTPUT"
+          scripts/optics-release-ref.sh
+          echo "CC=gcc-15" >> "$GITHUB_ENV"
 
-      - name: Build and install Optics (static)
-        env:
-          OPTICS_REV: ${{ steps.optics_rev.outputs.rev }}
-          CC: gcc-15
-        run: |
-          git clone https://github.com/ming2k/optics.git /tmp/optics
-          git -C /tmp/optics checkout "$OPTICS_REV"
-          meson setup /tmp/optics/build /tmp/optics \
-            --prefix=/tmp/optics-prefix \
-            --libdir=lib \
-            -Ddefault_library=static \
-            -Dexamples=false \
-            -Dtests=false
-          meson compile -C /tmp/optics/build
-          meson install -C /tmp/optics/build
-
-      - name: Build Wavora (release, static Optics)
-        env:
-          PKG_CONFIG_PATH: /tmp/optics-prefix/lib/pkgconfig
-          PKG_CONFIG_ALL_STATIC: '1'
-          FLUX_USE_INSTALLED: '1'
-          LENS_USE_INSTALLED: '1'
-          IRIS_USE_INSTALLED: '1'
+      - name: Build Wavora with the locked Optics sources
         run: cargo build --release --locked
 
       - name: Verify static linking
         run: |
           set -e
-          if ldd target/release/wavora | grep -E 'lib(iris|lens|flux)\.so'; then
+          if ldd target/release/wavora | grep -E 'liboptics_.*\.so'; then
             echo "::error::Optics shared libraries found in runtime deps — expected static linking"
             exit 1
           fi
-          echo "OK: no libiris/liblens/libflux in runtime deps"
+          echo "OK: no liboptics_*.so in runtime deps"
 
       - name: Stage release tree
         env:
@@ -145,6 +124,8 @@ jobs:
             "$STAGE_DIR/share/icons/hicolor/scalable/apps/io.github.ming2k.Wavora.svg"
           install -Dm644 README.md "$STAGE_DIR/README.md"
           install -Dm644 LICENSE "$STAGE_DIR/LICENSE"
+          install -Dm644 assets/fonts/cormorant-garamond/OFL.txt \
+            "$STAGE_DIR/share/licenses/wavora/cormorant-garamond/OFL.txt"
           chmod +x "$STAGE_DIR/bin/wavora"
 
           mkdir stage
@@ -160,11 +141,15 @@ jobs:
           path: stage/
 
   release:
+    permissions:
+      contents: write
     name: Publish GitHub release
     needs: build-linux
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - uses: actions/download-artifact@v4
         with:

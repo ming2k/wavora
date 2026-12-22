@@ -4,10 +4,12 @@ use super::style::palette;
 use crate::ui_widgets::tokens::{radius, space, type_scale};
 use optics_ui::patterns::{MenuItem, PopupMenu};
 use optics_ui::sys;
-use optics_ui::{Color, Frame, Rect, Theme};
+use optics_ui::{Color, Frame, IconId, Insets, Rect, Theme};
 
 /// Stable id of the track row context menu.
 pub(crate) const TRACK_MENU_ID: &str = "track-row-menu";
+/// Stable id of the track row "add to playlist" picker popup.
+pub(crate) const PLAYLIST_PICKER_ID: &str = "track-playlist-picker";
 
 /// Temporarily apply a theme for the duration of a closure, restoring the previous
 /// theme afterwards so changes cannot leak into subsequent widgets or frames.
@@ -32,6 +34,7 @@ pub struct TableColumn<'a> {
 pub struct TableOpts {
     pub row_height: f32,
     pub show_header: bool,
+    pub viewport_width: Option<f32>,
     pub viewport_height: Option<f32>,
 }
 
@@ -40,9 +43,69 @@ impl Default for TableOpts {
         Self {
             row_height: 42.0,
             show_header: true,
+            viewport_width: None,
             viewport_height: None,
         }
     }
+}
+
+/// Resolves exact pixel widths for every column so fixed and flex columns
+/// always fit within `row_width` without collapsing flex columns or
+/// overflowing the viewport.
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn resolve_column_widths(
+    columns: &[TableColumn<'_>],
+    row_width: f32,
+    padding_x: f32,
+    col_gap: f32,
+) -> Vec<f32> {
+    if columns.is_empty() {
+        return Vec::new();
+    }
+    let total_gaps = col_gap * (columns.len().saturating_sub(1) as f32);
+    let inner_width = (row_width - 2.0 * padding_x - total_gaps).max(0.0);
+    let fixed_sum: f32 = columns
+        .iter()
+        .filter(|col| col.width > 0.0)
+        .map(|col| col.width)
+        .sum();
+    let flex_count = columns.iter().filter(|col| col.width <= 0.0).count();
+
+    if flex_count == 0 {
+        let scale = if fixed_sum > inner_width && fixed_sum > 0.0 {
+            inner_width / fixed_sum
+        } else {
+            1.0
+        };
+        return columns
+            .iter()
+            .map(|col| (col.width * scale).max(1.0))
+            .collect();
+    }
+
+    let min_flex_total = (flex_count as f32 * 140.0).min(inner_width * 0.45);
+    let (fixed_scale, flex_width) = if fixed_sum + min_flex_total <= inner_width {
+        (1.0, (inner_width - fixed_sum) / flex_count as f32)
+    } else {
+        let available_fixed = (inner_width - min_flex_total).max(0.0);
+        let scale = if fixed_sum > 0.0 {
+            available_fixed / fixed_sum
+        } else {
+            1.0
+        };
+        (scale, min_flex_total / flex_count as f32)
+    };
+
+    columns
+        .iter()
+        .map(|col| {
+            if col.width > 0.0 {
+                (col.width * fixed_scale).max(1.0)
+            } else {
+                flex_width.max(1.0)
+            }
+        })
+        .collect()
 }
 
 /// Interaction result of [`table`].
@@ -80,7 +143,7 @@ where
 
     let gap = frame.theme().gap();
     let row_step = row_height + gap;
-    let scroll_y = scroll_offset(frame, id).map_or(0.0, |(_, y)| y).max(0.0);
+    let scroll_y = frame.scroll_offset(id).map_or(0.0, |(_, y)| y).max(0.0);
     let header_offset = if opts.show_header { 30.0 + gap } else { 0.0 };
     let content_y = (scroll_y - header_offset).max(0.0);
     let first_visible = (content_y / row_step).floor() as usize;
@@ -91,37 +154,41 @@ where
     let end_row = (first_visible + visible_rows + overscan).min(row_count);
 
     let p = palette();
-    frame.scroll(id, |frame| {
+    let row_width = (opts.viewport_width.unwrap_or(800.0) - super::CONTENT_PAD).max(1.0);
+    let col_widths = resolve_column_widths(columns, row_width, space::MD, space::LG);
+    frame
+        .scroll_area(id)
+        .padding_insets(Insets {
+            top: 0.0,
+            right: super::CONTENT_PAD,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .show(|frame| {
         if opts.show_header {
-            let theme = frame.theme();
+            let header_theme = frame.theme().with_fg(p.text_tertiary);
             frame
                 .row()
+                .width(row_width)
                 .height(30.0)
                 .gap(space::LG)
                 .padding_xy(space::MD, 0.0)
                 .items_center()
                 .show(|frame| {
-                    frame.set_theme(theme.with_fg(p.text_tertiary));
-                    for column in columns {
-                        let (width, flex) = if column.width > 0.0 {
-                            (column.width, 0.0)
-                        } else {
-                            (0.0, 1.0)
-                        };
-                        frame
-                            .row()
-                            .width(width)
-                            .flex(flex)
-                            .items_center()
-                            .show(|frame| {
+                    with_theme(frame, header_theme, |frame| {
+                        for (column, &col_width) in columns.iter().zip(&col_widths) {
+                            frame.row().width(col_width).items_center().show(|frame| {
                                 frame
                                     .text(column.title)
+                                    .width(col_width)
+                                    .max_width(col_width)
                                     .size(type_scale::CAPTION)
                                     .weight(600.0)
+                                    .ellipsis()
                                     .show();
                             });
-                    }
-                    frame.set_theme(theme);
+                        }
+                    });
                 });
         }
         if row_count > 0 && start_row > 0 {
@@ -137,6 +204,7 @@ where
             let (response, ()) = frame
                 .row()
                 .id(&row_id)
+                .width(row_width)
                 .height(row_height)
                 .gap(space::LG)
                 .padding_xy(space::MD, 0.0)
@@ -148,32 +216,24 @@ where
                 })
                 .corner_radii(radius::MD)
                 .show(|frame| {
-                    for (column_index, column) in columns.iter().enumerate() {
-                        let (width, flex) = if column.width > 0.0 {
-                            (column.width, 0.0)
-                        } else {
-                            (0.0, 1.0)
-                        };
+                    for (column_index, &col_width) in col_widths.iter().enumerate() {
                         let text = cell(row, column_index);
-                        frame
-                            .row()
-                            .width(width)
-                            .flex(flex)
-                            .items_center()
-                            .show(|frame| {
-                                let color = match (selected, column_index) {
-                                    (true, 0) => p.accent_ink,
-                                    (_, 0) => p.text,
-                                    _ => p.text_secondary,
-                                };
-                                frame
-                                    .text(&text)
-                                    .size(type_scale::LABEL)
-                                    .weight(if column_index == 0 { 550.0 } else { 400.0 })
-                                    .color(color)
-                                    .ellipsis()
-                                    .show();
-                            });
+                        frame.row().width(col_width).items_center().show(|frame| {
+                            let color = match (selected, column_index) {
+                                (true, 0) => p.accent_ink,
+                                (_, 0) => p.text,
+                                _ => p.text_secondary,
+                            };
+                            frame
+                                .text(&text)
+                                .width(col_width)
+                                .max_width(col_width)
+                                .size(type_scale::LABEL)
+                                .weight(if column_index == 0 { 550.0 } else { 400.0 })
+                                .color(color)
+                                .ellipsis()
+                                .show();
+                        });
                     }
                 });
             if response.clicked {
@@ -193,38 +253,6 @@ where
         }
     });
     result
-}
-
-/// Previous-frame scroll offset of the scroll area `id`.
-#[allow(unsafe_code)]
-pub fn scroll_offset(frame: &mut Frame, id: &str) -> Option<(f32, f32)> {
-    let (mut x, mut y) = (0.0_f32, 0.0_f32);
-    let found = with_cstr(id, |c_id| {
-        let opts = sys::optics_ui_scroll_offset_opts {
-            id: c_id.as_ptr(),
-            out_x: &raw mut x,
-            out_y: &raw mut y,
-        };
-        // SAFETY: ui is live inside a frame; id and out pointers outlive the call.
-        unsafe { sys::optics_ui_scroll_offset(frame.as_raw(), &raw const opts) }
-    });
-    found.then_some((x, y))
-}
-
-/// Sets the scroll offset of the scroll area `id`.
-#[allow(unsafe_code)]
-pub fn scroll_to(frame: &mut Frame, id: &str, x: f32, y: f32) {
-    with_cstr(id, |c_id| {
-        let opts = sys::optics_ui_scroll_to_opts {
-            id: c_id.as_ptr(),
-            x,
-            y,
-        };
-        // SAFETY: ui is live inside a frame; id outlives the call.
-        unsafe {
-            sys::optics_ui_scroll_to(frame.as_raw(), &raw const opts);
-        }
-    });
 }
 
 /// Whether the pointer is over the absolutely-placed subtree `id`.
@@ -272,7 +300,7 @@ fn with_cstr<R>(value: &str, f: impl FnOnce(&std::ffi::CStr) -> R) -> R {
 #[derive(Clone, Debug)]
 pub struct ContextItem<T: Copy> {
     pub label: String,
-    pub icon: Option<sys::optics_ui_icon_id>,
+    pub icon: Option<IconId>,
     pub shortcut: Option<String>,
     pub disabled: bool,
     pub data: Option<T>,
@@ -302,7 +330,7 @@ impl<T: Copy> ContextItem<T> {
     }
 
     #[must_use]
-    pub fn icon(mut self, icon: sys::optics_ui_icon_id) -> Self {
+    pub fn icon(mut self, icon: IconId) -> Self {
         self.icon = Some(icon);
         self
     }
@@ -351,4 +379,48 @@ pub fn context_menu<T: Copy>(
 
     let chosen = PopupMenu::new(id).show(frame, anchor, &menu_items)?;
     items.get(chosen).and_then(|item| item.data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolved_column_widths_give_flex_column_positive_space_and_never_overflow() {
+        let columns = [
+            TableColumn {
+                title: "Title",
+                width: 0.0,
+            },
+            TableColumn {
+                title: "Artist",
+                width: 220.0,
+            },
+            TableColumn {
+                title: "Album",
+                width: 230.0,
+            },
+            TableColumn {
+                title: "Duration",
+                width: 70.0,
+            },
+        ];
+
+        // Wide viewport: fixed columns keep exact width, flex column gets the remainder.
+        let wide = resolve_column_widths(&columns, 960.0, 12.0, 16.0);
+        assert_eq!(wide.len(), 4);
+        assert!((wide[1] - 220.0).abs() < 0.01);
+        assert!((wide[2] - 230.0).abs() < 0.01);
+        assert!((wide[3] - 70.0).abs() < 0.01);
+        assert!((wide[0] - (960.0 - 24.0 - 48.0 - 520.0)).abs() < 0.01);
+
+        // Narrow viewport: fixed columns scale down so Title never collapses to 0.
+        let narrow = resolve_column_widths(&columns, 420.0, 12.0, 16.0);
+        assert!(narrow[0] >= 100.0, "flex column collapsed: {narrow:?}");
+        let total: f32 = narrow.iter().sum::<f32>() + 24.0 + 48.0;
+        assert!(
+            total <= 420.1,
+            "columns overflowed narrow viewport: {total} > 420"
+        );
+    }
 }

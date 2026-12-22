@@ -1,6 +1,28 @@
 use super::*;
 use std::path::PathBuf;
 
+/// Carry scheduling error across frames without replaying it as animation time.
+#[derive(Default)]
+pub(super) struct StageClock {
+    phase: f32,
+    elapsed: f32,
+}
+
+impl StageClock {
+    pub(super) fn advance(&mut self, dt: f32) -> Option<f32> {
+        const VSYNC_JITTER_MARGIN: f32 = 0.001;
+        self.phase += dt;
+        self.elapsed += dt;
+        if self.phase + VSYNC_JITTER_MARGIN < VISUAL_STAGE_MIN_INTERVAL {
+            return None;
+        }
+        // Discard missed ticks after stalls. A slightly early tick borrows
+        // from the next interval to keep the average rate bounded.
+        self.phase = (self.phase - VISUAL_STAGE_MIN_INTERVAL).min(VISUAL_STAGE_MIN_INTERVAL);
+        Some(std::mem::take(&mut self.elapsed))
+    }
+}
+
 impl Drop for App {
     fn drop(&mut self) {
         self.save_persistence();
@@ -69,8 +91,9 @@ pub fn command_line_paths() -> Vec<PathBuf> {
 }
 
 pub fn command_line_view() -> Option<View> {
-    std::env::args()
-        .find_map(|argument| match argument.as_str() {
+    std::env::args_os()
+        .skip(1)
+        .find_map(|argument| match argument.to_str()? {
             "--visuals" | "--lyrics" => Some(View::Lyrics),
             _ => None,
         })
@@ -99,15 +122,25 @@ fn dev_view_override() -> Option<View> {
     }
 }
 
-pub fn command_line_preset() -> Option<usize> {
-    std::env::args()
-        .find_map(|argument| argument.strip_prefix("--preset=")?.parse::<usize>().ok())
-        .map(|preset| preset % SUBJECT_EFFECTS.len())
-}
-
 fn argument_to_path(argument: std::ffi::OsString) -> PathBuf {
     let uri_path = argument.to_str().and_then(file_uri_to_path);
     uri_path.unwrap_or_else(|| PathBuf::from(argument))
+}
+
+pub(crate) const COVER_CANDIDATE_LIMIT: u32 = 12;
+
+impl PlaylistPreview {
+    /// Keep track artwork as fallback if the dedicated cover cannot be decoded.
+    pub(crate) fn with_local_cover(mut self, catalog: &Catalog) -> Self {
+        let path = catalog
+            .path()
+            .with_file_name("playlist-covers")
+            .join(format!("{}.png", self.playlist_id));
+        if path.is_file() {
+            self.cover_candidates.insert(0, path_to_file_uri(&path));
+        }
+        self
+    }
 }
 
 pub(crate) fn load_playlist_previews(
@@ -118,22 +151,26 @@ pub(crate) fn load_playlist_previews(
         .iter()
         .map(|playlist| {
             catalog
-                .playlist_tracks(playlist.id)
-                .map(|tracks| playlist_preview(playlist.id, &tracks))
+                .playlist_cover_candidates(playlist.id, COVER_CANDIDATE_LIMIT)
+                .map(|cover_candidates| {
+                    PlaylistPreview {
+                        playlist_id: playlist.id,
+                        cover_candidates,
+                    }
+                    .with_local_cover(catalog)
+                })
         })
         .collect()
 }
 
 pub(crate) fn playlist_preview(playlist_id: PlaylistId, tracks: &[Track]) -> PlaylistPreview {
-    const COVER_CANDIDATE_LIMIT: usize = 12;
-
     let mut seen = HashSet::new();
     let cover_candidates = tracks
         .iter()
         .filter(|track| track.available)
         .filter(|track| seen.insert(track.uri.as_str()))
         .map(|track| track.uri.clone())
-        .take(COVER_CANDIDATE_LIMIT)
+        .take(COVER_CANDIDATE_LIMIT as usize)
         .collect();
     PlaylistPreview {
         playlist_id,
@@ -200,14 +237,8 @@ pub(crate) fn advance_queue_panel(progress: f32, open: bool, dt: f32) -> (f32, b
 /// reach pixels. Effects render exclusively inside the Visual Stage
 /// viewport, so off the stage the answer is false no matter what — the
 /// shell is a static gradient and the host can go fully idle.
-pub(crate) fn stage_presentation_active(
-    on_stage_page: bool,
-    reveal_progress: f32,
-    playing: bool,
-    lazy_visuals: bool,
-) -> bool {
-    let stage_on_screen = on_stage_page && reveal_progress > 0.0;
-    stage_on_screen && (playing || !lazy_visuals)
+pub(crate) fn stage_presentation_active(on_stage_page: bool, reveal_progress: f32) -> bool {
+    on_stage_page && reveal_progress > 0.0
 }
 
 pub(crate) fn smoothstep(value: f32) -> f32 {
@@ -219,29 +250,16 @@ pub(crate) fn smoothstep(value: f32) -> f32 {
 mod tests {
     use super::*;
 
-    /// The 30 fps stage gate: at 60 Hz frame cadence exactly every other
-    /// frame is a stage tick, and the accumulator must not drift (the
-    /// residual carry keeps long-run tick rate at 30 Hz, not 30-ε).
     #[test]
-    fn visual_stage_gate_ticks_at_half_the_frame_rate() {
-        let frame = 1.0_f32 / 60.0;
-        let mut ticks = 0;
-        let mut accumulator = 0.0_f32;
-        for _ in 0..600 {
-            // Mirrors tick(): accumulate, tick when the interval is reached.
-            accumulator += frame;
-            if accumulator >= VISUAL_STAGE_MIN_INTERVAL {
-                accumulator -= VISUAL_STAGE_MIN_INTERVAL;
-                ticks += 1;
-            }
+    fn visual_stage_gate_preserves_elapsed_time_at_different_refresh_rates() {
+        for hz in [60_u16, 90, 120, 144, 165] {
+            let mut clock = StageClock::default();
+            let ticks = (0..10 * hz)
+                .filter_map(|_| clock.advance(1.0 / f32::from(hz)))
+                .collect::<Vec<_>>();
+            assert_eq!(ticks.len(), 600, "{hz} Hz");
+            assert!((ticks.iter().sum::<f32>() - 10.0).abs() < 0.001, "{hz} Hz");
         }
-        // 600 frames at 60 fps = 10 s; expect ~300 ticks (30 fps).
-        #[allow(clippy::cast_precision_loss)]
-        let rate = ticks as f32 / 10.0;
-        assert!(
-            (28.0..=32.0).contains(&rate),
-            "stage tick rate drifted: {ticks} ticks in 10s ({rate:.1}/s)"
-        );
     }
 
     #[test]
@@ -264,21 +282,6 @@ mod tests {
         for settled in [0.0_f32, 1.0] {
             assert!(settled <= f32::EPSILON || settled >= 1.0);
         }
-        // 4. A hover dwell that has not elapsed will change content soon;
-        //    an elapsed one is stable.
-        let mut tracker = QueueHoverTracker {
-            pending: Some((3, Instant::now())),
-        };
-        assert!(tracker.pending.is_some_and(|(_, started_at)| {
-            Instant::now().saturating_duration_since(started_at) < QUEUE_HOVER_DETAILS_DELAY
-        }));
-        let elapsed = Instant::now()
-            .checked_sub(QUEUE_HOVER_DETAILS_DELAY + Duration::from_millis(50))
-            .unwrap_or_else(Instant::now);
-        tracker.pending = Some((3, elapsed));
-        assert!(tracker.pending.is_some_and(|(_, started_at)| {
-            Instant::now().saturating_duration_since(started_at) >= QUEUE_HOVER_DETAILS_DELAY
-        }));
     }
 
     #[test]
@@ -381,23 +384,6 @@ mod tests {
     }
 
     #[test]
-    fn queue_details_require_continuous_hover_dwell() {
-        let mut tracker = QueueHoverTracker::default();
-        let now = Instant::now();
-
-        assert!(tracker.update(Some(3), now));
-        assert!(!tracker.details_visible(
-            3,
-            now + QUEUE_HOVER_DETAILS_DELAY.saturating_sub(Duration::from_millis(1))
-        ));
-        assert!(tracker.details_visible(3, now + QUEUE_HOVER_DETAILS_DELAY));
-
-        assert!(tracker.update(Some(4), now + QUEUE_HOVER_DETAILS_DELAY));
-        assert!(!tracker.details_visible(4, now + QUEUE_HOVER_DETAILS_DELAY));
-        assert!(!tracker.update(None, now + QUEUE_HOVER_DETAILS_DELAY));
-    }
-
-    #[test]
     fn desktop_file_uri_argument_becomes_local_path() {
         assert_eq!(
             argument_to_path("file:///tmp/Hello%20World.flac".into()),
@@ -490,30 +476,13 @@ mod tests {
 
     #[test]
     fn effects_present_only_on_the_stage_page() {
-        // The shell never animates, whatever plays or how the stage is
-        // configured: presentation is the stage's show alone.
-        for playing in [false, true] {
-            for lazy in [false, true] {
-                assert!(
-                    !stage_presentation_active(false, 1.0, playing, lazy),
-                    "off-stage pages must stay static"
-                );
-            }
-        }
-
-        // On the stage: playback always animates; paused animates unless
-        // the user froze the backdrop.
-        assert!(stage_presentation_active(true, 1.0, true, true));
-        assert!(stage_presentation_active(true, 1.0, true, false));
-        assert!(stage_presentation_active(true, 1.0, false, false));
-        assert!(!stage_presentation_active(true, 1.0, false, true));
-
-        // Mid-reveal counts as on-screen for *routing* (the viewport is
-        // attached and growing), and the reveal animation itself presents
-        // through the chrome gate (`self_animating`), not through this
-        // predicate — a paused, frozen stage still expands smoothly.
-        assert!(!stage_presentation_active(true, 0.42, false, true));
-        assert!(!stage_presentation_active(true, 0.0, true, false));
+        assert!(
+            !stage_presentation_active(false, 1.0),
+            "off-stage pages must stay static"
+        );
+        assert!(stage_presentation_active(true, 1.0));
+        assert!(stage_presentation_active(true, 0.42));
+        assert!(!stage_presentation_active(true, 0.0));
     }
 
     /// The present decision matrix, mirroring the three build states:
@@ -533,33 +502,28 @@ mod tests {
         let must_present = |self_animating: bool,
                             text_input_focused: bool,
                             queue_panel_progress: f32,
-                            hover_dwell_pending: bool,
                             visual_frame_changed: bool| {
             self_animating
                 || text_input_focused
                 || (queue_panel_progress > f32::EPSILON && queue_panel_progress < 1.0)
-                || hover_dwell_pending
                 || visual_frame_changed
         };
 
         // 1. Streaming off-tick: nothing moved this frame → skippable.
-        assert!(!must_present(false, false, 0.0, false, false));
+        assert!(!must_present(false, false, 0.0, false));
 
         // 2. Stage tick changed pixels → present even though chrome is idle.
-        assert!(must_present(false, false, 0.0, false, true));
+        assert!(must_present(false, false, 0.0, true));
 
         // 3. Chrome moves (toast) with no stage change → present.
-        assert!(must_present(true, false, 0.0, false, false));
+        assert!(must_present(true, false, 0.0, false));
 
         // 4. Queue panel mid-slide presents regardless of the stage.
-        assert!(must_present(false, false, 0.35, false, false));
-        assert!(must_present(false, false, 0.97, false, false));
+        assert!(must_present(false, false, 0.35, false));
+        assert!(must_present(false, false, 0.97, false));
 
         // 5. Text input focus is treated as always-potentially-changing.
-        assert!(must_present(false, true, 0.0, false, false));
-
-        // 6. Hover dwell not yet past its reveal delay presents eagerly.
-        assert!(must_present(false, false, 0.0, true, false));
+        assert!(must_present(false, true, 0.0, false));
     }
 
     #[test]

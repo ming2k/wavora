@@ -100,22 +100,31 @@ pub(super) fn playlist_collection(
         app.set_playlist_display(requested_display);
     }
 
-    // New playlist: a pill field with a create button.
-    frame
+    // New playlist: a recessed pill field with a create button.
+    let content_width = (width - CONTENT_PAD).max(1.0);
+    let well_id = "playlist-new-well";
+    let well_motion = frame.motion(well_id);
+    let well_focused = kit::is_input_focused(well_id);
+    let focus_t = frame.approach(
+        "##playlist-new-well-focus-t",
+        if well_focused { 1.0 } else { 0.0 },
+        16.0,
+    );
+    let well_bg = kit::recessed_well_bg(focus_t, well_motion.hover_t);
+    let icon_color = p.text_secondary.lerp(p.accent_ink, focus_t);
+    let mut now_focused = false;
+    let (_well_response, ()) = frame
         .row()
+        .id(well_id)
+        .width(content_width)
         .height(control::MD)
         .gap(space::SM)
         .padding_xy(space::MD, space::XS)
         .items_center()
-        .bg(p.surface_sunken)
+        .bg(well_bg)
         .corner_radii(radius::PILL)
         .show(|frame| {
-            kit::glyph(
-                frame,
-                app_icons.get(Glyph::Plus),
-                icon_size::SM,
-                p.text_tertiary,
-            );
+            kit::glyph(frame, app_icons.get(Glyph::Plus), icon_size::SM, icon_color);
             let field_theme = frame
                 .theme()
                 .with_surface_sunken(Color::TRANSPARENT)
@@ -130,6 +139,7 @@ pub(super) fn playlist_collection(
                     .submit_on_enter(true)
                     .show()
             });
+            now_focused = response.focused;
             app.text_input_focused |= response.focused;
             let create = kit::button(
                 frame,
@@ -146,6 +156,7 @@ pub(super) fn playlist_collection(
                 playlist_name_buf.set("");
             }
         });
+    kit::track_input_focus(well_id, now_focused);
 
     if app.playlists().is_empty() {
         kit::empty_state(
@@ -199,7 +210,8 @@ pub(super) fn playlist_list_collection(
 
     let mut open_action = None;
     let playlist_count = app.playlists().len();
-    let scroll_y = scroll_offset(frame, "playlist-list-collection")
+    let scroll_y = frame
+        .scroll_offset("playlist-list-collection")
         .map_or(0.0, |(_, y)| y)
         .max(0.0);
     let first_visible = (scroll_y / ROW_STEP).floor() as usize;
@@ -207,10 +219,21 @@ pub(super) fn playlist_list_collection(
     let start_row = first_visible.saturating_sub(OVERSCAN).min(playlist_count);
     let end_row = (first_visible + visible_rows + OVERSCAN).min(playlist_count);
 
-    frame.size_next(width, height);
-    frame.scroll("playlist-list-collection", |frame| {
+    let list_width = (width - CONTENT_PAD).max(1.0);
+    frame
+        .scroll_area("playlist-list-collection")
+        .width(width)
+        .height(height)
+        .padding_insets(Insets {
+            top: 0.0,
+            right: CONTENT_PAD,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .show(|frame| {
         frame
             .column()
+            .width(list_width)
             .gap(ROW_GAP)
             .cross(Align::Stretch)
             .show(|frame| {
@@ -267,102 +290,110 @@ pub(super) fn playlist_detail(
     };
     let track_count = app.selected_playlist_tracks().len();
     let cover = if width >= 640.0 { 152.0 } else { 104.0 };
+    let header_width = (width - CONTENT_PAD).max(1.0);
     let mut go_back = false;
     let mut play_first = false;
-    frame.row().gap(space::XXL).items_center().show(|frame| {
-        kit::artwork(
-            frame,
-            app_icons,
-            playlist_artwork.texture(playlist_id),
-            cover,
-            radius::LG,
-            Glyph::Playlist,
-        );
-        frame.column().flex(1.0).gap(space::SM).show(|frame| {
-            if kit::button(
+    frame
+        .row()
+        .width(header_width)
+        .gap(space::XXL)
+        .items_center()
+        .show(|frame| {
+            kit::artwork(
                 frame,
-                "playlist-back",
-                text(language, Key::Playlists),
-                Some(app_icons.get(Glyph::ChevronLeft)),
-                Tone::Ghost,
-            )
-            .clicked
-            {
-                go_back = true;
-            }
-            frame
-                .text(&playlist_name)
-                .size(type_scale::DISPLAY)
-                .weight(700.0)
-                .color(p.text)
-                .ellipsis()
-                .show();
-            kit::text(
-                frame,
-                &format!("{track_count} {}", text(language, Key::TracksInFolder)),
-                type_scale::LABEL,
-                p.text_secondary,
+                app_icons,
+                playlist_artwork.texture(playlist_id),
+                cover,
+                radius::LG,
+                Glyph::Playlist,
             );
-            frame.row().gap(space::XS).items_center().show(|frame| {
-                if track_count > 0
-                    && kit::button(
+            frame.column().flex(1.0).gap(space::SM).show(|frame| {
+                frame.row().items_center().show(|frame| {
+                    if kit::button(
                         frame,
-                        "playlist-play",
-                        text(language, Key::Play),
-                        Some(app_icons.get(Glyph::Play)),
-                        Tone::Primary,
-                    )
-                    .clicked
-                {
-                    play_first = true;
-                }
-                let actions: [(&str, Glyph, &str); 5] = [
-                    (
-                        "playlist-add-current",
-                        Glyph::Plus,
-                        text(language, Key::AddCurrentTrack),
-                    ),
-                    (
-                        "playlist-remove",
-                        Glyph::X,
-                        text(language, Key::RemoveFromPlaylist),
-                    ),
-                    ("playlist-up", Glyph::ArrowUp, text(language, Key::MoveUp)),
-                    (
-                        "playlist-down",
-                        Glyph::ArrowDown,
-                        text(language, Key::MoveDown),
-                    ),
-                    (
-                        "playlist-delete",
-                        Glyph::Trash,
-                        text(language, Key::DeletePlaylist),
-                    ),
-                ];
-                for (id, glyph, label) in actions {
-                    if kit::icon_button(
-                        frame,
-                        id,
-                        label,
-                        app_icons.get(glyph),
-                        36.0,
-                        icon_size::MD,
-                        Tone::Filled,
+                        "playlist-back",
+                        text(language, Key::Playlists),
+                        Some(app_icons.get(Glyph::ChevronLeft)),
+                        Tone::Ghost,
                     )
                     .clicked
                     {
-                        match id {
-                            "playlist-add-current" => app.add_current_to_selected_playlist(),
-                            "playlist-remove" => app.remove_selected_playlist_entry(),
-                            "playlist-up" => app.move_selected_playlist_entry(-1),
-                            "playlist-down" => app.move_selected_playlist_entry(1),
-                            _ => app.delete_selected_playlist(),
+                        go_back = true;
+                    }
+                });
+                frame
+                    .text(&playlist_name)
+                    .size(type_scale::DISPLAY)
+                    .weight(700.0)
+                    .color(p.text)
+                    .ellipsis()
+                    .show();
+                kit::text(
+                    frame,
+                    &format!("{track_count} {}", text(language, Key::TracksInFolder)),
+                    type_scale::LABEL,
+                    p.text_secondary,
+                );
+                frame.row().gap(space::XS).items_center().show(|frame| {
+                    if track_count > 0
+                        && kit::button(
+                            frame,
+                            "playlist-play",
+                            text(language, Key::Play),
+                            Some(app_icons.get(Glyph::Play)),
+                            Tone::Primary,
+                        )
+                        .clicked
+                    {
+                        play_first = true;
+                    }
+                    let actions: [(&str, Glyph, &str); 5] = [
+                        (
+                            "playlist-add-current",
+                            Glyph::Plus,
+                            text(language, Key::AddCurrentTrack),
+                        ),
+                        (
+                            "playlist-remove",
+                            Glyph::X,
+                            text(language, Key::RemoveFromPlaylist),
+                        ),
+                        ("playlist-up", Glyph::ArrowUp, text(language, Key::MoveUp)),
+                        (
+                            "playlist-down",
+                            Glyph::ArrowDown,
+                            text(language, Key::MoveDown),
+                        ),
+                        (
+                            "playlist-delete",
+                            Glyph::Trash,
+                            text(language, Key::DeletePlaylist),
+                        ),
+                    ];
+                    for (id, glyph, label) in actions {
+                        if kit::icon_button(
+                            frame,
+                            id,
+                            label,
+                            app_icons.get(glyph),
+                            36.0,
+                            icon_size::MD,
+                            Tone::Filled,
+                        )
+                        .clicked
+                        {
+                            match id {
+                                "playlist-add-current" => app.add_current_to_selected_playlist(),
+                                "playlist-remove" => app.remove_selected_playlist_entry(),
+                                "playlist-up" => app.move_selected_playlist_entry(-1),
+                                "playlist-down" => app.move_selected_playlist_entry(1),
+                                _ => app.delete_selected_playlist(),
+                            }
                         }
                     }
-                }
+                });
             });
         });
-    });
     if go_back {
         app.close_playlist_detail();
         return;
@@ -396,6 +427,7 @@ pub(super) fn playlist_detail(
         TableOpts {
             row_height: 44.0,
             show_header: true,
+            viewport_width: Some(width),
             viewport_height: Some(table_height),
         },
         |row| app.selected_playlist_row == Some(row),
@@ -404,13 +436,9 @@ pub(super) fn playlist_detail(
                 return String::new();
             };
             match column {
-                0 if track.available => ellipsize(&track.title, 60),
-                0 => format!(
-                    "{} · {}",
-                    ellipsize(&track.title, 40),
-                    text(language, Key::MissingTrack)
-                ),
-                1 => ellipsize(&track.artist, 30),
+                0 if track.available => track.title.clone(),
+                0 => format!("{} · {}", track.title, text(language, Key::MissingTrack)),
+                1 => track.artist.clone(),
                 2 => format_duration(track.duration_ms),
                 _ => String::new(),
             }
@@ -436,13 +464,14 @@ pub(super) fn playlist_cover_collection(
     viewport_height: f32,
     playlist_artwork: &ArtworkGallery<PlaylistId>,
 ) {
-    let grid_width = width - space::SM;
+    let grid_width = (width - CONTENT_PAD).max(160.0);
     let (columns, card) = kit::columns_for(grid_width, 168.0, space::SM, 8);
     let row_height = card + 40.0 + space::SM;
     let row_step = row_height + space::SM;
     let card_count = app.playlists().len();
     let total_rows = card_count.div_ceil(columns);
-    let scroll_y = scroll_offset(frame, "playlist-cover-gallery")
+    let scroll_y = frame
+        .scroll_offset("playlist-cover-gallery")
         .map_or(0.0, |(_, y)| y)
         .max(0.0);
     let first_row = (scroll_y / row_step).floor() as usize;
@@ -451,8 +480,17 @@ pub(super) fn playlist_cover_collection(
     let end_row = (first_row + visible_rows + 1).min(total_rows);
     let mut open_action = None;
 
-    frame.size_next(width, viewport_height);
-    frame.scroll("playlist-cover-gallery", |frame| {
+    frame
+        .scroll_area("playlist-cover-gallery")
+        .width(width)
+        .height(viewport_height)
+        .padding_insets(Insets {
+            top: 0.0,
+            right: CONTENT_PAD,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .show(|frame| {
         frame
             .column()
             .width(grid_width)

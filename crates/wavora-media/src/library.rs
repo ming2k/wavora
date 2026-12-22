@@ -1,14 +1,15 @@
+use crate::artwork::{ArtworkData, ArtworkDiskCache, artwork_from_revision, sidecar_artwork};
 use crate::path_to_file_uri;
 use crossbeam_channel::{Receiver, Sender};
 use rodio::{Decoder, Source};
 use rusty_chromaprint::{Configuration, Fingerprinter, match_fingerprints};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex, PoisonError,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use std::thread;
 use symphonia::core::formats::FormatOptions;
@@ -153,7 +154,6 @@ pub struct ScannedTrack {
     /// A similarity-tolerant fingerprint used only after exact matching fails
     /// and only against missing catalog records.
     pub acoustic_fingerprint: AcousticFingerprint,
-    pub artwork: Option<wavora_domain::ArtworkThumbnail>,
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +209,30 @@ impl AudioEvidenceCache {
                 .push(entry.path.clone());
         }
         self.by_path.insert(entry.path.clone(), entry);
+    }
+
+    fn remove_path(&mut self, path: &Path) {
+        if let Some(removed) = self.by_path.remove(path)
+            && let Some(key) = identity_key(&removed.file)
+            && let Some(paths) = self.by_identity.get_mut(&key)
+        {
+            paths.retain(|candidate| candidate != path);
+            if paths.is_empty() {
+                self.by_identity.remove(&key);
+            }
+        }
+    }
+
+    fn remove_dir_prefix(&mut self, dir: &Path) {
+        let to_remove: Vec<PathBuf> = self
+            .by_path
+            .keys()
+            .filter(|path| path.starts_with(dir))
+            .cloned()
+            .collect();
+        for path in to_remove {
+            self.remove_path(&path);
+        }
     }
 
     /// Exact path hit (with matching size/mtime), else the moved-file
@@ -271,7 +295,17 @@ fn matches_identity(cached: &CachedAudioEvidence, identity: FileIdentity) -> boo
 #[derive(Debug)]
 pub(crate) enum LibraryCommand {
     Scan(PathBuf),
+    WatchDelta {
+        scan: Vec<PathBuf>,
+        removed_files: Vec<PathBuf>,
+        removed_dirs: Vec<PathBuf>,
+    },
     SetAudioEvidenceCache(HashMap<PathBuf, CachedAudioEvidence>),
+    SetArtworkCacheDir(PathBuf),
+    PruneArtworkCache {
+        active_hashes: HashSet<[u8; 32]>,
+        expected_generation: u64,
+    },
     Shutdown,
 }
 
@@ -288,18 +322,62 @@ pub enum LibraryEvent {
     TrackRemoved {
         uri: String,
     },
+    /// A watched directory disappeared (deleted or moved out of the watched
+    /// root); any catalog track whose URI starts with `uri_prefix` (always
+    /// ending in `/`) is no longer present.
+    DirectoryRemoved {
+        uri_prefix: String,
+    },
     ScanFinished {
         scope: crate::ScanScope,
         discovered: usize,
         rejected: usize,
     },
+    /// One background filesystem-watcher batch finished scanning.
+    ///
+    /// Unlike `ScanStarted`/`ScanFinished`, a watcher batch is incremental and
+    /// does not open a catalog reconciliation session, tombstone unrelated
+    /// rows, register new watch roots, or surface transient decode errors as
+    /// error toasts.
+    WatchBatchFinished {
+        updated: usize,
+    },
     Error(String),
+}
+
+pub(crate) type LibraryWakeupSlot = Arc<std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
+
+#[derive(Clone)]
+pub(crate) struct LibraryEventSink {
+    tx: Sender<LibraryEvent>,
+    wakeup: LibraryWakeupSlot,
+}
+
+impl LibraryEventSink {
+    pub(crate) fn send(
+        &self,
+        event: LibraryEvent,
+    ) -> Result<(), crossbeam_channel::SendError<LibraryEvent>> {
+        let res = self.tx.send(event);
+        if res.is_ok()
+            && let Some(cb) = self
+                .wakeup
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        {
+            cb();
+        }
+        res
+    }
 }
 
 pub struct LibraryScanner {
     commands: Sender<LibraryCommand>,
     events: Receiver<LibraryEvent>,
+    wakeup: LibraryWakeupSlot,
     shutdown: Arc<AtomicBool>,
+    scan_generation: Arc<AtomicU64>,
     worker: Option<thread::JoinHandle<()>>,
     watcher: Option<crate::watcher::LibraryWatcher>,
 }
@@ -313,23 +391,52 @@ impl LibraryScanner {
     pub fn spawn() -> std::io::Result<Self> {
         let (command_tx, command_rx) = crossbeam_channel::unbounded();
         let (event_tx, event_rx) = crossbeam_channel::unbounded();
+        let wakeup: LibraryWakeupSlot = Arc::new(std::sync::Mutex::new(None));
         let shutdown = Arc::new(AtomicBool::new(false));
+        let scan_generation = Arc::new(AtomicU64::new(0));
         let worker_shutdown = shutdown.clone();
-        let worker_event_tx = event_tx.clone();
+        let worker_generation = scan_generation.clone();
+        let worker_sink = LibraryEventSink {
+            tx: event_tx,
+            wakeup: Arc::clone(&wakeup),
+        };
         let worker = thread::Builder::new()
             .name("wavora-library".to_owned())
-            .spawn(move || library_worker(&command_rx, &worker_event_tx, &worker_shutdown))?;
-        let watcher = crate::watcher::LibraryWatcher::spawn(command_tx.clone(), event_tx).ok();
+            .spawn(move || {
+                library_worker(
+                    &command_rx,
+                    &worker_sink,
+                    &worker_shutdown,
+                    &worker_generation,
+                );
+            })?;
+        let watcher =
+            crate::watcher::LibraryWatcher::spawn(command_tx.clone(), scan_generation.clone()).ok();
         Ok(Self {
             commands: command_tx,
             events: event_rx,
+            wakeup,
             shutdown,
+            scan_generation,
             worker: Some(worker),
             watcher,
         })
     }
 
+    /// Registers a thread-safe callback invoked whenever the library scanner
+    /// or filesystem watcher publishes a [`LibraryEvent`].
+    pub fn set_wakeup_callback<F>(&self, callback: F)
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        *self
+            .wakeup
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(callback));
+    }
+
     pub fn scan(&self, path: impl Into<PathBuf>) {
+        self.scan_generation.fetch_add(1, Ordering::AcqRel);
         let _ = self.commands.send(LibraryCommand::Scan(path.into()));
     }
 
@@ -337,6 +444,20 @@ impl LibraryScanner {
         let _ = self
             .commands
             .send(LibraryCommand::SetAudioEvidenceCache(cache));
+    }
+
+    pub fn set_artwork_cache_dir(&self, dir: impl Into<PathBuf>) {
+        let _ = self
+            .commands
+            .send(LibraryCommand::SetArtworkCacheDir(dir.into()));
+    }
+
+    pub fn prune_artwork_cache(&self, active_hashes: HashSet<[u8; 32]>) {
+        let expected_generation = self.scan_generation.load(Ordering::Acquire);
+        let _ = self.commands.send(LibraryCommand::PruneArtworkCache {
+            active_hashes,
+            expected_generation,
+        });
     }
 
     pub fn watch(&self, path: impl Into<PathBuf>) {
@@ -376,33 +497,112 @@ impl Drop for LibraryScanner {
     }
 }
 
+/// Upper bound on cached `(path, FileIdentity)` entries for silently-rejected
+/// watched files so pathological temp-file churn cannot grow memory unboundedly.
+const MAX_REJECTED_WATCHED: usize = 4096;
+
 fn library_worker(
     commands: &Receiver<LibraryCommand>,
-    events: &Sender<LibraryEvent>,
+    events: &LibraryEventSink,
     shutdown: &AtomicBool,
+    scan_generation: &AtomicU64,
 ) {
     let audio_evidence_cache = Mutex::new(AudioEvidenceCache::default());
+    let mut rejected_watched: HashMap<PathBuf, FileIdentity> = HashMap::new();
+    let mut artwork_cache: Option<ArtworkDiskCache> = None;
     while !shutdown.load(Ordering::Acquire) {
         let Ok(command) = commands.recv() else {
             break;
         };
         match command {
             LibraryCommand::Scan(root) => {
+                // Manual / startup scan starts fresh with respect to previously
+                // rejected watched files so genuinely broken files are still
+                // reported in the user-requested scan summary.
+                rejected_watched.clear();
                 let scope = crate::ScanScope::single(root.clone());
                 let _ = events.send(LibraryEvent::ScanStarted(scope.clone()));
-                let (discovered, rejected) =
-                    scan_root(&root, &audio_evidence_cache, events, shutdown);
+                let (discovered, rejected) = scan_root(
+                    &root,
+                    &audio_evidence_cache,
+                    artwork_cache.as_ref(),
+                    events,
+                    shutdown,
+                );
                 let _ = events.send(LibraryEvent::ScanFinished {
                     scope,
                     discovered,
                     rejected,
                 });
             }
+            LibraryCommand::WatchDelta {
+                scan,
+                removed_files,
+                removed_dirs,
+            } => {
+                // Scan new/modified paths BEFORE evicting removed paths so an
+                // in-tree rename (`old.flac` -> `new.flac`) still hits the
+                // moved-file `(device, inode)` cache without a redundant decode.
+                let updated = if scan.is_empty() {
+                    0
+                } else {
+                    scan_watched_batch(
+                        scan,
+                        &audio_evidence_cache,
+                        &mut rejected_watched,
+                        artwork_cache.as_ref(),
+                        events,
+                        shutdown,
+                    )
+                };
+                if !removed_files.is_empty() || !removed_dirs.is_empty() {
+                    let mut cache = audio_evidence_cache
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    for path in removed_files {
+                        cache.remove_path(&path);
+                        rejected_watched.remove(&path);
+                        let uri = path_to_file_uri(&path);
+                        let _ = events.send(LibraryEvent::TrackRemoved { uri });
+                    }
+                    for dir in removed_dirs {
+                        cache.remove_dir_prefix(&dir);
+                        rejected_watched.retain(|path, _| !path.starts_with(&dir));
+                        let mut uri_prefix = path_to_file_uri(&dir);
+                        if !uri_prefix.ends_with('/') {
+                            uri_prefix.push('/');
+                        }
+                        let _ = events.send(LibraryEvent::DirectoryRemoved { uri_prefix });
+                    }
+                }
+                if rejected_watched.len() > MAX_REJECTED_WATCHED {
+                    rejected_watched.clear();
+                }
+                if updated > 0 {
+                    let _ = events.send(LibraryEvent::WatchBatchFinished { updated });
+                }
+            }
             LibraryCommand::SetAudioEvidenceCache(cache) => {
                 audio_evidence_cache
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .replace(cache);
+            }
+            LibraryCommand::SetArtworkCacheDir(dir) => {
+                artwork_cache = Some(ArtworkDiskCache::new(dir));
+            }
+            LibraryCommand::PruneArtworkCache {
+                active_hashes,
+                expected_generation,
+            } => {
+                // Skip pruning if a newer scan was queued after this prune was
+                // requested; otherwise newly cached thumbnails from that scan
+                // could be deleted before the UI commits them to the catalog.
+                if scan_generation.load(Ordering::Acquire) == expected_generation
+                    && let Some(cache) = artwork_cache.as_ref()
+                {
+                    let _ = cache.prune_unreferenced(&active_hashes);
+                }
             }
             LibraryCommand::Shutdown => break,
         }
@@ -448,11 +648,18 @@ fn demote_scan_thread() {
 fn scan_root(
     root: &Path,
     audio_evidence_cache: &Mutex<AudioEvidenceCache>,
-    events: &Sender<LibraryEvent>,
+    artwork_cache: Option<&ArtworkDiskCache>,
+    events: &LibraryEventSink,
     shutdown: &AtomicBool,
 ) -> (usize, usize) {
     if root.is_file() {
-        return match scan_path(root.to_owned(), audio_evidence_cache, events, shutdown) {
+        return match scan_path(
+            root.to_owned(),
+            audio_evidence_cache,
+            artwork_cache,
+            events,
+            shutdown,
+        ) {
             ScanResult::Added => (1, 0),
             ScanResult::Rejected => (0, 1),
             ScanResult::Ignored => (0, 0),
@@ -479,7 +686,125 @@ fn scan_root(
         }
         paths.push(entry.into_path());
     }
-    scan_paths_parallel(&paths, audio_evidence_cache, events, shutdown)
+    scan_paths_parallel(
+        &paths,
+        audio_evidence_cache,
+        artwork_cache,
+        events,
+        shutdown,
+    )
+}
+
+/// Scans a batch of filesystem-watcher candidates without opening a full scan
+/// session. Zero-byte files and previously rejected files whose `(size, mtime)`
+/// has not changed are skipped; newly rejected files are recorded in
+/// `rejected_watched` and silently absorbed until their on-disk bytes change
+/// or a manual scan runs.
+fn scan_watched_batch(
+    paths: Vec<PathBuf>,
+    audio_evidence_cache: &Mutex<AudioEvidenceCache>,
+    rejected_watched: &mut HashMap<PathBuf, FileIdentity>,
+    artwork_cache: Option<&ArtworkDiskCache>,
+    events: &LibraryEventSink,
+    shutdown: &AtomicBool,
+) -> usize {
+    let mut seen = HashSet::with_capacity(paths.len());
+    let mut candidates: Vec<(PathBuf, FileIdentity)> = Vec::with_capacity(paths.len());
+    for path in paths {
+        if shutdown.load(Ordering::Acquire) {
+            return 0;
+        }
+        if !is_supported_audio(&path) {
+            continue;
+        }
+        let canonical = path.canonicalize().unwrap_or(path);
+        if !seen.insert(canonical.clone()) {
+            continue;
+        }
+        let Ok(metadata) = canonical.metadata() else {
+            rejected_watched.remove(&canonical);
+            continue;
+        };
+        if !metadata.is_file() || metadata.len() == 0 {
+            continue;
+        }
+        let identity = file_identity(&metadata);
+        if rejected_watched.get(&canonical).is_some_and(|prev| {
+            prev.size_bytes == identity.size_bytes && prev.modified_ns == identity.modified_ns
+        }) {
+            continue;
+        }
+        candidates.push((canonical, identity));
+    }
+
+    if candidates.is_empty() {
+        return 0;
+    }
+
+    let outcomes: Vec<(PathBuf, FileIdentity, ScanResult)> = if candidates.len() == 1 {
+        let Some((canonical, identity)) = candidates.into_iter().next() else {
+            return 0;
+        };
+        let result = scan_path(
+            canonical.clone(),
+            audio_evidence_cache,
+            artwork_cache,
+            events,
+            shutdown,
+        );
+        vec![(canonical, identity, result)]
+    } else {
+        let workers = thread::available_parallelism()
+            .map_or(1, NonZeroUsize::get)
+            .clamp(MAX_SCAN_WORKERS_FLOOR, MAX_SCAN_WORKERS)
+            .min(candidates.len());
+        let next = AtomicUsize::new(0);
+        let collected = Mutex::new(Vec::with_capacity(candidates.len()));
+        thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    demote_scan_thread();
+                    while !shutdown.load(Ordering::Acquire) {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((canonical, identity)) = candidates.get(index) else {
+                            break;
+                        };
+                        let result = scan_path(
+                            canonical.clone(),
+                            audio_evidence_cache,
+                            artwork_cache,
+                            events,
+                            shutdown,
+                        );
+                        collected
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push((canonical.clone(), *identity, result));
+                    }
+                });
+            }
+        });
+        collected
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+    };
+
+    let mut updated = 0;
+    for (canonical, identity, result) in outcomes {
+        match result {
+            ScanResult::Added => {
+                rejected_watched.remove(&canonical);
+                updated += 1;
+            }
+            ScanResult::Ignored => {
+                rejected_watched.remove(&canonical);
+            }
+            ScanResult::Rejected => {
+                rejected_watched.insert(canonical, identity);
+            }
+        }
+    }
+    updated
 }
 
 /// Fans cold scans over a few worker threads; decoding the first PCM window
@@ -494,7 +819,8 @@ fn scan_root(
 fn scan_paths_parallel(
     paths: &[PathBuf],
     audio_evidence_cache: &Mutex<AudioEvidenceCache>,
-    events: &Sender<LibraryEvent>,
+    artwork_cache: Option<&ArtworkDiskCache>,
+    events: &LibraryEventSink,
     shutdown: &AtomicBool,
 ) -> (usize, usize) {
     if paths.is_empty() {
@@ -516,7 +842,13 @@ fn scan_paths_parallel(
                     let Some(path) = paths.get(index) else {
                         break;
                     };
-                    match scan_path(path.clone(), audio_evidence_cache, events, shutdown) {
+                    match scan_path(
+                        path.clone(),
+                        audio_evidence_cache,
+                        artwork_cache,
+                        events,
+                        shutdown,
+                    ) {
                         ScanResult::Added => {
                             discovered.fetch_add(1, Ordering::Relaxed);
                         }
@@ -544,7 +876,8 @@ enum ScanResult {
 fn scan_path(
     path: PathBuf,
     audio_evidence_cache: &Mutex<AudioEvidenceCache>,
-    events: &Sender<LibraryEvent>,
+    artwork_cache: Option<&ArtworkDiskCache>,
+    events: &LibraryEventSink,
     shutdown: &AtomicBool,
 ) -> ScanResult {
     if shutdown.load(Ordering::Acquire) || !is_supported_audio(&path) {
@@ -579,19 +912,26 @@ fn scan_path(
             // but its path and URI changed. We MUST emit a full Track observation
             // so the catalog updates its URI and path. We reuse the cached audio
             // evidence to avoid a redundant 30s PCM decode.
-            let Ok(file) = File::open(&canonical) else {
-                return ScanResult::Rejected;
-            };
-            let Ok(decoder) = Decoder::try_from(file) else {
-                return ScanResult::Rejected;
+            let probed = probe_media_metadata(&canonical);
+            let duration_ms = if let Some(duration) = probed.duration_ms {
+                duration
+            } else {
+                let Ok(file) = File::open(&canonical) else {
+                    return ScanResult::Rejected;
+                };
+                let Ok(decoder) = Decoder::try_from(file) else {
+                    return ScanResult::Rejected;
+                };
+                decoder
+                    .total_duration()
+                    .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+                    .unwrap_or_default()
             };
             let mut track = Track::from_path(TrackId::new(), uri, &canonical);
-            track.duration_ms = decoder
-                .total_duration()
-                .and_then(|duration| u64::try_from(duration.as_millis()).ok())
-                .unwrap_or_default();
+            track.duration_ms = duration_ms;
             codec_label(&canonical).clone_into(&mut track.codec);
-            apply_embedded_metadata(&canonical, &mut track);
+            apply_probed_metadata(&probed, &mut track);
+            track.artwork_hash = cache_artwork(probed.artwork.as_ref(), artwork_cache);
             audio_evidence_cache
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -601,15 +941,12 @@ fn scan_path(
                     audio_signature,
                     acoustic_fingerprint: Some(acoustic_fingerprint.clone()),
                 });
-            let artwork = crate::extract_thumbnail(&track.uri);
-            track.artwork_hash = artwork.as_ref().map(|thumb| thumb.hash);
             let scanned = ScannedTrack {
                 track,
                 path: canonical,
                 file: identity,
                 audio_signature,
                 acoustic_fingerprint,
-                artwork,
             };
             if shutdown.load(Ordering::Acquire) {
                 return ScanResult::Ignored;
@@ -622,6 +959,7 @@ fn scan_path(
         }
         EvidenceLookup::Miss => {}
     }
+    let probed = probe_media_metadata(&canonical);
     let Ok(file) = File::open(&canonical) else {
         return ScanResult::Rejected;
     };
@@ -629,12 +967,15 @@ fn scan_path(
         return ScanResult::Rejected;
     };
     let mut track = Track::from_path(TrackId::new(), uri, &canonical);
-    track.duration_ms = decoder
-        .total_duration()
-        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
-        .unwrap_or_default();
+    track.duration_ms = probed.duration_ms.unwrap_or_else(|| {
+        decoder
+            .total_duration()
+            .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+            .unwrap_or_default()
+    });
     codec_label(&canonical).clone_into(&mut track.codec);
-    apply_embedded_metadata(&canonical, &mut track);
+    apply_probed_metadata(&probed, &mut track);
+    track.artwork_hash = cache_artwork(probed.artwork.as_ref(), artwork_cache);
     let (audio_signature, acoustic_fingerprint) = decoded_audio_evidence(&mut decoder);
     audio_evidence_cache
         .lock()
@@ -645,15 +986,12 @@ fn scan_path(
             audio_signature,
             acoustic_fingerprint: Some(acoustic_fingerprint.clone()),
         });
-    let artwork = crate::extract_thumbnail(&track.uri);
-    track.artwork_hash = artwork.as_ref().map(|thumb| thumb.hash);
     let scanned = ScannedTrack {
         track,
         path: canonical,
         file: identity,
         audio_signature,
         acoustic_fingerprint,
-        artwork,
     };
     if shutdown.load(Ordering::Acquire) {
         return ScanResult::Ignored;
@@ -662,6 +1000,17 @@ fn scan_path(
         ScanResult::Added
     } else {
         ScanResult::Ignored
+    }
+}
+
+fn cache_artwork(
+    artwork: Option<&ArtworkData>,
+    artwork_cache: Option<&ArtworkDiskCache>,
+) -> Option<[u8; 32]> {
+    let artwork = artwork?;
+    match artwork_cache {
+        Some(cache) => cache.ensure_cached(&artwork.bytes),
+        None => Some(crate::artwork_hash(&artwork.bytes)),
     }
 }
 
@@ -685,42 +1034,83 @@ fn cached_audio_evidence(
     }
 }
 
-fn apply_embedded_metadata(path: &Path, track: &mut Track) {
-    let Ok(file) = File::open(path) else {
-        return;
-    };
-    let stream = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
-    let mut hint = Hint::new();
-    if let Some(extension) = path.extension().and_then(|value| value.to_str()) {
-        hint.with_extension(extension);
-    }
-    let Ok(mut probed) = symphonia::default::get_probe().format(
-        &hint,
-        stream,
-        &FormatOptions::default(),
-        &MetadataOptions::default(),
-    ) else {
-        return;
-    };
+#[derive(Default)]
+struct ProbedMetadata {
+    embedded: EmbeddedMetadata,
+    duration_ms: Option<u64>,
+    artwork: Option<ArtworkData>,
+}
 
-    let mut embedded = EmbeddedMetadata::default();
-    if let Some(mut metadata) = probed.metadata.get()
-        && let Some(revision) = metadata.skip_to_latest()
-    {
-        embedded.absorb(revision);
+/// Extracts container tags, container-reported duration, and embedded cover art
+/// in a single Symphonia probe pass, falling back to sidecar artwork when no
+/// embedded visual is present.
+fn probe_media_metadata(path: &Path) -> ProbedMetadata {
+    let mut out = ProbedMetadata::default();
+    if let Ok(file) = File::open(path) {
+        let stream = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
+        let mut hint = Hint::new();
+        if let Some(extension) = path.extension().and_then(|value| value.to_str()) {
+            hint.with_extension(extension);
+        }
+        if let Ok(mut probed) = symphonia::default::get_probe().format(
+            &hint,
+            stream,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        ) {
+            out.duration_ms = probed_duration_ms(probed.format.as_ref());
+            if let Some(mut metadata) = probed.metadata.get()
+                && let Some(revision) = metadata.skip_to_latest()
+            {
+                out.embedded.absorb(revision);
+                if out.artwork.is_none() {
+                    out.artwork = artwork_from_revision(revision);
+                }
+            }
+            if let Some(revision) = probed.format.metadata().skip_to_latest() {
+                out.embedded.absorb(revision);
+                if out.artwork.is_none() {
+                    out.artwork = artwork_from_revision(revision);
+                }
+            }
+        }
     }
-    if let Some(revision) = probed.format.metadata().skip_to_latest() {
-        embedded.absorb(revision);
+    if out.artwork.is_none() {
+        out.artwork = sidecar_artwork(path);
     }
-    if let Some(title) = embedded.title {
-        track.title = title;
+    out
+}
+
+fn probed_duration_ms(format: &dyn symphonia::core::formats::FormatReader) -> Option<u64> {
+    let track = format.default_track()?;
+    let n_frames = track.codec_params.n_frames?;
+    if let Some(time_base) = track.codec_params.time_base {
+        let time = time_base.calc_time(n_frames);
+        let secs_ms = time.seconds.checked_mul(1_000)?;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let frac_ms = (time.frac * 1_000.0).round() as u64;
+        return Some(secs_ms.saturating_add(frac_ms));
     }
-    if let Some(artist) = embedded.artist {
-        track.artist = artist;
+    let sample_rate = u64::from(track.codec_params.sample_rate?);
+    (sample_rate > 0).then(|| n_frames.saturating_mul(1_000) / sample_rate)
+}
+
+fn apply_probed_metadata(probed: &ProbedMetadata, track: &mut Track) {
+    if let Some(title) = probed.embedded.title.as_ref() {
+        track.title.clone_from(title);
     }
-    if let Some(album) = embedded.album {
-        track.album = album;
+    if let Some(artist) = probed.embedded.artist.as_ref() {
+        track.artist.clone_from(artist);
     }
+    if let Some(album) = probed.embedded.album.as_ref() {
+        track.album.clone_from(album);
+    }
+}
+
+#[cfg(test)]
+fn apply_embedded_metadata(path: &Path, track: &mut Track) {
+    let probed = probe_media_metadata(path);
+    apply_probed_metadata(&probed, track);
 }
 
 #[derive(Default)]
@@ -1267,6 +1657,148 @@ mod tests {
             output.push(0);
         }
     }
+
+    #[test]
+    fn scanner_populates_deduplicated_cas_cache_and_guards_prune_generation() {
+        use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+        use std::io::Cursor;
+        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("wavora-scan-cas-{unique}"));
+        let album_dir = root.join("album");
+        let cache_dir = root.join("artwork-cache");
+        std::fs::create_dir_all(&album_dir).expect("create album dir");
+
+        let wav = synthetic_wav(4_000);
+        std::fs::write(album_dir.join("01.wav"), &wav).expect("write track 1");
+        std::fs::write(album_dir.join("02.wav"), &wav).expect("write track 2");
+
+        let mut cover_png = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(64, 64, Rgb([10, 20, 30])))
+            .write_to(&mut cover_png, ImageFormat::Png)
+            .expect("encode cover");
+        let cover_bytes = cover_png.into_inner();
+        let expected_hash = crate::artwork_hash(&cover_bytes);
+        std::fs::write(album_dir.join("cover.png"), &cover_bytes).expect("write cover");
+
+        let scanner = LibraryScanner::spawn().expect("spawn scanner");
+        scanner.set_artwork_cache_dir(&cache_dir);
+        scanner.scan(&album_dir);
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut tracks = Vec::new();
+        loop {
+            match scanner.try_recv() {
+                Ok(LibraryEvent::Track(item)) => tracks.push(item),
+                Ok(LibraryEvent::ScanFinished { .. }) => break,
+                Ok(_) => {}
+                Err(crossbeam_channel::TryRecvError::Empty) => {
+                    assert!(Instant::now() < deadline, "scan timed out");
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    panic!("scanner disconnected");
+                }
+            }
+        }
+
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].track.artwork_hash, Some(expected_hash));
+        assert_eq!(tracks[1].track.artwork_hash, Some(expected_hash));
+        let cache = ArtworkDiskCache::new(&cache_dir);
+        assert!(cache.contains(&expected_hash));
+
+        // Seed an orphan file and verify pruning removes it when no scan races.
+        let mut orphan_png = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(32, 32, Rgb([90, 80, 70])))
+            .write_to(&mut orphan_png, ImageFormat::Png)
+            .expect("encode orphan");
+        let orphan_hash = cache
+            .ensure_cached(orphan_png.get_ref())
+            .expect("cache orphan");
+        assert!(cache.contains(&orphan_hash));
+
+        scanner.prune_artwork_cache(HashSet::from([expected_hash]));
+        let prune_deadline = Instant::now() + Duration::from_secs(5);
+        while cache.contains(&orphan_hash) {
+            assert!(Instant::now() < prune_deadline, "prune did not run");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(cache.contains(&expected_hash));
+
+        drop(scanner);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn watched_batch_silently_absorbs_corrupt_files_dedups_and_recovers_when_completed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("downloading.wav");
+        let empty = dir.path().join("placeholder.wav");
+        std::fs::write(&empty, []).expect("write empty");
+        std::fs::write(&path, b"not a valid wav header yet").expect("write partial");
+
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let sink = LibraryEventSink {
+            tx,
+            wakeup: Arc::new(std::sync::Mutex::new(None)),
+        };
+        let cache = Mutex::new(AudioEvidenceCache::default());
+        let mut rejected_watched = HashMap::new();
+        let shutdown = AtomicBool::new(false);
+
+        // First watched batch: partial file is rejected silently; 0-byte file skipped.
+        let updated = scan_watched_batch(
+            vec![path.clone(), empty],
+            &cache,
+            &mut rejected_watched,
+            None,
+            &sink,
+            &shutdown,
+        );
+        assert_eq!(updated, 0);
+        assert!(rx.try_recv().is_err(), "no events should be emitted");
+        let canonical = path.canonicalize().expect("canonicalize");
+        assert!(
+            rejected_watched.contains_key(&canonical),
+            "rejected watched file should be cached for dedup"
+        );
+
+        // Second watched batch with unchanged file: deduped without emitting events.
+        let updated = scan_watched_batch(
+            vec![path.clone()],
+            &cache,
+            &mut rejected_watched,
+            None,
+            &sink,
+            &shutdown,
+        );
+        assert_eq!(updated, 0);
+        assert!(rx.try_recv().is_err());
+
+        // Download finishes with valid audio bytes (size changes) -> recovers cleanly.
+        let wav = synthetic_wav(4_000);
+        std::fs::write(&path, &wav).expect("write complete wav");
+        let updated = scan_watched_batch(
+            vec![path],
+            &cache,
+            &mut rejected_watched,
+            None,
+            &sink,
+            &shutdown,
+        );
+        assert_eq!(updated, 1);
+        assert!(
+            !rejected_watched.contains_key(&canonical),
+            "recovered file must be cleared from rejected cache"
+        );
+        assert!(matches!(rx.try_recv(), Ok(LibraryEvent::Track(_))));
+        assert!(rx.try_recv().is_err());
+    }
 }
 
 #[cfg(test)]
@@ -1296,6 +1828,38 @@ mod hot_scan_tests {
         assert!(
             hit.is_some(),
             "identical identity must hit the cache — scanning would re-decode"
+        );
+
+        cache.remove_path(Path::new("/tmp/wv3/lib/track1.flac"));
+        assert!(
+            cached_audio_evidence(&cache, Path::new("/tmp/wv3/lib/track1.flac"), observed)
+                .is_none(),
+            "evicted path must also be removed from identity index"
+        );
+
+        // Dir prefix eviction removes nested tracks without touching sibling folders.
+        let sibling_id = FileIdentity {
+            device: Some(53),
+            inode: Some(68_054),
+            size_bytes: 1_000,
+            modified_ns: 200,
+        };
+        cache.insert(CachedAudioEvidence {
+            path: PathBuf::from("/music/Album/01.flac"),
+            file: observed,
+            audio_signature: [7; 32],
+            acoustic_fingerprint: Some(AcousticFingerprint::from_parts(1, vec![5; 200])),
+        });
+        cache.insert(CachedAudioEvidence {
+            path: PathBuf::from("/music/Album2/01.flac"),
+            file: sibling_id,
+            audio_signature: [8; 32],
+            acoustic_fingerprint: Some(AcousticFingerprint::from_parts(1, vec![6; 200])),
+        });
+        cache.remove_dir_prefix(Path::new("/music/Album"));
+        assert!(cached_audio_evidence(&cache, Path::new("/music/Album/01.flac"), observed).is_none());
+        assert!(
+            cached_audio_evidence(&cache, Path::new("/music/Album2/01.flac"), sibling_id).is_some()
         );
     }
 }

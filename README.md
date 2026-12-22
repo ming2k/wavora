@@ -10,6 +10,8 @@ A local-first, visually immersive music player. Native Wayland + Vulkan UI
 rendered through the [Optics](https://github.com/ming2k/optics) graphics
 stack, with on-device audio decoding and an audio-reactive visual stage.
 
+Scripts and AI agents can [query the local library and create playlists](docs/how-to/playlists.md#creating-playlists-with-an-agent) with `wavora playlist import --stdin`.
+
 ## Demo
 
 <!-- 视频通过 GitHub issue 评论框上传，得到 user-attachments 链接，单独成行即可自动嵌入 -->
@@ -39,17 +41,12 @@ System Vulkan/Wayland/GStreamer 1.20+ are still required at runtime.
 
 ## Build
 
-Requires Rust ≥ 1.92, meson, Vulkan 1.3, Wayland, and GStreamer 1.20+.
+Requires Rust ≥ 1.92, Meson ≥ 1.8, Ninja, libclang, Vulkan 1.3, Wayland, and GStreamer 1.20+.
 
 ```bash
-# 1. Build and install Optics (one-time)
-git clone https://github.com/ming2k/optics.git && cd optics
-meson setup build --prefix=/usr/local -Ddefault_library=static -Dexamples=false
-meson compile -C build && sudo meson install -C build
-
-# 2. Build Wavora
-cd .. && git clone https://github.com/ming2k/wavora.git && cd wavora
-PKG_CONFIG_ALL_STATIC=1 cargo build --release
+git clone https://github.com/ming2k/wavora.git
+cd wavora
+cargo build --release --locked
 ```
 
 Contributors building from a source checkout: see
@@ -60,7 +57,7 @@ workflow.
 
 ```bash
 cargo run --release -- ~/Music
-cargo run --release -- --visuals --preset=0
+cargo run --release -- --visuals
 ```
 
 See the [CLI Reference](docs/reference/cli.md) for all flags and arguments.

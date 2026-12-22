@@ -1,6 +1,7 @@
 use super::kit::{self, Tone};
-use super::shared::ellipsize;
 use super::*;
+
+const IMPORT_OVERLAY_ID: &str = "##library-import-popover";
 
 pub(super) fn library(
     app: &mut App,
@@ -12,16 +13,13 @@ pub(super) fn library(
     language: Language,
     search_buf: &mut TextBuf,
 ) {
-    // Derive (and cache) the visible indices once, then read the derived
-    // slice and the track slice by shared reference for the rest of the
-    // frame. The old code cloned the whole index Vec every frame (a
-    // 50k-track library meant a ~400 KB heap clone at 60 fps) only because
-    // the search field below needs `&mut app`; the counts used before the
-    // table are plain lengths, so the clone bought nothing.
-    app.visible_track_indices(favorites_only);
-    let visible_len = app.derived_visible(favorites_only).len();
-
     let p = palette();
+    let total_tracks = if favorites_only {
+        app.tracks().iter().filter(|track| track.favorite).count()
+    } else {
+        app.tracks().len()
+    };
+    let visible_len = app.visible_track_indices(favorites_only).len();
     let stats = app.catalog_stats();
     let subtitle = format!(
         "{} {}  ·  {} {}  ·  {} {}",
@@ -37,6 +35,29 @@ pub(super) fn library(
     } else {
         text(language, Key::Songs)
     };
+    let inline_search = width >= 600.0;
+    let search_id = if favorites_only {
+        "favorites-search"
+    } else {
+        "library-search"
+    };
+    let search_width = if inline_search {
+        (width * 0.34)
+            .clamp(196.0, 320.0)
+            .min((width - 260.0).max(160.0))
+    } else {
+        (width - CONTENT_PAD).max(160.0)
+    };
+    let has_query = !search_buf.as_str().trim().is_empty();
+    let match_badge = has_query.then(|| format!("{visible_len} / {total_tracks}"));
+    let request_focus = kit::take_search_focus_request();
+
+    let mut import_anchor: Option<Rect> = None;
+    let mut import_clicked = false;
+    let mut play_favorites = false;
+    let mut search_changed = false;
+    let mut search_focused = false;
+
     kit::page_header(frame, title, Some(&subtitle), |frame| {
         if !favorites_only && app.scanning {
             kit::chip(
@@ -47,80 +68,178 @@ pub(super) fn library(
                 p.accent_soft,
             );
         }
-        if kit::button(
-            frame,
-            if favorites_only {
-                "favorites-play"
-            } else {
-                "library-shuffle"
-            },
-            if favorites_only {
-                text(language, Key::Play)
-            } else {
-                text(language, Key::ShuffleAll)
-            },
-            Some(app_icons.get(if favorites_only {
-                Glyph::Play
-            } else {
-                Glyph::Shuffle
-            })),
-            Tone::Primary,
-        )
-        .clicked
-        {
-            if favorites_only {
-                app.play_favorites();
-            } else {
-                app.play_random();
-            }
+        if inline_search {
+            let search = kit::search_field(
+                frame,
+                search_id,
+                search_buf,
+                text(language, Key::SearchLibrary),
+                text(language, Key::ClearSearch),
+                app_icons.get(Glyph::Search),
+                app_icons.get(Glyph::X),
+                search_width,
+                match_badge.as_deref(),
+                request_focus,
+            );
+            search_changed = search.changed;
+            search_focused = search.focused;
         }
-        if !favorites_only
-            && kit::button(
+
+        if favorites_only {
+            if kit::button(
+                frame,
+                "favorites-play",
+                text(language, Key::Play),
+                Some(app_icons.get(Glyph::Play)),
+                Tone::Primary,
+            )
+            .clicked
+            {
+                play_favorites = true;
+            }
+        } else {
+            let trigger = kit::icon_button(
                 frame,
                 "library-import",
                 text(language, Key::Import),
-                Some(app_icons.get(Glyph::Plus)),
-                Tone::Filled,
-            )
-            .clicked
-            && let Some(uri) = optics_window::pick_file(Some(text(language, Key::AddFile)))
-        {
-            app.add_music_file_by_uri(&uri);
+                app_icons.get(Glyph::Plus),
+                control::MD,
+                icon_size::MD,
+                if frame.place_is_open(IMPORT_OVERLAY_ID) {
+                    Tone::Active
+                } else {
+                    Tone::Filled
+                },
+            );
+            import_anchor = Some(trigger.rect);
+            import_clicked = trigger.clicked;
         }
     });
 
-    // Search: a pill well with a leading magnifier.
-    frame
-        .row()
-        .height(control::MD)
-        .gap(space::SM)
-        .padding_xy(space::MD, 0.0)
-        .items_center()
-        .bg(p.surface_sunken)
-        .corner_radii(radius::PILL)
-        .show(|frame| {
-            kit::glyph(
+    if !inline_search {
+        let search = kit::search_field(
+            frame,
+            search_id,
+            search_buf,
+            text(language, Key::SearchLibrary),
+            text(language, Key::ClearSearch),
+            app_icons.get(Glyph::Search),
+            app_icons.get(Glyph::X),
+            search_width,
+            match_badge.as_deref(),
+            request_focus,
+        );
+        search_changed = search.changed;
+        search_focused = search.focused;
+    }
+
+    app.text_input_focused |= search_focused;
+    if search_changed {
+        app.set_search(search_buf.as_str());
+    }
+    if play_favorites {
+        app.play_favorites();
+    }
+    if import_clicked {
+        if frame.place_is_open(IMPORT_OVERLAY_ID) {
+            frame.place_close(IMPORT_OVERLAY_ID);
+        } else {
+            frame.place_open(IMPORT_OVERLAY_ID);
+        }
+    }
+    if let Some(anchor) = import_anchor
+        && frame.place_is_open(IMPORT_OVERLAY_ID)
+    {
+        import_popover(app, frame, app_icons, anchor, language);
+    }
+
+    // Refresh the derived visible index cache after the search field so
+    // keystrokes take effect in the same frame.
+    app.visible_track_indices(favorites_only);
+    if app.derived_visible(favorites_only).is_empty() {
+        let empty_width = (width - 80.0).clamp(240.0, 440.0);
+        if !search_buf.as_str().trim().is_empty() {
+            kit::empty_state(
                 frame,
-                app_icons.get(Glyph::Search),
-                icon_size::SM,
-                p.text_tertiary,
+                app_icons,
+                Glyph::Search,
+                text(language, Key::NoMatchingTracks),
+                text(language, Key::NoMatchingTracksHint),
+                empty_width,
             );
-            let field_theme = frame
-                .theme()
-                .with_surface_sunken(Color::TRANSPARENT)
-                .with_hover(Color::TRANSPARENT);
-            with_theme(frame, field_theme, |frame| {
-                frame.flex(1.0);
-                if frame
-                    .field("##library-search", search_buf)
-                    .placeholder(text(language, Key::SearchLibrary))
-                    .show()
-                    .changed
-                {
-                    app.set_search(search_buf.as_str());
-                }
-            });
-        });
+            frame
+                .row()
+                .padding_xy(space::XXL, 0.0)
+                .gap(space::SM)
+                .show(|frame| {
+                    if kit::button(
+                        frame,
+                        "library-empty-clear-search",
+                        text(language, Key::ClearSearch),
+                        Some(app_icons.get(Glyph::X)),
+                        Tone::Filled,
+                    )
+                    .clicked
+                    {
+                        search_buf.set("");
+                        app.set_search("");
+                    }
+                });
+        } else if favorites_only {
+            kit::empty_state(
+                frame,
+                app_icons,
+                Glyph::Heart,
+                text(language, Key::Favorites),
+                text(language, Key::EmptyFavorites),
+                empty_width,
+            );
+        } else {
+            kit::empty_state(
+                frame,
+                app_icons,
+                Glyph::Music,
+                text(language, Key::Songs),
+                text(language, Key::EmptyLibrary),
+                empty_width,
+            );
+            frame
+                .row()
+                .padding_xy(space::XXL, 0.0)
+                .gap(space::SM)
+                .show(|frame| {
+                    if kit::button(
+                        frame,
+                        "library-empty-add-folder",
+                        text(language, Key::AddMonitoredFolder),
+                        Some(app_icons.get(Glyph::FolderPlus)),
+                        Tone::Primary,
+                    )
+                    .clicked
+                        && let Some(uri) =
+                            optics_window::pick_folder(Some(text(language, Key::AddFolder)))
+                    {
+                        app.add_music_folder_by_uri(&uri);
+                    }
+                    if kit::button(
+                        frame,
+                        "library-empty-add-files",
+                        text(language, Key::AddFile),
+                        Some(app_icons.get(Glyph::Music)),
+                        Tone::Filled,
+                    )
+                    .clicked
+                        && let Ok(uris) =
+                            optics_window::pick_files(Some(text(language, Key::AddFile)))
+                    {
+                        for uri in uris {
+                            app.add_music_file_by_uri(&uri);
+                        }
+                    }
+                });
+        }
+        return;
+    }
 
     //
     // Track table.
@@ -144,28 +263,15 @@ pub(super) fn library(
         },
     ];
     let table_width = width.max(280.0);
-    let table_height = (height - 130.0).max(24.0);
-    let fixed_width = columns
-        .iter()
-        .filter(|column| column.width > 0.0)
-        .map(|column| column.width)
-        .sum::<f32>();
-    let title_cell_width = (table_width - fixed_width - 56.0).max(80.0);
-    let title_chars = if title_cell_width >= 500.0 {
-        60
-    } else if title_cell_width >= 360.0 {
-        44
-    } else if title_cell_width >= 240.0 {
-        30
-    } else if title_cell_width >= 150.0 {
-        18
+    let reserved_height = if inline_search {
+        76.0
     } else {
-        10
+        76.0 + control::MD + space::LG
     };
+    let table_height = (height - reserved_height).max(24.0);
     frame.size_next(table_width, table_height);
-    // Shared borrows for the table callbacks live only for this statement;
-    // `app` is free to be mutably borrowed again afterwards (the click
-    // handler below needs it).
+    // Borrow `tracks` and `visible` by shared reference for the table callbacks
+    // only (keeping `app` free to be mutably borrowed again for row activation/menu).
     let tracks: &[Track] = app.tracks();
     let visible: &[usize] = app.derived_visible(favorites_only);
     let result = table(
@@ -180,6 +286,7 @@ pub(super) fn library(
         TableOpts {
             row_height: 44.0,
             show_header: true,
+            viewport_width: Some(table_width),
             viewport_height: Some(table_height),
         },
         |row| visible.get(row).copied() == app.current_index,
@@ -188,9 +295,9 @@ pub(super) fn library(
                 return String::new();
             };
             match column {
-                0 => ellipsize(&track.title, title_chars),
-                1 => ellipsize(&track.artist, 30),
-                2 => ellipsize(&track.album, 28),
+                0 => track.title.clone(),
+                1 => track.artist.clone(),
+                2 => track.album.clone(),
                 3 => format_duration(track.duration_ms),
                 _ => String::new(),
             }
@@ -216,5 +323,111 @@ pub(super) fn library(
     }
     if let Some((track_id, anchor)) = context {
         crate::ui::menu_ui::open_track_row_menu(app, frame, track_id, anchor);
+    }
+}
+
+/// Anchored `Band::Popup` menu on the Songs header for importing individual
+/// audio files or jumping to Settings → Library to manage watched folders.
+fn import_popover(
+    app: &mut App,
+    frame: &mut Frame,
+    app_icons: &Icons,
+    anchor: Rect,
+    language: Language,
+) {
+    const MIN_CARD_WIDTH: f32 = 196.0;
+    const ROW_HEIGHT: f32 = 34.0;
+
+    let p = palette();
+    let add_files_label = text(language, Key::AddAudioFiles);
+    let manage_folders_label = text(language, Key::ManageFolders);
+    let max_text_w = frame
+        .measure_text(add_files_label, type_scale::BODY)
+        .width
+        .max(
+            frame
+                .measure_text(manage_folders_label, type_scale::BODY)
+                .width,
+        );
+    let card_width = (max_text_w + icon_size::SM + space::SM * 5.0 + 8.0).max(MIN_CARD_WIDTH);
+    let inner_width = card_width - space::SM * 2.0;
+
+    let mut pick_audio_files = false;
+    let mut open_library_settings = false;
+
+    frame.place(
+        IMPORT_OVERLAY_ID,
+        &PlaceOpts {
+            anchor_align: Align::End,
+            layout: LayoutOpts {
+                gap: 2.0,
+                padding: Insets::all(space::SM),
+                cross: Align::Stretch,
+                bg: p.surface_raised,
+                corner_radii: radius::LG.into(),
+                shadow: p.elevation_popover(),
+                min_width: card_width,
+                ..LayoutOpts::default()
+            },
+            ..PlaceOpts::anchored(anchor)
+        },
+        |frame| {
+            let items = [
+                ("library-import-files", Glyph::Music, add_files_label, 0u8),
+                (
+                    "library-import-folders",
+                    Glyph::Folder,
+                    manage_folders_label,
+                    1u8,
+                ),
+            ];
+            for (id, glyph, label, action) in items {
+                let motion = frame.motion(id);
+                let bg = Color::TRANSPARENT
+                    .lerp(p.hover, motion.hover_t)
+                    .lerp(p.pressed, motion.active_t);
+                let icon_color = p.text_secondary.lerp(p.text, motion.hover_t);
+                let (response, ()) = frame
+                    .row()
+                    .id_label(id, label)
+                    .width(inner_width)
+                    .height(ROW_HEIGHT)
+                    .gap(space::SM)
+                    .padding_xy(space::SM, 0.0)
+                    .items_center()
+                    .bg(bg)
+                    .corner_radii(radius::MD)
+                    .show(|frame| {
+                        kit::glyph(frame, app_icons.get(glyph), icon_size::SM, icon_color);
+                        frame
+                            .text(label)
+                            .size(type_scale::BODY)
+                            .color(p.text)
+                            .flex(1.0)
+                            .ellipsis()
+                            .show();
+                    });
+                if response.clicked {
+                    if action == 0 {
+                        pick_audio_files = true;
+                    } else {
+                        open_library_settings = true;
+                    }
+                }
+            }
+        },
+    );
+
+    if pick_audio_files {
+        frame.place_close(IMPORT_OVERLAY_ID);
+        if let Ok(uris) = optics_window::pick_files(Some(text(language, Key::AddFile))) {
+            for uri in uris {
+                app.add_music_file_by_uri(&uri);
+            }
+        }
+    } else if open_library_settings {
+        frame.place_close(IMPORT_OVERLAY_ID);
+        app.set_settings_category(SettingsCategory::Library);
+        app.view = View::Settings;
     }
 }

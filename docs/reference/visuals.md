@@ -1,177 +1,133 @@
 # Visual Reference
 
-This page lists the bundled visual themes, the subject effects they wrap, and
-the shared visual behavior. For the design principles behind the stage, see
-[Visual Design](../explanation/visual-design.md).
+Wavora includes one GPU effect, **Chroma Wave** (流光渐变). Choose an
+external effect in **Settings → VFX**. The canvas fallback uses a night
+gradient, stars and a light that responds to audio energy.
 
-## Stage Properties
+## Installing packs
 
-| Property | Current Value or Behavior |
-| :--- | :--- |
-| Stage base | Near-black `#020406` floor under a night gradient peaking at `#06090F`, with the drifting starfield |
-| Layout | Immersive full-bleed stage: the GPU viewport tiles the whole content area above the player bar; a floating status card, horizontal theme rail, and collapsible fine-tune panel stack over its bottom edge |
-| Content-page background | Static night gradient — no starfield, no effects, no time-driven pixels; effects render only inside the Visual Stage viewport |
-| Navigation | Entered through the now-playing card (which also collapses it) or `--visuals`, and closed with its `×` button or `Esc` |
-| Coordinate system | Full-window logical pixels on content pages; local logical pixels in the stage |
-| View continuity | The same renderer, palette, animation phase, tuning, and audio state persist across views |
-| Theme | One bundled scene: subject effect, authored tuning, and matching ambient field |
-| Subject | The theme's primary effect layer; `Clear Night` disables it and keeps only the starfield |
-| Ambient | Composable light field (up to 4 sources); editable per theme after activation |
-| Ambient coordinates | Normalized window coordinates; values outside `0..=1` place centers beyond the window |
-| Theme switching | Applies the bundled scene, resets light-source selection, and preserves playback state |
-| Perception pipeline | Spectrum, pitch, loudness, bands, and transient envelopes keep updating whenever audio plays, regardless of active page |
-| Stage reveal | Opening the page expands the stage bottom-up from the player area over ~0.45 s; `Esc` collapses the fine-tune panel first, then leaves the stage |
-| Feature input | Spectrum (`SPECTRUM_BANDS = 32`), pitch, loudness, low/mid/high bands, and transients from each PCM buffer |
-| Temporal response | Time-based attack and release smoothing |
-| Paused response | On the stage, envelopes decay instead of freezing the final frame and the starfield keeps drifting (`lazy_visuals: true` opts out); off the stage nothing animates |
-| Localization | Theme names, descriptions, controls, and metrics resolve through `wavora-i18n` |
+Place each pack directory, `.wvfx` file or `.zip` file under
+`$XDG_DATA_HOME/wavora/vfx/` (normally `~/.local/share/wavora/vfx/`).
+Each pack has a root `manifest.toml` and a shader entry file. Use the
+rescan control after adding packs.
 
-The floating fine-tune panel (toggled from the theme rail) adjusts the active
-theme's response tuning and ambient light field in place without altering
-other themes.
+### Supported shader formats
 
-## Bundled Visual Themes
+Wavora uses a dual-track shader pipeline with zero external compiler
+dependencies:
 
-Defined in `wavora_visuals::visual_themes()` in rail order:
+| Extension | Track | Notes |
+|---|---|---|
+| `.wgsl` | Built-in source language | Compiled and validated in-process via `naga` with automatic Wavora prelude/epilogue wrapping and `blake3` SPIR-V disk caching. |
+| `.spv` | Universal SPIR-V bytecode | Produced by any frontend (Slang, HLSL, GLSL, Rust-GPU, WGSL, etc.) targeting `abi = 1`. Validated in-process against the Optics bindless compute ABI (`GLCompute` entry `main`, workgroup `[8, 8, 1]`, `set = 0` bindings `0..=3`, push constants `<= 72` bytes). |
 
-| Index | Name | Subject Effect | Bundled Ambience |
-| :--- | :--- | :--- | :--- |
-| `0` | Void (default) | Spectral Void (`3`) | Violet nebula lobe |
-| `1` | Clear Night | None — pure starfield | None |
-| `2` | Veil | Particle Veil (`0`) | Soft teal lobe |
-| `3` | Ember Tunnel | Pulse Tunnel (`1`, intensity/motion `1.1`) | Warm ember lobe |
-| `4` | Orbit | Orbital Core (`2`) | Ocean veil lobe |
-| `5` | Vinyl | Vinyl Halo (`4`) | Golden ember lobe |
-| `6` | Star River | Star River (`5`) | Neutral haze lobe |
-| `7` | Prism | Prism Ribbons (`6`) | Magenta nebula lobe |
-| `8` | Bloom | Luminous Bloom (`7`) | Neutral haze lobe |
-| `9` | Ripple | Ripple Field (`8`) | Neutral haze lobe |
-| `10` | Terrain | Particle Terrain (`9`) | Sunset ember lobe |
-| `11` | Cover Relief | Cover Relief (`10`) | Neutral haze lobe |
+### Universal SPIR-V ABI v1 contract (Slang / HLSL / GLSL / Rust-GPU)
 
-`Void` (`DEFAULT_VISUAL_THEME = 0`) is the default theme: Wavora's product
-chrome keys off its violet accent. `Clear Night` (`1`) disables both subject
-and ambience, leaving the drifting starfield alone.
+Any precompiled `.spv` compute shader targeting `abi = 1` must satisfy:
 
-## Built-in Subject Effects
+- **Stage & entry point**: `GLCompute`, entry point named `main`, `LocalSize` / `LocalSizeId` = `(8, 8, 1)`.
+- **Descriptor set `0` (Optics bindless heap)**:
+  - `binding = 0`: `Texture2D<float4>[]` — sampled 2D float texture array (`VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE`).
+  - `binding = 1`: `RWTexture2D<float4>[]` (`rgba8`) — storage 2D image array (`VK_DESCRIPTOR_TYPE_STORAGE_IMAGE`).
+  - `binding = 2`: `SamplerState[]` — sampler array (`VK_DESCRIPTOR_TYPE_SAMPLER`).
+- **Push constants (`<= 72` bytes, 18 × `uint32_t`)**:
+  `out_handle`, `sampler_handle`, `uniforms_handle`, `audio_handle`, `cover_handle`, `prev_frame_handle`, `backdrop_handle`, `lyric_prev_handle`, `lyric_curr_handle`, `lyric_next_handle`, `width`, `height`, `flags`, `particle_buf_handle`, `accum_buf_handle`, `particle_count`, `lyric_cue_gen`, `track_info_handle`.
+  Mask every bindless handle with `handle & 0x0fffffffu` before indexing `set = 0`.
+  `flags` bit `0` (`1u`) indicates a valid `backdrop_handle`; bit `1` (`2u`) indicates a resident `track_info_handle`.
+- **Uniform texture (`uniforms_handle`)**: `60 × 1` `RGBA8_UNORM` texture storing 15 `vec4<f32>` rows (`i_resolution`, `i_time`, `i_loudness`, `i_loudness_smooth`, `i_bands`, `i_pitch`, `i_accent`, `i_secondary`, `i_lyric_timing`, `i_lyric_flags`, `i_lyric_aspect`, `i_params0`, `i_params1`, `i_pointer`, `i_pointer_click`) as exact IEEE-754 little-endian `f32` bits packed into each pixel's 4 bytes (`pack4x8unorm` → `bitcast<f32>`).
+  - `i_pointer`: `(norm_x, norm_y, is_hover_01, is_down_01)` relative to the active VFX viewport (`[0.0, 1.0]`, occluded by floating stage chrome).
+  - `i_pointer_click`: `(click_norm_x, click_norm_y, click_count, click_age_sec)` updated on drag-free clicks (`<= 8` px travel) and reset on pack switch.
+- **Track metadata texture (`track_info_handle`, WGSL `sample_track_info(uv)` / `has_track_info()`)**: `1024 × 682` `RGBA8_UNORM` semantic atlas rasterized off-thread per track (`R` = premultiplied title coverage, `G` = artist coverage, `B` = album coverage, `A` = combined anti-aliased glyph coverage).
+- **Audio texture (`audio_handle`)**: `32 × 2` `RGBA8_UNORM` (row 0 = 32-band conditioned spectrum, row 1 = waveform).
 
-| Index | Name | Primary Visual Model |
-| :--- | :--- | :--- |
-| `0` | Particle Veil | Perspective particle curtain, depth dust, and three-band streamlines |
-| `1` | Pulse Tunnel | Depth tunnel |
-| `2` | Orbital Core | Frequency orbits |
-| `3` | Spectral Void | Eclipse |
-| `4` | Vinyl Halo | Vinyl grooves |
-| `5` | Star River | Three-band flow field |
-| `6` | Prism Ribbons | Layered sampled-spectrum ribbons with depth particles |
-| `7` | Luminous Bloom | Radial spectrum petals driven by pitch and transients |
-| `8` | Ripple Field | Canvas-native point surface adapted from the Optics ripple model |
-| `9` | Particle Terrain | Projected traveling-ridge heightfield adapted from the Optics terrain model |
-| `10` | Cover Relief | Album artwork UV tiles projected across audio-reactive cuboid columns |
+Minimal **Slang** example (`slangc main.slang -target spirv -profile spirv_1_3 -stage compute -entry main -o main.spv`):
 
-The subject registry pairs each effect's palette with its render function so
-adding an effect requires one registry entry and one renderer.
+```hlsl
+struct VfxPushConstants {
+    uint out_handle, sampler_handle, uniforms_handle, audio_handle;
+    uint cover_handle, prev_frame_handle, backdrop_handle;
+    uint lyric_prev_handle, lyric_curr_handle, lyric_next_handle;
+    uint width, height, flags;
+    uint particle_buf_handle, accum_buf_handle, particle_count, lyric_cue_gen;
+    uint track_info_handle;
+};
 
-## Theme Tuning
+[[vk::push_constant]] ConstantBuffer<VfxPushConstants> vfx_pc;
+[[vk::binding(0, 0)]] Texture2D<float4> optics_sampled[];
+[[vk::binding(1, 0)]] [[vk::image_format("rgba8")]] RWTexture2D<float4> optics_storage[];
+[[vk::binding(2, 0)]] SamplerState optics_samplers[];
 
-| Configuration Path | Default | Accepted Range |
-| :--- | :--- | :--- |
-| `visual_stage.theme` | `0` (Void) | `0`–`11` (normalized to the theme rail) |
-| `visual_stage.subject.enabled` | Theme-authored | Boolean |
-| `visual_stage.subject.effect` | Theme-authored | `0`–`10` (wraps modulo 11) |
-| `visual_stage.subject.tuning.intensity` | `1.0` | `0.45`–`1.75` |
-| `visual_stage.subject.tuning.motion` | `1.0` | `0.35`–`1.65` |
-| `visual_stage.subject.tuning.depth` | `1.0` | `0.50`–`1.50` |
-| `visual_stage.subject.tuning.glow` | `1.0` | `0.25`–`1.50` |
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void main(uint3 gid : SV_DispatchThreadID) {
+    if (gid.x >= vfx_pc.width || gid.y >= vfx_pc.height) return;
+    float2 uv = (float2(gid.xy) + 0.5) / float2(vfx_pc.width, vfx_pc.height);
+    float4 col = float4(uv.x, uv.y, 0.5, 1.0);
+    optics_storage[NonUniformResourceIndex(vfx_pc.out_handle & 0x0fffffffu)][gid.xy] = col;
+}
+```
 
-Values are normalized on load and persisted atomically with the expanded scene.
+## Multi-pass packs and discovery
 
-## Ambient Layer
+Each pack is a self-contained visual experience placed directly under
+`$XDG_DATA_HOME/wavora/vfx/` (either `<pack-id>/manifest.toml` or
+`<pack-id>.wvfx`). A pack's `manifest.toml` may declare internal GPU passes:
 
-Ambient light is persisted as `visual_stage.ambient` (up to
-`MAX_LIGHT_SOURCES = 4` sources). Activating a theme installs that theme's
-bundled field; the fine-tune panel edits the active field in place until
-another theme is chosen.
+| Field | Pass | Notes |
+|---|---|---|
+| `entry` | Pass 1 (required) | Primary scene / backdrop shader rendered at `display_scale * render_scale` |
+| `buffer_a` | Optional Pass 1 pre-pass | Ping-pong feedback / simulation pass feeding `sample_prev_frame(uv)` |
+| `lyrics_pass` | Optional Pass 2 (`HiDPI`) | GPU 3D / particle lyrics sampling Pass 1 via `sample_backdrop(uv)` and `iLyric*` |
+| `overlay_pass` | Optional Pass 3 (`HiDPI`) | Full-scene foreground/post-process sampling Pass 1+2 + native UI via `sample_backdrop(uv)` |
+| `[particles]` | Optional 1D compute pass | Persistent GPU particle pool (`binding = 3`) with HDR atomic splat accumulator |
 
-Each source contains:
+For duplicate IDs, the development directory `WAVORA_VFX_DIR` takes precedence
+over user packs, which take precedence over packs in explicitly configured
+`XDG_DATA_DIRS` roots.
 
-| Property | Accepted Value or Behavior |
-| :--- | :--- |
-| `x`, `y` | Normalized position, bounded to `-4.0..=5.0` (UI exposes `-2.0..=3.0`) |
-| `radius` | `0.05..=2.0` effective window widths |
-| `shape` | `circle`, `oval`, or `beam`; independent from falloff and material |
-| `aspect` | `1.0..=4.0` long-axis multiplier for oval and beam sources |
-| `rotation` | `-0.5..=0.5` turns for oval and beam direction |
-| `intensity` | `0.0..=2.0`, multiplied by shared glow tuning |
-| `palette` | `preset` (follow active subject) or `custom` (HSL-derived ramp) |
-| `falloff` | `diffuse`, `focused`, or `halo` |
-| `drift` | Independent circular drift amplitude, `0.0..=0.18` |
-| `phase` | Independent normalized animation phase |
-| `audio_response` | `none`, `energy`, `bass`, `mid`, `treble`, or `onset` |
-| `audio_scale` | `0.0..=0.8` additional radius at full response |
-| `audio_intensity` | `0.0..=1.5` additional brightness at full response |
+## Presentation and configuration
 
-An optional procedural material renders between the base color and immediate
-sources:
+The manifest's `[presentation]` section declares macro layout (`split`,
+`overlay`, `cinema`), a built-in stage `deck` (`airy` | `dock` | `custom` |
+`hidden`), and a `lyrics` slot (`scroll` | `custom` | `hidden`), each with
+optional placement (`align_x`, `align_y`, `offset_x`, `offset_y`, `max_width`).
 
-| Property | Accepted Value or Behavior |
-| :--- | :--- |
-| `kind` | `none`, `watercolor`, `caustics`, `aurora`, or `nebula` |
-| `intensity` | `0.0..=1.5` |
-| `scale` | `0.45..=2.2` procedural feature scale |
-| `motion` | `0.0..=1.0` overscan drift amount |
-| `palette` | `preset` or `custom` |
-| `seed` | Stable deterministic material variation |
+- `[presentation.deck]` with `style = "airy"` (default in `split`): borderless
+  canvas-blended deck with private options `cover` (`true`), `track` (`true`),
+  `progress` (`true`), `controls` (`true`), and `serif` (`true`).
+- `[presentation.deck]` with `style = "dock"` (default in `overlay`):
+  translucent floating dock bar with private options `cover` (`false`),
+  `track` (`true`), `progress` (`true`), `controls` (`true`), and `opacity`
+  (`0.82`, clamped to `0.2..=1.0`).
 
-Only an individual source lobe's intersecting radius is submitted to
-`optics-gfx`, so off-screen sources incur zero fill cost when out of reach.
-Circle sources use one lobe; oval and beam sources use a bounded nine-lobe
-approximation to avoid per-frame texture uploads.
+The following keys live under `vfx` in [config.json](configuration.md).
 
-Material textures use a bounded 512-pixel long edge and a 224-pixel minimum
-short edge, cached by material settings, source geometry, palette, and aspect
-ratio; animation pans an overscanned texture rather than regenerating it.
+| Key | Meaning |
+|---|---|
+| `active_pack_id` | Active unified pack ID, or `null` for Chroma Wave |
+| `render_scale` | Offscreen scale from 0.25 to 1.0, initially 0.75 |
+| `smoothing` | Audio envelope smoothing from 0.0 to 1.0, initially 0.65 |
+| `spectrum_tilt` | 1/f spectral tilt compensation from 0.0 to 1.5, initially 0.65 |
+| `spectrum_spatial_smooth` | 3-tap spatial spectrum smoothing from 0.0 to 0.8, initially 0.44 |
+| `onset_sensitivity` | Transient onset impulse multiplier from 0.2 to 2.0, initially 1.0 |
+| `pack_params` | Saved slider values by pack ID |
 
-## Cover Relief Projection
+Packs may also declare per-pack defaults under `[conditioning]` in `manifest.toml` (`smoothing`, `spectrum_tilt`, `spectrum_spatial_smooth`, `onset_sensitivity`).
 
-Cover Relief divides the current square artwork into a 10×10 UV grid. Each UV
-tile maps through an affine transform onto the top face of one projected
-cuboid. At zero response, the 100 faces are coplanar and reconstruct the cover.
-Spectrum bands, bass, and onset lift individual cuboids while keeping their UV
-pieces attached; two shaded side faces provide thickness. Tracks without
-artwork fall back deterministically to the active subject palette.
+`visual_stage` holds the expanded built-in scene. The only current theme
+and subject effect index is 0. Tuning values are clamped on load.
 
-The artwork cache retains the `optics-gfx` image for the full paint call; the
-visual snapshot carries only a temporary non-owning handle so artwork decoding
-and ownership stay outside `wavora-visuals`.
+| Subject tuning | Minimum | Default | Maximum |
+|---|---:|---:|---:|
+| `intensity` | 0.45 | 1.0 | 1.75 |
+| `motion` | 0.35 | 1.0 | 1.65 |
+| `depth` | 0.50 | 1.0 | 1.50 |
+| `glow` | 0.25 | 1.0 | 1.50 |
 
-## Configuration Migration
+## Recovery
 
-Configuration version 9 stores `visual_stage.theme` plus both expanded modules.
-Legacy top-level `visual_preset`, `visual_intensity`, `visual_motion`,
-`visual_depth`, `visual_glow`, and `atmosphere` fields migrate during
-normalization. Former `visual_stage.lighting` and `visual_stage.light` keys are
-accepted as serde aliases for `visual_stage.ambient`; `visual_stage.focus` is
-accepted as an alias for `visual_stage.subject`.
-
-## Application Background Presentation
-
-Outside the Visual Stage, the shell draws one static night gradient and nothing
-else, allowing the host to declare static frames and settle to quiescent
-cadence ([ADR-0007](../adr/0007-presentation-follows-visible-change.md)). The
-audio perception pipeline keeps running behind every page so opening the stage
-mid-song resumes with live envelopes.
-
-## Particle Veil Mapping
-
-| Input | Visual Response |
-| :--- | :--- |
-| Pitch | Folding speed |
-| Midrange energy | Surface undulation |
-| Spectral centroid | Streamline steering |
-| Bass energy | Curvature and particle size |
-| Transients | Curvature and particle size |
-| Low/mid/high bands | Three-band streamlines |
-
-Particle Veil uses perspective projection in logical pixels, independent of
-window device scale (including 2× HiDPI displays).
+Wavora caches compiled shader data under `$XDG_CACHE_HOME/wavora/vfx-spirv`.
+If startup detects an interrupted pack activation, it quarantines the
+recorded ID. Missing or quarantined packs leave the built-in effect
+available. A shader compilation check verifies the shader source. Actual
+GPU output and frame rate depend on the driver and hardware.

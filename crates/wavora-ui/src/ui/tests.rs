@@ -1,7 +1,7 @@
 use super::chrome::{sidebar, sidebar_intrinsic_width};
 use super::menu_ui::{open_track_row_menu, track_row_menu};
 use super::player::{PlayerIcon, playback_speed_button, playback_speed_toast, player_icon_button};
-use super::queue::{queue_layout, queue_panel_animation};
+use super::queue::{queue_item, queue_layout, queue_panel, queue_panel_animation};
 use super::shared::{ellipsize, track_metadata};
 use super::*;
 use optics_ui::{Input, MouseButton, Ui};
@@ -24,7 +24,7 @@ fn queue_collapses_to_artwork_before_squeezing_the_content_panel() {
 #[test]
 fn queue_transition_reserves_space_without_squeezing_its_inner_layout() {
     let opening = queue_panel_animation(QueueLayout::ArtworkOnly, 0.4);
-    assert!((opening.reserved_width - 40.0).abs() < f32::EPSILON);
+    assert!((opening.reserved_width - QUEUE_COMPACT_WIDTH * 0.4).abs() < f32::EPSILON);
     assert!((opening.slide_offset - ROOT_PAD * 0.6).abs() < f32::EPSILON);
 
     let open = queue_panel_animation(QueueLayout::ArtworkOnly, 1.0);
@@ -102,10 +102,10 @@ fn shell_geometry_matches_the_layout_reference() {
     let narrow = shell_geometry(700.0, 800.0, View::Library, SIDEBAR_WIDTH, 0.0);
     assert!(narrow.sidebar_width.abs() < f32::EPSILON && narrow.show_compact_nav);
 
-    // Immersive lyrics: the whole window, no chrome.
-    let lyrics = shell_geometry(1_280.0, 800.0, View::Lyrics, SIDEBAR_WIDTH, 1.0);
-    assert!(lyrics.pad.abs() < f32::EPSILON && !lyrics.show_player && !lyrics.show_queue);
-    assert!((lyrics.content_height - 800.0).abs() < 1e-4);
+    // Shell geometry keeps normal chrome for all base views because Lyrics
+    // renders as a Band::Chrome overlay curtain on top of the shell.
+    let home = shell_geometry(1_280.0, 800.0, View::Home, SIDEBAR_WIDTH, 0.0);
+    assert!((home.pad - ROOT_PAD).abs() < 1e-4 && home.show_player);
 
     // The queue takes its width from the content card, never from the player.
     let queued = shell_geometry(1_280.0, 800.0, View::Home, SIDEBAR_WIDTH, 1.0);
@@ -115,13 +115,10 @@ fn shell_geometry_matches_the_layout_reference() {
 
 #[test]
 fn visual_theme_accent_follows_the_active_theme() {
-    let mut app_theme = 0;
-    let pure = active_theme_accent_of(app_theme);
-    app_theme = 2;
-    let ember = active_theme_accent_of(app_theme);
-    assert_ne!(pure, ember, "different themes carry different accents");
-    // Out-of-range indices wrap instead of panicking.
-    let _ = active_theme_accent_of(usize::MAX);
+    let default_accent = active_theme_accent_of(0);
+    assert_eq!(default_accent, [174, 111, 255]);
+    // Out-of-range indices wrap cleanly to the built-in default instead of panicking.
+    assert_eq!(active_theme_accent_of(usize::MAX), default_accent);
 }
 
 #[test]
@@ -150,6 +147,7 @@ fn virtualized_table_does_not_overflow_arena_with_large_library() {
             row_height: 40.0,
             show_header: true,
             viewport_height: Some(500.0),
+            viewport_width: Some(700.0),
         };
         table(
             frame,
@@ -200,23 +198,113 @@ fn player_controls_have_distinct_ids_and_render_all_buttons() {
 
     ui.frame(&input, |frame| {
         frame.row().show(|frame| {
+            player_icon_button(frame, &app_icons, PlayerIcon::Mode(Glyph::Shuffle), "Mode");
             player_icon_button(
                 frame,
                 &app_icons,
-                PlayerIcon::Mode(Glyph::Shuffle),
-                false,
-                "Mode",
+                PlayerIcon::Previous,
+                text(Language::English, Key::PreviousTrack),
             );
-            player_icon_button(frame, &app_icons, PlayerIcon::Previous, false, "");
-            player_icon_button(frame, &app_icons, PlayerIcon::Play, true, "");
-            player_icon_button(frame, &app_icons, PlayerIcon::Next, false, "");
+            player_icon_button(
+                frame,
+                &app_icons,
+                PlayerIcon::Play,
+                text(Language::English, Key::Play),
+            );
+            player_icon_button(
+                frame,
+                &app_icons,
+                PlayerIcon::Next,
+                text(Language::English, Key::NextTrack),
+            );
             playback_speed_button(&mut app, frame);
-            player_icon_button(frame, &app_icons, PlayerIcon::VolumeHigh, false, "Volume");
+            player_icon_button(frame, &app_icons, PlayerIcon::VolumeHigh, "Volume");
         });
         playback_speed_toast(&app, frame, 800.0, 600.0, Language::English);
     });
     assert!(ui.stats().overflow.is_empty());
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn playback_speed_popover_keeps_stable_trigger_width_and_renders_cleanly() {
+    let mut ui = Ui::headless().expect("create headless ui");
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let root = dir.path();
+    let store = PersistenceStore::at(
+        root.join("config.json"),
+        root.join("state.json"),
+        root.join("data.json"),
+    );
+    let mut app = App::new(
+        AppConfig::default(),
+        AppState::default(),
+        UserData::default(),
+        store,
+        &[],
+        SharedVisualState::default(),
+    )
+    .expect("create test app");
+
+    let size = (960.0, 640.0);
+    let input = Input::new(size, 1.0 / 60.0);
+    let mut widths = Vec::new();
+
+    // Trigger width must remain invariant across every speed readout (`1×` vs `1.25×`)
+    // so adjacent player-bar icons never jitter when cycling speed.
+    for &speed in &PlaybackSpeed::ALL {
+        app.set_playback_speed(speed);
+        let mut trigger_w = 0.0;
+        ui.frame(&input, |frame| {
+            frame.column().width(size.0).height(size.1).show(|frame| {
+                kit::fill(frame);
+                frame
+                    .row()
+                    .width(size.0)
+                    .height(PLAYER_HEIGHT)
+                    .items_center()
+                    .show(|frame| {
+                        kit::fill(frame);
+                        let resp = playback_speed_button(&mut app, frame);
+                        trigger_w = resp.rect.w;
+                    });
+            });
+        });
+        assert!(
+            ui.stats().overflow.is_empty(),
+            "speed {speed} trigger overflowed"
+        );
+        widths.push(trigger_w);
+    }
+    assert!(
+        widths.windows(2).all(|w| (w[0] - w[1]).abs() < 0.01),
+        "speed trigger width must stay fixed across all speeds, got {widths:?}"
+    );
+
+    // Open the single-column speed popover and verify clean layout without overflow.
+    let mut popover_open = false;
+    ui.frame(&input, |frame| {
+        frame.column().width(size.0).height(size.1).show(|frame| {
+            kit::fill(frame);
+            frame
+                .row()
+                .width(size.0)
+                .height(PLAYER_HEIGHT)
+                .items_center()
+                .show(|frame| {
+                    kit::fill(frame);
+                    frame.place_open(super::player::SPEED_OVERLAY_ID);
+                    playback_speed_button(&mut app, frame);
+                    popover_open = frame.place_is_open(super::player::SPEED_OVERLAY_ID);
+                });
+        });
+    });
+    assert!(popover_open);
+    assert!(
+        ui.stats().overflow.is_empty(),
+        "open speed popover overflowed: {:?}",
+        ui.stats().overflow
+    );
 }
 
 #[test]
@@ -238,7 +326,7 @@ fn every_destination_has_an_outline_and_a_solid_glyph() {
         let solid = chrome::view_icon(&app_icons, view, true);
         assert_ne!(
             outline,
-            optics_ui::sys::optics_ui_icon_id::OPTICS_UI_ICON_NONE,
+            optics_ui::IconId::NONE,
             "{view:?} has no glyph"
         );
         assert_ne!(outline, solid, "{view:?} has no solid (selected) form");
@@ -537,7 +625,16 @@ fn visual_theme_rail_pops_all_ids() {
     .expect("create test app");
 
     ui.frame(&input, |frame| {
-        visuals::visual_theme_rail(&mut app, &app_icons, frame, 800.0, 52.0, Language::English);
+        visuals::visuals(
+            &mut app,
+            frame,
+            &app_icons,
+            800.0,
+            600.0,
+            Language::English,
+            None,
+            None,
+        );
         let _ = frame.button("after-rail-test-button");
     });
     assert!(
@@ -575,12 +672,13 @@ fn main_content_routes_visuals_view() {
     ui.frame(&input, |frame| {
         let empty_playlists = ArtworkGallery::default();
         let empty_queue = ArtworkGallery::default();
-        let empty_albums = ArtworkGallery::default();
+        let empty_albums = RefCell::new(ArtworkGallery::default());
         let galleries = Galleries {
             current: None,
             playlists: &empty_playlists,
             queue: &empty_queue,
             albums: &empty_albums,
+            device: None,
         };
         chrome::main_content(
             &mut app,
@@ -590,6 +688,7 @@ fn main_content_routes_visuals_view() {
             600.0,
             Language::English,
             galleries,
+            None,
             &mut search_buf,
             &mut pl_buf,
         );
@@ -624,15 +723,14 @@ fn settings_interface_renders_cleanly_across_categories_and_languages() {
 
     for language in [Language::English, Language::SimplifiedChinese] {
         for category in [
-            SettingsCategory::All,
-            SettingsCategory::Playback,
-            SettingsCategory::Visuals,
+            SettingsCategory::Vfx,
+            SettingsCategory::Sfx,
             SettingsCategory::Library,
             SettingsCategory::System,
         ] {
             app.set_settings_category(category);
             ui.frame(&input, |frame| {
-                settings(&mut app, frame, &app_icons, 1_280.0, 800.0, language);
+                settings(&mut app, frame, &app_icons, 1_280.0, 800.0, language, None, None);
             });
             assert!(
                 ui.stats().overflow.is_empty(),
@@ -658,8 +756,10 @@ fn settings_interface_adapts_to_narrow_layouts() {
         root.join("state.json"),
         root.join("data.json"),
     );
+    let mut config = AppConfig::default();
+    config.library_roots = vec![std::path::PathBuf::from("/music/sample")];
     let mut app = App::new(
-        AppConfig::default(),
+        config,
         AppState::default(),
         UserData::default(),
         store,
@@ -668,13 +768,23 @@ fn settings_interface_adapts_to_narrow_layouts() {
     )
     .expect("create test app");
 
-    ui.frame(&input, |frame| {
-        settings(&mut app, frame, &app_icons, 480.0, 600.0, Language::English);
-    });
-    assert!(
-        ui.stats().overflow.is_empty(),
-        "settings overflowed on narrow layout"
-    );
+    for language in [Language::English, Language::SimplifiedChinese] {
+        for category in [
+            SettingsCategory::Vfx,
+            SettingsCategory::Sfx,
+            SettingsCategory::Library,
+            SettingsCategory::System,
+        ] {
+            app.set_settings_category(category);
+            ui.frame(&input, |frame| {
+                settings(&mut app, frame, &app_icons, 480.0, 600.0, language, None, None);
+            });
+            assert!(
+                ui.stats().overflow.is_empty(),
+                "{language:?} {category:?}: settings overflowed on narrow layout"
+            );
+        }
+    }
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -735,9 +845,16 @@ fn settings_state_mutations_and_actions() {
         std::path::PathBuf::from("/music/rock")
     );
 
-    // Test settings category
-    app.set_settings_category(SettingsCategory::Playback);
-    assert_eq!(app.settings_category, SettingsCategory::Playback);
+    // Test settings category (defaults to VFX)
+    assert_eq!(app.settings_category, SettingsCategory::Vfx);
+    app.set_settings_category(SettingsCategory::Sfx);
+    assert_eq!(app.settings_category, SettingsCategory::Sfx);
+    app.set_settings_category(SettingsCategory::Library);
+    assert_eq!(app.settings_category, SettingsCategory::Library);
+    app.set_settings_category(SettingsCategory::System);
+    assert_eq!(app.settings_category, SettingsCategory::System);
+    app.set_settings_category(SettingsCategory::Vfx);
+    assert_eq!(app.settings_category, SettingsCategory::Vfx);
 
     let _ = std::fs::remove_dir_all(root);
 }
@@ -794,7 +911,6 @@ fn track_row_menu_opens_persists_and_stays_dismissed() {
             },
             audio_signature: signature,
             acoustic_fingerprint: wavora_media::AcousticFingerprint::from_parts(1, Vec::new()),
-            artwork: None,
         };
         let id = scanned.track.id;
         catalog
@@ -996,4 +1112,2444 @@ fn track_row_menu_refuses_a_track_outside_the_catalog() {
     );
 
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn compact_queue_item_is_square_and_horizontally_symmetric_inside_panel() {
+    let mut ui = Ui::headless().expect("create headless ui");
+    let app_icons = Icons::register(&mut ui);
+    let theme = palette().theme();
+    let reserve = crate::ui_widgets::scrollbar_reserve(&theme);
+    assert!(
+        (reserve - crate::ui_widgets::SCROLLBAR_RESERVE).abs() < 1e-4,
+        "theme scrollbar reserve ({reserve}) must match SCROLLBAR_RESERVE ({})",
+        crate::ui_widgets::SCROLLBAR_RESERVE
+    );
+    assert!(
+        QUEUE_COMPACT_PANEL_PAD >= reserve,
+        "compact queue panel pad ({QUEUE_COMPACT_PANEL_PAD}) must cover scrollbar reserve ({reserve})"
+    );
+
+    for track_count in [1_usize, 12_usize] {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let root = dir.path();
+        let store = PersistenceStore::at(
+            root.join("config.json"),
+            root.join("state.json"),
+            root.join("data.json"),
+        );
+        {
+            let mut catalog =
+                wavora_library::Catalog::open(store.catalog_path()).expect("open catalog");
+            let scanned: Vec<wavora_media::ScannedTrack> = (0..track_count)
+                .map(|i| {
+                    let mut signature = [0_u8; 32];
+                    signature[0] = (i as u8).wrapping_add(2);
+                    wavora_media::ScannedTrack {
+                        track: Track {
+                            id: TrackId::new(),
+                            uri: format!("file:///music/track-{i}.flac"),
+                            title: format!("Track {i}"),
+                            artist: "Ed Sheeran".to_owned(),
+                            album: "Divide".to_owned(),
+                            duration_ms: 263_000,
+                            codec: "FLAC".to_owned(),
+                            favorite: false,
+                            available: true,
+                            artwork_hash: None,
+                        },
+                        path: std::path::PathBuf::from(format!("/music/track-{i}.flac")),
+                        file: wavora_media::FileIdentity {
+                            device: Some(1),
+                            inode: Some(i as u64 + 2),
+                            size_bytes: 2_000,
+                            modified_ns: i as i64 + 2,
+                        },
+                        audio_signature: signature,
+                        acoustic_fingerprint: wavora_media::AcousticFingerprint::from_parts(
+                            i as u32 + 2,
+                            Vec::new(),
+                        ),
+                    }
+                })
+                .collect();
+            catalog.reconcile_batch(&scanned).expect("seed catalog");
+        }
+        let mut app = App::new(
+            AppConfig::default(),
+            AppState::default(),
+            UserData::default(),
+            store,
+            &[],
+            SharedVisualState::default(),
+        )
+        .expect("create test app");
+        assert_eq!(
+            app.queue_items().len(),
+            track_count,
+            "seeded tracks must populate queue"
+        );
+        let empty_queue = ArtworkGallery::default();
+
+        let render_panel = |ui: &mut Ui,
+                            app: &mut App,
+                            layout: QueueLayout,
+                            cursor: Option<(f32, f32)>|
+         -> (bool, Rect) {
+            let mut input = Input::new((layout.width(), 400.0), 1.0 / 60.0);
+            if let Some((x, y)) = cursor {
+                input.set_cursor(x, y);
+            }
+            ui.frame(&input, |frame| {
+                frame.set_theme(theme);
+                queue_panel(
+                    app,
+                    frame,
+                    &app_icons,
+                    400.0,
+                    Language::English,
+                    &empty_queue,
+                    layout,
+                );
+            });
+            let snap = ui.snapshot().expect("snapshot queue");
+            ui.activate(&snap).expect("activate queue");
+            assert!(
+                ui.stats().overflow.is_empty(),
+                "queue ({layout:?}) with {track_count} tracks must not overflow: {:?}",
+                ui.stats().overflow
+            );
+            (queue::last_queue_item_0_hovered(), queue::last_queue_item_0_rect())
+        };
+
+        // Settle layout inside the real `queue_panel` + `queue-scroll` tree.
+        render_panel(&mut ui, &mut app, QueueLayout::ArtworkOnly, None);
+        let (_, rect) = render_panel(&mut ui, &mut app, QueueLayout::ArtworkOnly, None);
+
+        let left = QUEUE_COMPACT_PANEL_PAD;
+        let right = QUEUE_COMPACT_WIDTH - QUEUE_COMPACT_PANEL_PAD;
+        let top = QUEUE_COMPACT_PANEL_PAD;
+        let bottom = QUEUE_COMPACT_PANEL_PAD + QUEUE_COMPACT_ITEM_SIZE;
+        let mid_x = f32::midpoint(left, right);
+        let mid_y = f32::midpoint(top, bottom);
+
+        assert!(
+            (rect.x - left).abs() < 1e-3
+                && (rect.y - top).abs() < 1e-3
+                && (rect.w - QUEUE_COMPACT_ITEM_SIZE).abs() < 1e-3
+                && (rect.h - QUEUE_COMPACT_ITEM_SIZE).abs() < 1e-3,
+            "track_count={track_count}: compact queue item rect {rect:?} must be exact square {QUEUE_COMPACT_ITEM_SIZE}x{QUEUE_COMPACT_ITEM_SIZE} at ({left}, {top})"
+        );
+        assert!(
+            ((right - left) - QUEUE_COMPACT_ITEM_SIZE).abs() < 1e-3,
+            "compact width minus symmetric panel padding must equal QUEUE_COMPACT_ITEM_SIZE"
+        );
+
+        // Probe ±1px around all four edges of the real rendered item to confirm
+        // square dimensions and exact horizontal symmetry inside `queue_panel`,
+        // both without scroll overflow (1 track) and with vertical scroll
+        // overflow (12 tracks, where Optics reserves the trailing scrollbar gutter).
+        for (label, pos, expected_hovered) in [
+            ("outside left margin", (left - 1.0, mid_y), false),
+            ("inside left edge", (left + 1.0, mid_y), true),
+            ("inside right edge", (right - 1.0, mid_y), true),
+            ("outside right margin", (right + 1.0, mid_y), false),
+            ("outside top margin", (mid_x, top - 1.0), false),
+            ("inside top edge", (mid_x, top + 1.0), true),
+            ("inside bottom edge", (mid_x, bottom - 1.0), true),
+            ("outside bottom edge", (mid_x, bottom + 1.0), false),
+        ] {
+            let (hovered, _) =
+                render_panel(&mut ui, &mut app, QueueLayout::ArtworkOnly, Some(pos));
+            assert_eq!(
+                hovered,
+                expected_hovered,
+                "track_count={track_count}: {label} at {pos:?} should have hovered={expected_hovered}"
+            );
+        }
+
+        // Also verify Detailed mode stays unclipped and overflow-free under vertical scroll.
+        render_panel(&mut ui, &mut app, QueueLayout::Detailed, None);
+        let (_, detailed_rect) = render_panel(&mut ui, &mut app, QueueLayout::Detailed, None);
+        let detailed_max_right = QUEUE_PANEL_WIDTH - reserve;
+        assert!(
+            detailed_rect.x + detailed_rect.w <= detailed_max_right + 1e-3,
+            "track_count={track_count}: detailed queue item right ({}) must clear scrollbar gutter ({detailed_max_right})",
+            detailed_rect.x + detailed_rect.w
+        );
+    }
+}
+
+#[test]
+fn queue_item_artwork_play_overlay_preserves_hover_and_click() {
+    let mut ui = Ui::headless().expect("create headless ui");
+    let app_icons = Icons::register(&mut ui);
+
+    for layout in [QueueLayout::Detailed, QueueLayout::ArtworkOnly] {
+        let width = layout.width();
+        let mut rect = Rect::default();
+        let idle = Input::new((width, 120.0), 1.0 / 60.0);
+        for _ in 0..2 {
+            ui.frame(&idle, |frame| {
+                let response = queue_item(
+                    frame,
+                    &app_icons,
+                    QueueItem {
+                        position: 7,
+                        title: "困獸之鬥",
+                        metadata: Some("周杰倫 · 七里香"),
+                        artwork: None,
+                        active: false,
+                    },
+                    layout,
+                    false,
+                );
+                rect = response.rect;
+            });
+            let snap = ui.snapshot().expect("snapshot queue item");
+            ui.activate(&snap).expect("activate queue item");
+        }
+
+        let (cx, cy) = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+        // Frame 1: hover over the item so the dimmed artwork play overlay mounts.
+        let mut hover = Input::new((width, 120.0), 1.0 / 60.0);
+        hover.set_cursor(cx, cy);
+        let mut hovered = false;
+        ui.frame(&hover, |frame| {
+            let response = queue_item(
+                frame,
+                &app_icons,
+                QueueItem {
+                    position: 7,
+                    title: "困獸之鬥",
+                    metadata: Some("周杰倫 · 七里香"),
+                    artwork: None,
+                    active: false,
+                },
+                layout,
+                false,
+            );
+            hovered = response.hovered;
+        });
+        let snap = ui.snapshot().expect("snapshot queue hover");
+        ui.activate(&snap).expect("activate queue hover");
+        assert!(hovered, "{layout:?}: queue item should report hovered");
+
+        // Frame 2: press while the overlay is visible.
+        let mut press = Input::new((width, 120.0), 1.0 / 60.0);
+        press.set_cursor(cx, cy);
+        press.set_mouse_down(MouseButton::Left, true);
+        press.set_mouse_pressed(MouseButton::Left, true);
+        ui.frame(&press, |frame| {
+            let _ = queue_item(
+                frame,
+                &app_icons,
+                QueueItem {
+                    position: 7,
+                    title: "困獸之鬥",
+                    metadata: Some("周杰倫 · 七里香"),
+                    artwork: None,
+                    active: false,
+                },
+                layout,
+                false,
+            );
+        });
+        let snap = ui.snapshot().expect("snapshot queue press");
+        ui.activate(&snap).expect("activate queue press");
+
+        // Frame 3: release to confirm click fires through the artwork overlay.
+        let mut release = Input::new((width, 120.0), 1.0 / 60.0);
+        release.set_cursor(cx, cy);
+        release.set_mouse_released(MouseButton::Left, true);
+        let mut clicked = false;
+        ui.frame(&release, |frame| {
+            let response = queue_item(
+                frame,
+                &app_icons,
+                QueueItem {
+                    position: 7,
+                    title: "困獸之鬥",
+                    metadata: Some("周杰倫 · 七里香"),
+                    artwork: None,
+                    active: false,
+                },
+                layout,
+                false,
+            );
+            clicked = response.clicked;
+        });
+        let snap = ui.snapshot().expect("snapshot queue release");
+        ui.activate(&snap).expect("activate queue release");
+        assert!(
+            clicked,
+            "{layout:?}: clicking queue item with play overlay visible must trigger click"
+        );
+        assert!(
+            ui.stats().overflow.is_empty(),
+            "{layout:?}: queue item with overlay overflowed: {:?}",
+            ui.stats().overflow
+        );
+    }
+}
+
+#[test]
+fn home_renders_daily_mix_quick_actions_and_track_grids() {
+    let mut ui = Ui::headless().expect("create headless ui");
+    let app_icons = Icons::register(&mut ui);
+    let root = std::env::temp_dir().join(format!(
+        "wavora-ui-home-test-{}-{}",
+        std::process::id(),
+        TrackId::new()
+    ));
+    let _ = std::fs::create_dir_all(&root);
+    let store = PersistenceStore::at(
+        root.join("config.json"),
+        root.join("state.json"),
+        root.join("data.json"),
+    );
+    {
+        let mut catalog =
+            wavora_library::Catalog::open(store.catalog_path()).expect("open catalog");
+        let batch: Vec<wavora_media::ScannedTrack> = (0_u8..10)
+            .map(|i| {
+                let path = format!("/music/artist-{i}/song-{i:02}.flac");
+                let mut signature = [0_u8; 32];
+                signature[0] = i + 1;
+                wavora_media::ScannedTrack {
+                    track: Track {
+                        id: TrackId::new(),
+                        uri: format!("file://{path}"),
+                        title: format!("Song {i}"),
+                        artist: format!("Artist {i}"),
+                        album: format!("Album {}", i / 3),
+                        duration_ms: 210_000,
+                        codec: "FLAC".to_owned(),
+                        favorite: i % 2 == 0,
+                        available: true,
+                        artwork_hash: None,
+                    },
+                    path: std::path::PathBuf::from(&path),
+                    file: wavora_media::FileIdentity {
+                        device: Some(1),
+                        inode: Some(u64::from(i) + 1),
+                        size_bytes: 1_000,
+                        modified_ns: 1,
+                    },
+                    audio_signature: signature,
+                    acoustic_fingerprint: wavora_media::AcousticFingerprint::from_parts(
+                        1,
+                        Vec::new(),
+                    ),
+                }
+            })
+            .collect();
+        catalog.reconcile_batch(&batch).expect("seed catalog");
+        for (i, item) in batch.iter().enumerate() {
+            if i % 2 == 0 {
+                catalog
+                    .set_favorite(item.track.id, true)
+                    .expect("seed favorite");
+            }
+        }
+        for (i, item) in batch.iter().take(4).enumerate() {
+            for _ in 0..=(3 - i) {
+                catalog.record_played(item.track.id).expect("record play");
+            }
+        }
+    }
+
+    let mut app = App::new(
+        AppConfig::default(),
+        AppState::default(),
+        UserData::default(),
+        store,
+        &[],
+        SharedVisualState::default(),
+    )
+    .expect("create test app");
+
+    assert_eq!(app.tracks().len(), 10);
+    assert_eq!(app.favorite_count(), 5);
+    assert_eq!(app.recent.len(), 4);
+    // Tracks were played 4, 3, 2, 1 times; Most Played requires play_count >= 2.
+    assert_eq!(app.most_played.len(), 3);
+    let initial_mix = app.daily_mix().to_vec();
+    assert_eq!(initial_mix.len(), 10);
+
+    // Refresh persists across app restart on the same local day.
+    app.refresh_daily_mix();
+    let refreshed_mix = app.daily_mix().to_vec();
+    assert_ne!(initial_mix, refreshed_mix);
+    let store_reopen = PersistenceStore::at(
+        root.join("config.json"),
+        root.join("state.json"),
+        root.join("data.json"),
+    );
+    let mut reopened = App::new(
+        AppConfig::default(),
+        AppState::default(),
+        UserData::default(),
+        store_reopen,
+        &[],
+        SharedVisualState::default(),
+    )
+    .expect("reopen test app");
+    assert_eq!(reopened.daily_mix(), refreshed_mix.as_slice());
+
+    // Toggling favorite updates O(1) favorite_count without mutating today's mix.
+    let target_id = app.tracks()[0].id;
+    let before_fav = app.favorite_count();
+    app.toggle_favorite(target_id);
+    assert_ne!(app.favorite_count(), before_fav);
+    assert_eq!(app.daily_mix(), refreshed_mix.as_slice());
+
+    let playlists = ArtworkGallery::<PlaylistId>::default();
+    let queue = ArtworkGallery::<TrackId>::default();
+    let albums = RefCell::new(ArtworkGallery::<u64>::default());
+    let galleries = Galleries {
+        current: None,
+        playlists: &playlists,
+        queue: &queue,
+        albums: &albums,
+        device: None,
+    };
+
+    for (w, h) in [(1_024.0, 720.0), (540.0, 720.0)] {
+        let input = Input::new((w, h), 1.0 / 60.0);
+        for language in [Language::English, Language::SimplifiedChinese] {
+            ui.frame(&input, |frame| {
+                home::home(&mut app, frame, &app_icons, w, h, language, galleries);
+            });
+            assert!(
+                ui.stats().overflow.is_empty(),
+                "home overflowed at {w}x{h} ({language:?}): {:?}",
+                ui.stats().overflow
+            );
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+    app_icons.unregister(&mut ui);
+}
+
+#[test]
+fn lyrics_card_width_is_elastic_and_respects_ceiling_and_viewport() {
+    // Desktop: fits configured ceiling exactly.
+    assert!(
+        (lyrics::elastic_card_width(440.0, 720.0, 340.0, true) - 340.0).abs() < f32::EPSILON
+    );
+    // Narrow column: elastically shrinks to available width.
+    assert!(
+        (lyrics::elastic_card_width(260.0, 720.0, 380.0, true) - 260.0).abs() < f32::EPSILON
+    );
+    // Short viewport with square cover: shrinks so cover + controls never clip.
+    let short_w = lyrics::elastic_card_width(440.0, 420.0, 380.0, true);
+    assert!((160.0..380.0).contains(&short_w));
+    assert!(lyrics::estimate_lyrics_card_height(short_w, true, true) <= 420.0);
+    // Without cover card, short viewport does not unnecessarily shrink width.
+    assert!(
+        (lyrics::elastic_card_width(440.0, 420.0, 380.0, false) - 380.0).abs() < f32::EPSILON
+    );
+}
+
+#[test]
+fn lyrics_anchor_origin_handles_nine_points_and_clamped_offsets() {
+    use wavora_visuals::vfx::{AlignX, AlignY, SlotPlacement};
+
+    let area_w = 800.0;
+    let area_h = 600.0;
+    let child_w = 300.0;
+    let child_h = 400.0;
+
+    let top_left = SlotPlacement {
+        align_x: AlignX::Start,
+        align_y: AlignY::Start,
+        offset_x: 0.0,
+        offset_y: 0.0,
+        max_width: None,
+    };
+    assert_eq!(
+        lyrics::resolve_anchored_origin(area_w, area_h, child_w, child_h, top_left),
+        (0.0, 0.0)
+    );
+
+    let centered = SlotPlacement {
+        align_x: AlignX::Center,
+        align_y: AlignY::Center,
+        offset_x: 40.0,
+        offset_y: -30.0,
+        max_width: None,
+    };
+    assert_eq!(
+        lyrics::resolve_anchored_origin(area_w, area_h, child_w, child_h, centered),
+        (290.0, 70.0)
+    );
+
+    let clamped_bottom_right = SlotPlacement {
+        align_x: AlignX::End,
+        align_y: AlignY::End,
+        offset_x: 200.0,
+        offset_y: 200.0,
+        max_width: None,
+    };
+    assert_eq!(
+        lyrics::resolve_anchored_origin(area_w, area_h, child_w, child_h, clamped_bottom_right),
+        (500.0, 200.0)
+    );
+}
+
+#[test]
+fn lyrics_elastic_stage_renders_without_overflow_across_placements() {
+    use wavora_visuals::vfx::{
+        AiryDeckConfig, AlignX, AlignY, DeckSpec, DeckStyle, DockDeckConfig, LyricsSpec,
+        LyricsStyle, PresentationLayout, SlotPlacement, VfxPresentationSpec,
+    };
+
+    let mut ui = Ui::headless().expect("headless ui");
+    let app_icons = Icons::register(&mut ui);
+    let display_font = fonts::register_stage_fonts(&mut ui);
+    assert!(matches!(display_font, optics_ui::FontFamily::Custom(_)));
+    let sandbox = tempfile::tempdir().expect("create UI sandbox");
+    let root = sandbox.path().to_path_buf();
+    let store = PersistenceStore::at(
+        root.join("config.json"),
+        root.join("state.json"),
+        root.join("data.json"),
+    );
+    let mut app = App::new(
+        AppConfig::default(),
+        AppState::default(),
+        UserData::default(),
+        store,
+        &[],
+        SharedVisualState::default(),
+    )
+    .expect("create test app");
+    app.open_lyrics_sheet_immediate();
+
+    let presentations = [
+        VfxPresentationSpec {
+            layout: Some(PresentationLayout::Split),
+            deck: DeckSpec::positioned(
+                Some(DeckStyle::Airy(AiryDeckConfig::default())),
+                SlotPlacement {
+                    align_x: AlignX::Start,
+                    align_y: AlignY::Center,
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                    max_width: Some(340.0),
+                },
+            ),
+            ..VfxPresentationSpec::default()
+        }
+        .resolve(),
+        VfxPresentationSpec {
+            layout: Some(PresentationLayout::Split),
+            deck: DeckSpec::positioned(
+                Some(DeckStyle::Airy(AiryDeckConfig {
+                    serif: false,
+                    progress: false,
+                    ..AiryDeckConfig::default()
+                })),
+                SlotPlacement {
+                    align_x: AlignX::End,
+                    align_y: AlignY::End,
+                    offset_x: -16.0,
+                    offset_y: -12.0,
+                    max_width: Some(260.0),
+                },
+            ),
+            ..VfxPresentationSpec::default()
+        }
+        .resolve(),
+        VfxPresentationSpec {
+            layout: Some(PresentationLayout::Overlay),
+            deck: DeckSpec::positioned(
+                Some(DeckStyle::Dock(DockDeckConfig {
+                    cover: true,
+                    opacity: 0.78,
+                    ..DockDeckConfig::default()
+                })),
+                SlotPlacement {
+                    align_x: AlignX::Center,
+                    align_y: AlignY::Start,
+                    offset_x: 24.0,
+                    offset_y: 12.0,
+                    max_width: Some(480.0),
+                },
+            ),
+            lyrics: LyricsSpec::style_only(LyricsStyle::Custom),
+        }
+        .resolve(),
+        // Floating airy deck + independently anchored scrolling lyrics.
+        VfxPresentationSpec {
+            layout: Some(PresentationLayout::Overlay),
+            deck: DeckSpec::positioned(
+                Some(DeckStyle::Airy(AiryDeckConfig {
+                    cover: false,
+                    ..AiryDeckConfig::default()
+                })),
+                SlotPlacement {
+                    align_x: AlignX::Center,
+                    align_y: AlignY::End,
+                    max_width: Some(360.0),
+                    ..SlotPlacement::default()
+                },
+            ),
+            lyrics: LyricsSpec::detached(
+                Some(LyricsStyle::Scroll),
+                SlotPlacement {
+                    align_x: AlignX::End,
+                    align_y: AlignY::Center,
+                    max_width: Some(420.0),
+                    ..SlotPlacement::default()
+                },
+            ),
+        }
+        .resolve(),
+    ];
+
+    for pres in presentations {
+        for (w, h) in [(1_280.0, 800.0), (800.0, 520.0)] {
+            let input = Input::new((w, h), 1.0 / 60.0);
+            ui.frame(&input, |frame| {
+                lyrics::lyrics(
+                    &mut app,
+                    frame,
+                    &app_icons,
+                    w,
+                    h,
+                    Language::SimplifiedChinese,
+                    None,
+                    pres,
+                );
+            });
+            assert!(
+                ui.stats().overflow.is_empty(),
+                "lyrics stage overflowed for {pres:?} at {w}x{h}: {:?}",
+                ui.stats().overflow
+            );
+        }
+    }
+
+    app_icons.unregister(&mut ui);
+}
+
+#[test]
+fn lyrics_stage_enters_zen_center_focus_when_no_lyrics_and_respects_overrides() {
+    use wavora_visuals::vfx::{
+        AlignX, AlignY, PRESENTATION_DEFAULT_AIRY_WIDTH, ResolvedPresentation, ResolvedSlot,
+        SlotPlacement,
+    };
+
+    let default_pres = ResolvedPresentation::default();
+
+    // No lyrics & no override -> Zen centered focus with generous elastic ceiling.
+    let (zen_placement, zen_w) = lyrics::resolve_split_stage_layout(default_pres, false, false);
+    assert_eq!(zen_placement.align_x, AlignX::Center);
+    assert_eq!(zen_placement.align_y, AlignY::Center);
+    assert!((zen_w - 380.0).abs() < f32::EPSILON);
+
+    // With 2D lyrics -> standard left-anchored two-column layout.
+    let (split_placement, split_w) =
+        lyrics::resolve_split_stage_layout(default_pres, true, false);
+    assert_eq!(split_placement.align_x, AlignX::Start);
+    assert_eq!(split_placement.align_y, AlignY::Center);
+    assert!((split_w - PRESENTATION_DEFAULT_AIRY_WIDTH).abs() < f32::EPSILON);
+
+    // Explicit deck placement override is always preserved even without lyrics.
+    let custom = SlotPlacement {
+        align_x: AlignX::End,
+        align_y: AlignY::Start,
+        offset_x: -20.0,
+        offset_y: 12.0,
+        max_width: Some(300.0),
+    };
+    let custom_pres = ResolvedPresentation {
+        deck: ResolvedSlot {
+            placement: Some(custom),
+            ..default_pres.deck
+        },
+        ..default_pres
+    };
+    let (resolved, custom_w) = lyrics::resolve_split_stage_layout(custom_pres, false, false);
+    assert_eq!(resolved, custom);
+    assert!((custom_w - 300.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn lyrics_stage_subtitle_omits_middle_dot_and_local_music_placeholder() {
+    let mut track = Track {
+        id: TrackId::new(),
+        uri: "file:///music/test.flac".to_owned(),
+        title: "Love In The Dark".to_owned(),
+        artist: "Adele".to_owned(),
+        album: "25".to_owned(),
+        duration_ms: 285_000,
+        codec: "FLAC".to_owned(),
+        favorite: false,
+        available: true,
+        artwork_hash: None,
+    };
+    assert_eq!(lyrics::stage_subtitle(&track), Some("Adele"));
+
+    track.artist.clear();
+    assert_eq!(lyrics::stage_subtitle(&track), Some("25"));
+
+    track.album = "Local music".to_owned();
+    assert_eq!(lyrics::stage_subtitle(&track), None);
+}
+
+#[test]
+fn wide_split_layout_centers_stage_with_symmetric_margins_and_never_overflows() {
+    use wavora_visuals::vfx::{PRESENTATION_DEFAULT_AIRY_WIDTH, SlotPlacement};
+
+    let default_placement = SlotPlacement::default();
+
+    // Wide desktop (1440px -> inner 1384px): centered spread with symmetric outer margins.
+    let wide = lyrics::resolve_wide_split_layout(
+        1384.0,
+        PRESENTATION_DEFAULT_AIRY_WIDTH,
+        default_placement,
+    );
+    assert!(
+        wide.margin_x > 100.0,
+        "wide stage must have symmetric outer breathing room"
+    );
+    assert!((wide.margin_x * 2.0 + wide.stage_w - 1384.0).abs() < 1e-3);
+    assert!(
+        (wide.card_col_w + wide.col_gap + wide.lyrics_col_w - wide.stage_w).abs() < 1e-3,
+        "columns + gap must exactly fill stage_w"
+    );
+
+    // Ultrawide (1920px -> inner 1864px): stage width stays capped so重心 stays centered.
+    let ultrawide = lyrics::resolve_wide_split_layout(
+        1864.0,
+        PRESENTATION_DEFAULT_AIRY_WIDTH,
+        default_placement,
+    );
+    assert!((ultrawide.stage_w - wide.stage_w).abs() < 1e-3);
+    assert!(ultrawide.margin_x > wide.margin_x);
+
+    // Minimum wide breakpoint (720px -> inner 664px): zero margin, zero overflow.
+    let compact_wide = lyrics::resolve_wide_split_layout(
+        664.0,
+        PRESENTATION_DEFAULT_AIRY_WIDTH,
+        default_placement,
+    );
+    assert!(compact_wide.margin_x.abs() < 1e-3);
+    assert!(
+        compact_wide.card_col_w + compact_wide.col_gap + compact_wide.lyrics_col_w <= 664.0 + 1e-3
+    );
+}
+
+#[test]
+fn fullscreen_wide_split_layout_expands_on_large_displays_and_stays_centered() {
+    use wavora_visuals::vfx::{PRESENTATION_DEFAULT_AIRY_WIDTH, SlotPlacement};
+
+    let placement = SlotPlacement::default();
+    let windowed = lyrics::resolve_stage_wide_split_layout(
+        2504.0,
+        PRESENTATION_DEFAULT_AIRY_WIDTH,
+        placement,
+        false,
+    );
+    let fullscreen = lyrics::resolve_stage_wide_split_layout(
+        2504.0,
+        PRESENTATION_DEFAULT_AIRY_WIDTH,
+        placement,
+        true,
+    );
+
+    assert!(
+        fullscreen.stage_w > windowed.stage_w,
+        "fullscreen on 1440p+ should expand stage spread beyond windowed ceiling"
+    );
+    assert!(fullscreen.stage_w <= 1120.0 + 1e-3);
+    assert!((fullscreen.margin_x * 2.0 + fullscreen.stage_w - 2504.0).abs() < 1e-3);
+    assert!(
+        (fullscreen.card_col_w + fullscreen.col_gap + fullscreen.lyrics_col_w - fullscreen.stage_w)
+            .abs()
+            < 1e-3
+    );
+
+    // 1280px logical fullscreen (e.g. 2560x1440 @ 200% or 1920x1080 @ 150%):
+    // must keep generous symmetric outer margins so cover art never hugs the left edge.
+    let hidpi_fullscreen = lyrics::resolve_stage_wide_split_layout(
+        1224.0,
+        PRESENTATION_DEFAULT_AIRY_WIDTH,
+        placement,
+        true,
+    );
+    assert!(
+        hidpi_fullscreen.margin_x >= 90.0,
+        "1280px logical fullscreen must retain generous breathing room: margin_x={}",
+        hidpi_fullscreen.margin_x
+    );
+    assert!((hidpi_fullscreen.margin_x * 2.0 + hidpi_fullscreen.stage_w - 1224.0).abs() < 1e-3);
+}
+
+#[test]
+fn lyrics_curtain_suppresses_frame_scrollbar_theme_and_restores_when_closed() {
+    let root = std::env::temp_dir().join(format!(
+        "wavora-lyrics-scrollbar-theme-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create test dir");
+    let store = PersistenceStore::at(
+        root.join("config.json"),
+        root.join("state.json"),
+        root.join("data.json"),
+    );
+    let mut app = App::new(
+        AppConfig::default(),
+        AppState::default(),
+        UserData::default(),
+        store,
+        &[],
+        wavora_visuals::SharedVisualState::default(),
+    )
+    .expect("create app");
+    let mut ui = Ui::headless().expect("create headless ui");
+    let app_icons = Icons::register(&mut ui);
+    let playlist_gallery = ArtworkGallery::default();
+    let queue_gallery = ArtworkGallery::default();
+    let album_gallery = RefCell::new(ArtworkGallery::default());
+    let mut search_buf = TextBuf::new(64, "");
+    let mut playlist_buf = TextBuf::new(64, "");
+    let input = optics_ui::Input::new((1280.0, 800.0), 1.0 / 60.0);
+
+    // Closed: standard slim auto-hiding scrollbar theme is active.
+    let mut closed_theme = None;
+    ui.frame(&input, |frame| {
+        build(
+            &mut app,
+            frame,
+            &app_icons,
+            1280.0,
+            800.0,
+            Galleries {
+                current: None,
+                playlists: &playlist_gallery,
+                queue: &queue_gallery,
+                albums: &album_gallery,
+                device: None,
+            },
+            None,
+            &mut search_buf,
+            &mut playlist_buf,
+        );
+        closed_theme = Some(frame.theme());
+    });
+    let closed_theme = closed_theme.expect("closed frame theme");
+    assert!(closed_theme.scrollbar_width() >= 4.0);
+    assert!(closed_theme.scrollbar_auto_hide());
+
+    // Open: frame theme suppresses scrollbar chrome & auto-hide timer through `optics_ui_end`.
+    app.open_lyrics_sheet_immediate();
+    let mut open_theme = None;
+    ui.frame(&input, |frame| {
+        build(
+            &mut app,
+            frame,
+            &app_icons,
+            1280.0,
+            800.0,
+            Galleries {
+                current: None,
+                playlists: &playlist_gallery,
+                queue: &queue_gallery,
+                albums: &album_gallery,
+                device: None,
+            },
+            None,
+            &mut search_buf,
+            &mut playlist_buf,
+        );
+        open_theme = Some(frame.theme());
+    });
+    let open_theme = open_theme.expect("open frame theme");
+    assert!(open_theme.scrollbar_width() < 0.01);
+    assert!(!open_theme.scrollbar_auto_hide());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn lyrics_cue_animation_weight_is_smooth_and_bounded() {
+    use wavora_domain::{LyricCue, LyricText};
+
+    let cue = LyricCue {
+        id: "cue-1".into(),
+        track_id: "track-1".into(),
+        start_ms: 10_000,
+        end_ms: Some(14_000),
+        texts: vec![LyricText {
+            kind: "original".into(),
+            language: None,
+            direction: None,
+            text: "Hello world".into(),
+            segments: Vec::new(),
+        }],
+    };
+
+    assert!((lyrics::cue_animation_weight(&cue, 9_999) - 0.0).abs() < 1e-4);
+    let w_early = lyrics::cue_animation_weight(&cue, 10_025);
+    let w_late = lyrics::cue_animation_weight(&cue, 10_065);
+    let w_full = lyrics::cue_animation_weight(&cue, 10_100);
+    assert!(w_early > 0.0 && w_early < w_late && w_late < w_full);
+    assert!((w_full - 1.0).abs() < 1e-4);
+
+    let w_fade_out = lyrics::cue_animation_weight(&cue, 14_140);
+    assert!(w_fade_out > 0.0 && w_fade_out < 1.0);
+    assert!((lyrics::cue_animation_weight(&cue, 14_350) - 0.0).abs() < 1e-4);
+}
+
+#[test]
+fn lyrics_stream_scrolls_optics_viewport_on_seek_and_supports_direct_pointer_drag() {
+    use wavora_domain::{LyricCue, LyricText, LyricTrack, LyricsDocument, LyricsMetadata};
+    use wavora_visuals::vfx::ResolvedPresentation;
+
+    let mut ui = Ui::headless().expect("headless ui");
+    let app_icons = Icons::register(&mut ui);
+    fonts::register_stage_fonts(&mut ui);
+    let root = std::env::temp_dir().join(format!(
+        "wavora-lyrics-e2e-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create test dir");
+    let store = PersistenceStore::at(
+        root.join("config.json"),
+        root.join("state.json"),
+        root.join("data.json"),
+    );
+    let mut app = App::new(
+        AppConfig::default(),
+        AppState::default(),
+        UserData::default(),
+        store,
+        &[],
+        SharedVisualState::default(),
+    )
+    .expect("create test app");
+    app.open_lyrics_sheet_immediate();
+    app.duration_ms = 160_000;
+
+    let cues: Vec<LyricCue> = (0..40)
+        .map(|i| LyricCue {
+            id: format!("c{i}"),
+            track_id: "main".into(),
+            start_ms: (i as u64) * 4_000,
+            end_ms: Some((i as u64 + 1) * 4_000),
+            texts: vec![
+                LyricText {
+                    kind: "original".into(),
+                    language: None,
+                    direction: None,
+                    text: format!("Original lyric line number {i}"),
+                    segments: Vec::new(),
+                },
+                LyricText {
+                    kind: "translation".into(),
+                    language: None,
+                    direction: None,
+                    text: format!("翻译歌词第 {i} 行"),
+                    segments: Vec::new(),
+                },
+            ],
+        })
+        .collect();
+    app.set_lyrics(Some(LyricsDocument {
+        offset_ms: 0,
+        media: None,
+        metadata: LyricsMetadata::default(),
+        tracks: vec![LyricTrack {
+            id: "main".into(),
+            role: "main".into(),
+            label: None,
+            language: None,
+            direction: None,
+        }],
+        cues,
+    }));
+
+    let spec = ResolvedPresentation::default();
+    let (w, h) = (1280.0_f32, 800.0_f32);
+
+    // Frame 1 at t=0: scroll starts at 0.
+    let mut run_frame = |app: &mut App| -> (Option<f32>, optics_ui::CursorHint) {
+        let input = optics_ui::Input::new((w, h), 1.0 / 60.0);
+        ui.frame(&input, |frame| {
+            lyrics::lyrics(app, frame, &app_icons, w, h, Language::English, None, spec);
+        });
+        (lyrics::last_optics_scroll_y(), ui.cursor_hint())
+    };
+
+    run_frame(&mut app);
+    assert!(app.lyrics_scroll_current < 10.0);
+
+    // Seek to 74s (cue ~18): run frames and verify BOTH lyrics_scroll_current AND
+    // the real optics-ui scroll_offset actually moved to center cue 18!
+    app.seek_to_ms(74_000);
+    let mut observed_offset = None;
+    for _ in 0..90 {
+        observed_offset = run_frame(&mut app).0;
+    }
+    assert!(
+        app.lyrics_scroll_current > 700.0,
+        "expected spring to scroll past 700px for cue 18, got {}",
+        app.lyrics_scroll_current
+    );
+    let actual_scroll_y = observed_offset.expect("lyrics-scroll node must exist");
+    assert!(
+        (actual_scroll_y - app.lyrics_scroll_current).abs() < 2.0,
+        "optics-ui scroll_offset ({actual_scroll_y}) must match lyrics_scroll_current ({})",
+        app.lyrics_scroll_current
+    );
+
+    // Now test real pointer press + upward drag + release inside the lyrics column (x=820, y=400).
+    let before_drag = app.lyrics_scroll_current;
+    let before_pos = app.position_ms;
+
+    // At rest over lyrics -> normal default cursor (never clickable hand).
+    app.set_pointer_state((820.0, 400.0), false, false, false);
+    let (_, cursor_idle) = run_frame(&mut app);
+    assert_eq!(cursor_idle, optics_ui::CursorHint::Default);
+
+    // Pressing inside lyrics column -> starts drag and switches cursor to Grabbing (closed fist).
+    app.set_pointer_state((820.0, 400.0), true, true, false);
+    let (_, cursor_press) = run_frame(&mut app);
+    assert!(app.lyrics_drag_active(), "pressing inside lyrics column must start drag");
+    assert_eq!(cursor_press, optics_ui::CursorHint::Grabbing);
+
+    app.set_pointer_state((820.0, 220.0), true, false, false);
+    let (_, cursor_drag) = run_frame(&mut app);
+    assert_eq!(cursor_drag, optics_ui::CursorHint::Grabbing);
+    assert!(
+        (app.lyrics_scroll_current - (before_drag + 180.0)).abs() < 2.0,
+        "dragging upward by 180px must scroll forward by +180px (before={before_drag}, now={})",
+        app.lyrics_scroll_current
+    );
+
+    // Release mouse -> snaps to nearest cue, seeks forward, and restores Default cursor.
+    app.set_pointer_state((820.0, 220.0), false, false, true);
+    let (_, cursor_release) = run_frame(&mut app);
+    assert!(!app.lyrics_drag_active());
+    assert_eq!(cursor_release, optics_ui::CursorHint::Default);
+    assert!(
+        app.position_ms > before_pos,
+        "releasing upward drag must seek to a later cue (before={before_pos}, after={})",
+        app.position_ms
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+    app_icons.unregister(&mut ui);
+}
+
+#[test]
+fn stage_cover_breathing_scale_bounds_are_clean() {
+    assert!((lyrics::stage_cover_scale(0.0) - 0.94).abs() < 1e-5);
+    assert!((lyrics::stage_cover_scale(1.0) - 1.0).abs() < 1e-5);
+    assert!(lyrics::stage_cover_scale(0.5) > 0.94 && lyrics::stage_cover_scale(0.5) < 1.0);
+    assert!((lyrics::stage_cover_scale(-1.0) - 0.94).abs() < 1e-5);
+    assert!((lyrics::stage_cover_scale(2.0) - 1.0).abs() < 1e-5);
+}
+
+#[test]
+fn stage_cover_elevation_lifts_monotonically() {
+    use crate::ui_widgets::{Appearance, Palette};
+
+    let p = Palette::new(Appearance::Dark, [88, 166, 255]);
+    let drop_paused = p.elevation_stage_cover(0.0);
+    let drop_playing = p.elevation_stage_cover(1.0);
+    assert!(drop_playing.offset_y > drop_paused.offset_y);
+    assert!(drop_playing.blur > drop_paused.blur);
+    assert!(drop_playing.color.a() > drop_paused.color.a());
+}
+
+#[test]
+fn stage_timeline_readout_formatting_and_clamping() {
+    assert_eq!(
+        player::stage_timeline_readout(0.0, 236_000),
+        ("0:00".to_owned(), "-3:56".to_owned())
+    );
+    assert_eq!(
+        player::stage_timeline_readout(0.5, 240_000),
+        ("2:00".to_owned(), "-2:00".to_owned())
+    );
+    assert_eq!(
+        player::stage_timeline_readout(1.0, 236_000),
+        ("3:56".to_owned(), "-0:00".to_owned())
+    );
+    // Out-of-range ratios clamp cleanly.
+    assert_eq!(
+        player::stage_timeline_readout(-0.5, 100_000),
+        ("0:00".to_owned(), "-1:40".to_owned())
+    );
+}
+
+#[test]
+fn artwork_extract_edge_glow_separates_four_edges_and_silences_pitch_black() {
+    use crate::artwork::extract_edge_glow;
+
+    // 40×40 cover: warm orange left, vivid cyan right, bright green top, pure black bottom.
+    let (w, h) = (40_u32, 40_u32);
+    let mut rgba = vec![0_u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let idx = ((y * w + x) * 4) as usize;
+            let px = if y >= 36 {
+                [0, 0, 0, 255]
+            } else if y < 4 {
+                [40, 220, 80, 255]
+            } else if x < 4 {
+                [240, 120, 40, 255]
+            } else if x >= 36 {
+                [40, 190, 240, 255]
+            } else {
+                [10, 10, 10, 255]
+            };
+            rgba[idx..idx + 4].copy_from_slice(&px);
+        }
+    }
+
+    let glow = extract_edge_glow(w, h, &rgba);
+    // Top is green-dominant, left is warm orange, right is cyan-blue, bottom is silent black.
+    assert!(glow.top[1] > glow.top[0] && glow.top[1] > glow.top[2] && glow.top[3] > 80);
+    assert!(glow.left[0] > glow.left[1] && glow.left[0] > glow.left[2] && glow.left[3] > 80);
+    assert!(glow.right[2] > glow.right[0] && glow.right[3] > 80);
+    assert_eq!(glow.bottom[3], 0);
+}
+
+#[test]
+fn stage_cover_edge_glow_shadow_and_transition_preserve_clean_hues() {
+    use crate::ui_widgets::{Appearance, Palette};
+
+    let p = Palette::new(Appearance::Dark, [88, 166, 255]);
+    // Pure black edge emits Shadow::NONE (never casts a muddy gray halo).
+    assert_eq!(
+        p.stage_cover_edge_glow([0, 0, 0, 0], (-1.0, 0.0), 1.0),
+        optics_ui::Shadow::NONE
+    );
+
+    // Colored edge offsets strictly in its edge direction with negative spread and lifts on play.
+    let paused = p.stage_cover_edge_glow([240, 120, 40, 200], (1.0, 0.0), 0.0);
+    let playing = p.stage_cover_edge_glow([240, 120, 40, 200], (1.0, 0.0), 1.0);
+    assert!(paused.offset_x > 0.0 && paused.offset_y.abs() < f32::EPSILON);
+    assert!(playing.offset_x > paused.offset_x);
+    assert!(playing.blur > paused.blur);
+    assert!(playing.spread < 0.0);
+    assert!(playing.color.a() > paused.color.a());
+    assert!(
+        playing.color.a() <= 24 && playing.blur <= 24.0,
+        "cover edge glow must remain subtle and never overpower or bleed off-screen"
+    );
+
+    // Waking from a dark edge snaps hue immediately and eases intensity up cleanly.
+    let (woke, moving) = lyrics::step_edge_glow([0.0, 0.0, 0.0, 0.0], [240, 120, 40, 200], 1.0 / 60.0);
+    assert!(moving);
+    assert!((woke[0] - 240.0).abs() < 1e-3);
+    assert!((woke[1] - 120.0).abs() < 1e-3);
+    assert!((woke[2] - 40.0).abs() < 1e-3);
+    assert!(woke[3] > 0.0 && woke[3] < 200.0);
+
+    // Fading to a dark edge preserves hue while easing intensity smoothly to 0.
+    let (fading, still_moving) =
+        lyrics::step_edge_glow([240.0, 120.0, 40.0, 200.0], [0, 0, 0, 0], 1.0 / 60.0);
+    assert!(still_moving);
+    assert!((fading[0] - 240.0).abs() < 1e-3);
+    assert!(fading[3] < 200.0 && fading[3] > 0.0);
+}
+
+#[test]
+fn lyrics_curtain_geometry_and_elevation_choreography() {
+    use crate::ui_widgets::{Appearance, Palette};
+
+    let h = 800.0;
+    let closed = lyrics_curtain_geometry(h, 0.0);
+    assert!((closed.sheet_y - h).abs() < 1e-4);
+    assert!((closed.top_radius - radius::XL).abs() < 1e-4);
+    assert!(closed.content_opacity.abs() < 1e-4);
+    assert!((closed.content_parallax_y - 20.0).abs() < 1e-4);
+    assert!(!closed.mid_flight);
+
+    let mid = lyrics_curtain_geometry(h, 0.5);
+    assert!((mid.sheet_y - 400.0).abs() < 1e-4);
+    assert!((mid.top_radius - radius::XL).abs() < 1e-4);
+    assert!(mid.content_opacity > 0.0 && mid.content_opacity < 1.0);
+    assert!(mid.mid_flight);
+
+    let docking = lyrics_curtain_geometry(h, 0.925);
+    assert!(docking.top_radius > 0.0 && docking.top_radius < radius::XL);
+
+    let open = lyrics_curtain_geometry(h, 1.0);
+    assert!(open.sheet_y.abs() < 1e-4);
+    assert!(open.top_radius.abs() < 1e-4);
+    assert!((open.content_opacity - 1.0).abs() < 1e-4);
+    assert!(open.content_parallax_y.abs() < 1e-4);
+    assert!(!open.mid_flight);
+
+    let p = Palette::new(Appearance::Dark, [88, 166, 255]);
+    assert_eq!(p.elevation_curtain(0.0), optics_ui::Shadow::NONE);
+    assert_eq!(p.elevation_curtain(1.0), optics_ui::Shadow::NONE);
+    let lift = p.elevation_curtain(0.5);
+    assert!(lift.offset_y < 0.0 && lift.blur > 0.0 && lift.color.a() > 0);
+    assert_eq!(p.curtain_scrim(0.0).a(), 0);
+    assert!(p.curtain_scrim(0.5).a() > 0);
+}
+
+#[test]
+fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open() {
+    use wavora_app::{AppConfig, AppState, PersistenceStore, UserData};
+
+    let sandbox = tempfile::tempdir().expect("create sandbox dir");
+    let dir = sandbox.path();
+    let store = PersistenceStore::at(
+        dir.join("config.json"),
+        dir.join("state.json"),
+        dir.join("user-data.json"),
+    );
+    let mut app = App::new(
+        AppConfig::default(),
+        AppState::default(),
+        UserData::default(),
+        store,
+        &[],
+        SharedVisualState::default(),
+    )
+    .expect("create app");
+    let mut ui = Ui::headless().expect("create headless ui");
+    let app_icons = Icons::register(&mut ui);
+    let playlists = ArtworkGallery::with_texture_size(64);
+    let queue = ArtworkGallery::with_texture_size(64);
+    let albums = RefCell::new(ArtworkGallery::with_texture_size(64));
+    let galleries = Galleries {
+        current: None,
+        playlists: &playlists,
+        queue: &queue,
+        albums: &albums,
+        device: None,
+    };
+    let mut search_buf = TextBuf::new(128, "");
+    let mut playlist_name_buf = TextBuf::new(128, "");
+    let (w, h) = (1_280.0, 800.0);
+    let input = Input::new((w, h), 1.0 / 60.0);
+
+    // 1. Closed
+    ui.frame(&input, |frame| {
+        build(
+            &mut app,
+            frame,
+            &app_icons,
+            w,
+            h,
+            galleries,
+            None,
+            &mut search_buf,
+            &mut playlist_name_buf,
+        );
+    });
+    assert!(
+        ui.stats().overflow.is_empty(),
+        "closed state overflowed: {:?}",
+        ui.stats().overflow
+    );
+
+    // 2. Mid-flight (both Band::Base shell and Band::Chrome curtain + parallax active)
+    app.open_lyrics_sheet();
+    let expected_mid_y = lyrics_curtain_geometry(h, app.lyrics_sheet_progress()).sheet_y;
+    assert!(
+        expected_mid_y > h * 0.5,
+        "freshly opened curtain should start near the bottom edge, got sheet_y={expected_mid_y}"
+    );
+    let mut mid_bounds = None;
+    ui.frame(&input, |frame| {
+        build(
+            &mut app,
+            frame,
+            &app_icons,
+            w,
+            h,
+            galleries,
+            None,
+            &mut search_buf,
+            &mut playlist_name_buf,
+        );
+    });
+    assert!(
+        ui.stats().overflow.is_empty(),
+        "mid-flight curtain overflowed: {:?}",
+        ui.stats().overflow
+    );
+    ui.frame(&input, |frame| {
+        mid_bounds = frame.node_bounds("lyrics-curtain");
+        build(
+            &mut app,
+            frame,
+            &app_icons,
+            w,
+            h,
+            galleries,
+            None,
+            &mut search_buf,
+            &mut playlist_name_buf,
+        );
+    });
+    let mid_bounds = mid_bounds.expect("lyrics-curtain node must exist while mid-flight");
+    assert!(
+        (mid_bounds.y - expected_mid_y).abs() < 0.5,
+        "mid-flight curtain must translate unclamped at sheet_y={expected_mid_y}, got {mid_bounds:?}"
+    );
+    assert!(
+        (mid_bounds.h - h).abs() < 0.5,
+        "mid-flight curtain must keep full window height {h}, got {mid_bounds:?}"
+    );
+
+    // 3. Settled open
+    app.open_lyrics_sheet_immediate();
+    ui.frame(&input, |frame| {
+        build(
+            &mut app,
+            frame,
+            &app_icons,
+            w,
+            h,
+            galleries,
+            None,
+            &mut search_buf,
+            &mut playlist_name_buf,
+        );
+    });
+    assert!(
+        ui.stats().overflow.is_empty(),
+        "settled open curtain overflowed: {:?}",
+        ui.stats().overflow
+    );
+    let mut open_bounds = None;
+    ui.frame(&input, |frame| {
+        open_bounds = frame.node_bounds("lyrics-curtain");
+        build(
+            &mut app,
+            frame,
+            &app_icons,
+            w,
+            h,
+            galleries,
+            None,
+            &mut search_buf,
+            &mut playlist_name_buf,
+        );
+    });
+    let open_bounds = open_bounds.expect("lyrics-curtain node must exist when settled open");
+    assert!(
+        open_bounds.y.abs() < 0.5 && (open_bounds.h - h).abs() < 0.5,
+        "settled open curtain must dock flush at y=0 with height {h}, got {open_bounds:?}"
+    );
+}
+
+#[test]
+fn mid_flight_lyrics_curtain_occludes_itself_dismisses_above_and_moves_chrome_unclamped() {
+    use optics_ui::MouseButton;
+    use wavora_app::{AppConfig, AppState, PersistenceStore, UserData};
+
+    let sandbox = tempfile::tempdir().expect("create sandbox dir");
+    let dir = sandbox.path();
+    let store = PersistenceStore::at(
+        dir.join("config.json"),
+        dir.join("state.json"),
+        dir.join("user-data.json"),
+    );
+    let mut app = App::new(
+        AppConfig::default(),
+        AppState::default(),
+        UserData::default(),
+        store,
+        &[],
+        SharedVisualState::default(),
+    )
+    .expect("create app");
+    let mut ui = Ui::headless().expect("create headless ui");
+    let app_icons = Icons::register(&mut ui);
+    let playlists = ArtworkGallery::with_texture_size(64);
+    let queue = ArtworkGallery::with_texture_size(64);
+    let albums = RefCell::new(ArtworkGallery::with_texture_size(64));
+    let galleries = Galleries {
+        current: None,
+        playlists: &playlists,
+        queue: &queue,
+        albums: &albums,
+        device: None,
+    };
+    let mut search_buf = TextBuf::new(128, "");
+    let mut playlist_name_buf = TextBuf::new(128, "");
+    let (w, h) = (1_280.0, 800.0);
+
+    // Advance the opening spring into mid-flight (~halfway up) so both the
+    // exposed scrim above the curtain and the rising curtain itself are visible
+    // and `content_opacity > 0.01` renders the floating collapse handle.
+    app.open_lyrics_sheet();
+    for _ in 0..8 {
+        app.advance_lyrics_sheet(1.0 / 60.0);
+    }
+    let progress = app.lyrics_sheet_progress();
+    let geom = lyrics_curtain_geometry(h, progress);
+    assert!(
+        geom.sheet_y > 100.0 && geom.sheet_y < h - 100.0 && geom.content_opacity > 0.1,
+        "expected mid-flight sheet between 100..700 with visible content, got progress={progress}, geom={geom:?}"
+    );
+
+    let mut run_frame = |app: &mut App, input: &Input| -> Option<Rect> {
+        let mut collapse_bounds = None;
+        ui.frame(input, |frame| {
+            collapse_bounds = frame.node_bounds("lyrics-chrome-collapse");
+            build(
+                app,
+                frame,
+                &app_icons,
+                w,
+                h,
+                galleries,
+                None,
+                &mut search_buf,
+                &mut playlist_name_buf,
+            );
+        });
+        let snap = ui.snapshot().expect("snapshot lyrics curtain frame");
+        ui.activate(&snap).expect("activate lyrics curtain frame");
+        collapse_bounds
+    };
+
+    // Prime two layout frames so previous-frame hit boxes and node bounds exist.
+    let idle = Input::new((w, h), 1.0 / 60.0);
+    run_frame(&mut app, &idle);
+    let collapse_bounds = run_frame(&mut app, &idle)
+        .expect("lyrics-chrome-collapse must be built during mid-flight");
+    let expected_collapse_y = geom.sheet_y + geom.content_parallax_y + 16.0;
+    assert!(
+        (collapse_bounds.y - expected_collapse_y).abs() < 0.5,
+        "floating collapse button must travel unclamped with curtain at y={expected_collapse_y}, got {collapse_bounds:?}"
+    );
+
+    // 1. Clicking ON the rising curtain body (below `sheet_y`) must be occluded
+    //    by `lyrics-curtain` and must NOT dismiss the sheet.
+    let (cx, cy) = (w * 0.5, (geom.sheet_y + 80.0).min(h - 10.0));
+    let mut press_curtain = Input::new((w, h), 1.0 / 60.0);
+    press_curtain.set_cursor(cx, cy);
+    press_curtain.set_mouse_down(MouseButton::Left, true);
+    press_curtain.set_mouse_pressed(MouseButton::Left, true);
+    run_frame(&mut app, &press_curtain);
+    let mut release_curtain = Input::new((w, h), 1.0 / 60.0);
+    release_curtain.set_cursor(cx, cy);
+    release_curtain.set_mouse_released(MouseButton::Left, true);
+    run_frame(&mut app, &release_curtain);
+    assert!(
+        app.lyrics_sheet_open(),
+        "clicking inside the rising curtain must not leak through to the scrim"
+    );
+
+    // 2. Clicking ABOVE the rising curtain (in the exposed scrim region) must
+    //    hit `lyrics-curtain-scrim-hit` and dismiss the sheet.
+    let (sx, sy) = (w * 0.5, geom.sheet_y * 0.5);
+    let mut press_scrim = Input::new((w, h), 1.0 / 60.0);
+    press_scrim.set_cursor(sx, sy);
+    press_scrim.set_mouse_down(MouseButton::Left, true);
+    press_scrim.set_mouse_pressed(MouseButton::Left, true);
+    run_frame(&mut app, &press_scrim);
+    let mut release_scrim = Input::new((w, h), 1.0 / 60.0);
+    release_scrim.set_cursor(sx, sy);
+    release_scrim.set_mouse_released(MouseButton::Left, true);
+    run_frame(&mut app, &release_scrim);
+    assert!(
+        !app.lyrics_sheet_open(),
+        "clicking exposed scrim above the rising curtain should smoothly dismiss the sheet"
+    );
+}
+
+#[test]
+fn volume_control_keeps_stable_anchor_across_icon_thresholds() {
+    let mut ui = Ui::headless().expect("create headless ui");
+    let app_icons = Icons::register(&mut ui);
+    let tmp = tempfile::tempdir().expect("create isolated tempdir");
+    let store = PersistenceStore::at(
+        tmp.path().join("config.json"),
+        tmp.path().join("state.json"),
+        tmp.path().join("data.json"),
+    );
+    let mut app = App::new(
+        AppConfig::default(),
+        AppState::default(),
+        UserData::default(),
+        store,
+        &[],
+        SharedVisualState::default(),
+    )
+    .expect("create test app");
+    app.volume = 0.8;
+
+    let size = (960.0, 640.0);
+    let render_frame = |ui: &mut Ui, app: &mut App, input: &Input, open_overlay: bool| {
+        let mut trigger_rect = Rect::default();
+        let mut overlay_hovered = false;
+        ui.frame(input, |frame| {
+            frame
+                .column()
+                .width(size.0)
+                .height(size.1)
+                .show(|frame| {
+                    kit::fill(frame);
+                    frame
+                        .row()
+                        .width(size.0)
+                        .height(PLAYER_HEIGHT)
+                        .items_center()
+                        .show(|frame| {
+                            kit::fill(frame);
+                            if open_overlay {
+                                frame.place_open(super::player::VOLUME_OVERLAY_ID);
+                            }
+                            let trigger = super::player::volume_control(
+                                app,
+                                frame,
+                                &app_icons,
+                                Language::English,
+                            );
+                            trigger_rect = trigger.rect;
+                            overlay_hovered =
+                                place_hovered(frame, super::player::VOLUME_OVERLAY_ID);
+                        });
+                });
+        });
+        let snap = ui.snapshot().expect("snapshot volume frame");
+        ui.activate(&snap).expect("activate volume frame");
+        (trigger_rect, overlay_hovered)
+    };
+
+    // Frame 1: establish initial trigger layout and open the anchored popover.
+    let base_input = Input::new(size, 1.0 / 60.0);
+    let _ = render_frame(&mut ui, &mut app, &base_input, true);
+
+    // Frame 2: capture the settled anchor rect near the bottom-right player bar.
+    let (expected_anchor, _) = render_frame(&mut ui, &mut app, &base_input, false);
+    assert!(
+        expected_anchor.x > 500.0
+            && expected_anchor.y > 500.0
+            && expected_anchor.w > 0.0
+            && expected_anchor.h > 0.0,
+        "volume trigger must settle in the bottom-right corner, got {expected_anchor:?}"
+    );
+
+    let mut probe_above_anchor = Input::new(size, 1.0 / 60.0);
+    probe_above_anchor.set_cursor(
+        expected_anchor.x + expected_anchor.w * 0.5,
+        expected_anchor.y - 60.0,
+    );
+
+    let mut probe_origin = Input::new(size, 1.0 / 60.0);
+    probe_origin.set_cursor(10.0, 10.0);
+
+    // Cross every volume icon threshold (High -> Low -> Muted -> Low -> High).
+    // The trigger widget ID must stay invariant so `trigger.rect` never resets
+    // to (0, 0, 0, 0) and the anchored volume popover never flickers to (0, 0).
+    for volume in [0.8_f32, 0.4, 0.0, 0.25, 0.75, 0.0, 0.9] {
+        app.volume = volume;
+        let (anchor, hovered_above) = render_frame(&mut ui, &mut app, &probe_above_anchor, false);
+        assert_eq!(
+            anchor, expected_anchor,
+            "volume trigger rect shifted or reset at volume={volume}"
+        );
+        assert!(
+            hovered_above,
+            "volume popover jumped away from its anchor at volume={volume}"
+        );
+
+        let (_, hovered_origin) = render_frame(&mut ui, &mut app, &probe_origin, false);
+        assert!(
+            !hovered_origin,
+            "volume popover must not appear at origin (0, 0) at volume={volume}"
+        );
+    }
+
+    app_icons.unregister(&mut ui);
+}
+
+#[test]
+fn volume_slider_drag_does_not_oscillate_or_jump_to_origin() {
+    let mut ui = Ui::headless().expect("create headless ui");
+    let app_icons = Icons::register(&mut ui);
+    let tmp = tempfile::tempdir().expect("create isolated tempdir");
+    let store = PersistenceStore::at(
+        tmp.path().join("config.json"),
+        tmp.path().join("state.json"),
+        tmp.path().join("data.json"),
+    );
+    let mut app = App::new(
+        AppConfig::default(),
+        AppState::default(),
+        UserData::default(),
+        store,
+        &[],
+        SharedVisualState::default(),
+    )
+    .expect("create test app");
+    app.volume = 0.75;
+
+    let size = (960.0, 640.0);
+    let step = |ui: &mut Ui, app: &mut App, input: &Input, open_overlay: bool| {
+        let mut trigger_rect = Rect::default();
+        let mut overlay_hovered = false;
+        ui.frame(input, |frame| {
+            frame
+                .column()
+                .width(size.0)
+                .height(size.1)
+                .show(|frame| {
+                    kit::fill(frame);
+                    frame
+                        .row()
+                        .width(size.0)
+                        .height(PLAYER_HEIGHT)
+                        .items_center()
+                        .show(|frame| {
+                            kit::fill(frame);
+                            if open_overlay {
+                                frame.place_open(super::player::VOLUME_OVERLAY_ID);
+                            }
+                            let trigger = super::player::volume_control(
+                                app,
+                                frame,
+                                &app_icons,
+                                Language::English,
+                            );
+                            trigger_rect = trigger.rect;
+                            overlay_hovered =
+                                place_hovered(frame, super::player::VOLUME_OVERLAY_ID);
+                        });
+                });
+        });
+        let snap = ui.snapshot().expect("snapshot volume drag frame");
+        ui.activate(&snap).expect("activate volume drag frame");
+        (trigger_rect, overlay_hovered)
+    };
+
+    // Establish layout and open the volume popover.
+    let idle = Input::new(size, 1.0 / 60.0);
+    let _ = step(&mut ui, &mut app, &idle, true);
+    let (anchor, _) = step(&mut ui, &mut app, &idle, false);
+    assert!(anchor.x > 500.0 && anchor.y > 500.0);
+
+    // Popover sits directly above the anchor (top label 20px + slider 140px +
+    // mute button 28px + padding/gaps). Press near ~70% on the vertical slider.
+    let slider_x = anchor.x + anchor.w * 0.5;
+    let high_y = anchor.y - 140.0;
+    let low_y = anchor.y - 80.0;
+    let muted_y = anchor.y - 36.0;
+
+    let mut press = Input::new(size, 1.0 / 60.0);
+    press.set_cursor(slider_x, high_y);
+    press.set_mouse_down(MouseButton::Left, true);
+    press.set_mouse_pressed(MouseButton::Left, true);
+    let _ = step(&mut ui, &mut app, &press, false);
+    assert!(
+        app.volume >= 0.5,
+        "initial drag press must sit in VolumeHigh range, got {}",
+        app.volume
+    );
+
+    // Continuously drag across High -> Low -> Muted -> High while holding the
+    // mouse button, holding each stop for 6 frames to expose any multi-frame
+    // feedback oscillation.
+    let stages: [(&str, f32, f32, f32); 3] = [
+        ("VolumeLow", low_y, 0.05, 0.49),
+        ("VolumeMuted", muted_y, 0.0, 0.001),
+        ("VolumeHigh", high_y, 0.55, 1.0),
+    ];
+    for (stage_name, target_y, min_expected, max_expected) in stages {
+        let mut drag = Input::new(size, 1.0 / 60.0);
+        drag.set_cursor(slider_x, target_y);
+        drag.set_mouse_down(MouseButton::Left, true);
+        for frame_idx in 0..6 {
+            let (rect, hovered) = step(&mut ui, &mut app, &drag, false);
+            assert_eq!(
+                rect, anchor,
+                "{stage_name} frame {frame_idx}: anchor rect jumped during slider drag"
+            );
+            assert!(
+                hovered,
+                "{stage_name} frame {frame_idx}: volume overlay jumped away from anchor during drag"
+            );
+            assert!(
+                app.volume >= min_expected && app.volume <= max_expected,
+                "{stage_name} frame {frame_idx}: volume {} escaped expected range [{min_expected}, {max_expected}]",
+                app.volume
+            );
+        }
+    }
+
+    app_icons.unregister(&mut ui);
+}
+
+#[test]
+fn play_pause_button_keeps_stable_identity_across_toggle() {
+    let mut ui = Ui::headless().expect("create headless ui");
+    let app_icons = Icons::register(&mut ui);
+    let size = (400.0, 120.0);
+    let idle = Input::new(size, 1.0 / 60.0);
+
+    let render = |ui: &mut Ui, input: &Input, icon: PlayerIcon| -> (bool, f32) {
+        let mut clicked = false;
+        let mut hover_t = 0.0;
+        ui.frame(input, |frame| {
+            frame.row().width(size.0).height(size.1).show(|frame| {
+                clicked = player_icon_button(frame, &app_icons, icon, "Play/Pause");
+                hover_t = frame.motion("##player-play-pause").hover_t;
+            });
+        });
+        let snap = ui.snapshot().expect("snapshot play/pause frame");
+        ui.activate(&snap).expect("activate play/pause frame");
+        (clicked, hover_t)
+    };
+
+    // Frame 1: lay out Play button.
+    let _ = render(&mut ui, &idle, PlayerIcon::Play);
+
+    // Frame 2: hover over the Play button to build hover motion.
+    let mut hover = Input::new(size, 1.0 / 60.0);
+    hover.set_cursor(18.0, 18.0);
+    let (_, hover_before) = render(&mut ui, &hover, PlayerIcon::Play);
+    assert!(
+        hover_before > 0.0,
+        "hover_t should advance while hovering Play button"
+    );
+
+    // Frame 3: switch glyph to Pause while cursor stays on the button.
+    // Because the widget ID is invariant, hover motion continues smoothly
+    // instead of resetting to 0.0 on a newly-created node.
+    let (_, hover_after) = render(&mut ui, &hover, PlayerIcon::Pause);
+    assert!(
+        hover_after >= hover_before,
+        "switching Play -> Pause must preserve node motion (before={hover_before}, after={hover_after})"
+    );
+
+    app_icons.unregister(&mut ui);
+}
+
+#[test]
+fn sfx_settings_renders_cleanly_and_updates_app_effects() {
+    use wavora_domain::EqualizerPreset;
+
+    let mut ui = Ui::headless().expect("create headless ui");
+    let app_icons = Icons::register(&mut ui);
+    let sandbox = tempfile::tempdir().expect("create UI sandbox");
+    let root = sandbox.path().to_path_buf();
+    let store = PersistenceStore::at(
+        root.join("config.json"),
+        root.join("state.json"),
+        root.join("data.json"),
+    );
+    let mut app = App::new(
+        AppConfig::default(),
+        AppState::default(),
+        UserData::default(),
+        store,
+        &[],
+        SharedVisualState::default(),
+    )
+    .expect("create test app");
+
+    // Apply preset and tweak band / stereo width.
+    app.apply_eq_preset(EqualizerPreset::Vocal);
+    assert!(app.audio_effects.enabled);
+    assert_eq!(app.audio_effects.equalizer.preset, EqualizerPreset::Vocal);
+
+    app.set_eq_band(5, 4.5);
+    assert_eq!(app.audio_effects.equalizer.preset, EqualizerPreset::Custom);
+    app.set_stereo_width(1.3);
+    assert!((app.audio_effects.stereo_width - 1.3).abs() < 1e-5);
+
+    // Render Settings -> SFX with Custom badge + Reset button active on both wide and narrow viewports.
+    app.set_settings_category(SettingsCategory::Sfx);
+    for (w, h) in [(1_280.0, 800.0), (480.0, 600.0)] {
+        let sfx_input = Input::new((w, h), 1.0 / 60.0);
+        for language in [Language::English, Language::SimplifiedChinese] {
+            ui.frame(&sfx_input, |frame| {
+                settings(&mut app, frame, &app_icons, w, h, language, None, None);
+            });
+            assert!(
+                ui.stats().overflow.is_empty(),
+                "Settings -> SFX overflowed at {w}x{h} in {language:?}: {:?}",
+                ui.stats().overflow
+            );
+        }
+    }
+
+    app.reset_audio_effects();
+    assert!(!app.audio_effects.enabled);
+    assert!(app.audio_effects.equalizer.is_flat());
+
+    // Resetting individual parameters to neutral while SFX is disabled must
+    // NOT unexpectedly re-enable SFX; non-neutral edits MUST auto-enable SFX.
+    app.apply_eq_preset(EqualizerPreset::BassBoost);
+    app.set_stereo_width(1.35);
+    app.set_eq_enabled(false);
+    assert!(!app.audio_effects.enabled);
+    app.set_eq_band(0, 0.0);
+    app.set_eq_preamp(0.0);
+    app.set_stereo_width(1.0);
+    assert!(
+        !app.audio_effects.enabled,
+        "resetting parameters to neutral while SFX is off should keep SFX off"
+    );
+    app.set_eq_band(0, 3.0);
+    assert!(app.audio_effects.enabled);
+
+    app_icons.unregister(&mut ui);
+}
+
+#[test]
+fn stage_floating_chrome_uses_exact_button_hitboxes_and_clears_top_anchored_dock() {
+    use wavora_visuals::vfx::{
+        AiryDeckConfig, AlignX, AlignY, DeckSpec, DeckStyle, DockDeckConfig, PresentationLayout,
+        ResolvedPresentation, SlotPlacement, VfxPresentationSpec,
+    };
+
+    let split_pres = ResolvedPresentation::default();
+    let g = lyrics::StageFloatingChromeGeometry::resolve(1280.0, 800.0, 0.0, split_pres, false);
+    assert!(g.floating_deck.is_none());
+    // Collapse handle is dead-center horizontally; fullscreen button is top-right.
+    assert!((g.collapse.x + g.collapse.w * 0.5 - 640.0).abs() < 1e-3);
+    assert!(g.fullscreen.x > 1200.0);
+    // Exact button hitboxes: top-left empty space at the same Y is NOT blocked!
+    assert!(!g.hit_contains(100.0, g.collapse.y + 10.0, 1.0));
+    assert!(g.hit_contains(g.collapse.x + 10.0, g.collapse.y + 10.0, 1.0));
+    assert!(g.hit_contains(g.fullscreen.x + 10.0, g.fullscreen.y + 10.0, 1.0));
+    // Auto-hidden in fullscreen (opacity <= 0.01): nothing blocks drag.
+    assert!(!g.hit_contains(g.collapse.x + 10.0, g.collapse.y + 10.0, 0.0));
+
+    // Top-anchored overlay dock clears the floating collapse chevron cleanly
+    // and provides generous vertical breathing room (height > 64px).
+    let top_dock_pres = VfxPresentationSpec {
+        layout: Some(PresentationLayout::Overlay),
+        deck: DeckSpec::positioned(
+            Some(DeckStyle::Dock(DockDeckConfig::default())),
+            SlotPlacement {
+                align_x: AlignX::Center,
+                align_y: AlignY::Start,
+                ..SlotPlacement::default()
+            },
+        ),
+        ..VfxPresentationSpec::default()
+    }
+    .resolve();
+    let gf = lyrics::StageFloatingChromeGeometry::resolve(1280.0, 800.0, 0.0, top_dock_pres, false);
+    let dock = gf
+        .floating_deck
+        .expect("overlay dock mode must resolve floating_deck rect");
+    assert!(
+        dock.h >= player::STAGE_DOCK_CONTROLS_HEIGHT + space::SM * 2.0,
+        "floating dock must have >= 16px total vertical padding, got h={}",
+        dock.h
+    );
+    assert!(
+        dock.y >= gf.collapse.y + gf.collapse.h,
+        "top-anchored floating dock (y={}) must clear collapse handle bottom ({})",
+        dock.y,
+        gf.collapse.y + gf.collapse.h
+    );
+    assert!(gf.hit_contains(dock.x + 20.0, dock.y + 20.0, 1.0));
+    assert!(!gf.hit_contains(dock.x + 20.0, dock.y + 20.0, 0.0));
+
+    // Floating airy deck in Overlay layout also resolves an exact hitbox.
+    let floating_airy_pres = VfxPresentationSpec {
+        layout: Some(PresentationLayout::Overlay),
+        deck: DeckSpec::positioned(
+            Some(DeckStyle::Airy(AiryDeckConfig {
+                cover: true,
+                track: false,
+                progress: false,
+                controls: false,
+                serif: true,
+            })),
+            SlotPlacement {
+                align_x: AlignX::End,
+                align_y: AlignY::End,
+                ..SlotPlacement::default()
+            },
+        ),
+        ..VfxPresentationSpec::default()
+    }
+    .resolve();
+    let gc = lyrics::StageFloatingChromeGeometry::resolve(
+        1280.0,
+        800.0,
+        0.0,
+        floating_airy_pres,
+        true,
+    );
+    let airy_rect = gc
+        .floating_deck
+        .expect("airy deck in Overlay layout must resolve floating_deck rect");
+    assert!(gc.hit_contains(airy_rect.x + 10.0, airy_rect.y + 10.0, 1.0));
+
+    // Cover-only airy deck with no artwork produces no empty floating hitbox.
+    let gc_empty = lyrics::StageFloatingChromeGeometry::resolve(
+        1280.0,
+        800.0,
+        0.0,
+        floating_airy_pres,
+        false,
+    );
+    assert!(
+        gc_empty.floating_deck.is_none(),
+        "cover-only airy deck without artwork must not reserve an empty floating rect"
+    );
+
+    // Detached lyrics placement respects both `align_y` and `offset_y`.
+    let top_lyrics = lyrics::resolve_detached_lyrics_rect(
+        1280.0,
+        800.0,
+        0.0,
+        SlotPlacement {
+            align_x: AlignX::Start,
+            align_y: AlignY::Start,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            max_width: Some(420.0),
+        },
+    );
+    let bottom_lyrics = lyrics::resolve_detached_lyrics_rect(
+        1280.0,
+        800.0,
+        0.0,
+        SlotPlacement {
+            align_x: AlignX::Start,
+            align_y: AlignY::End,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            max_width: Some(420.0),
+        },
+    );
+    assert!(
+        bottom_lyrics.y > top_lyrics.y + 100.0,
+        "detached lyrics AlignY::End (y={}) must sit well below AlignY::Start (y={})",
+        bottom_lyrics.y,
+        top_lyrics.y
+    );
+}
+
+#[test]
+fn lyrics_edge_fade_dissolves_smoothly_at_viewport_edges_and_keeps_center_crisp() {
+    let h = 800.0;
+    let cue_h = 64.0;
+    // Completely transparent before any pixel of a cue touches either clip edge
+    // (including tall wrapped cues with translations).
+    assert!(lyrics::lyrics_edge_fade(0.0, cue_h, h).abs() < 1e-5);
+    assert!(lyrics::lyrics_edge_fade(-20.0, cue_h, h).abs() < 1e-5);
+    assert!(lyrics::lyrics_edge_fade(h - cue_h, cue_h, h).abs() < 1e-5);
+    assert!(lyrics::lyrics_edge_fade(h - cue_h + 10.0, cue_h, h).abs() < 1e-5);
+    assert!(lyrics::lyrics_edge_fade(0.0, 120.0, h).abs() < 1e-5);
+    assert!(lyrics::lyrics_edge_fade(h - 120.0, 120.0, h).abs() < 1e-5);
+
+    // Full opacity throughout the center reading zone.
+    assert!((lyrics::lyrics_edge_fade((h - cue_h) * 0.5, cue_h, h) - 1.0).abs() < 1e-5);
+    assert!((lyrics::lyrics_edge_fade(200.0, cue_h, h) - 1.0).abs() < 1e-5);
+    assert!((lyrics::lyrics_edge_fade(h - 200.0 - cue_h, cue_h, h) - 1.0).abs() < 1e-5);
+
+    // Strictly monotonic symmetric ramp inside the top and bottom fade bands.
+    let f20 = lyrics::lyrics_edge_fade(20.0, cue_h, h);
+    let f64 = lyrics::lyrics_edge_fade(64.0, cue_h, h);
+    let f100 = lyrics::lyrics_edge_fade(100.0, cue_h, h);
+    assert!(f20 > 0.0 && f20 < f64 && f64 < f100 && f100 < 1.0);
+    assert!((f64 - lyrics::lyrics_edge_fade(h - 64.0 - cue_h, cue_h, h)).abs() < 1e-5);
+
+    // Tiny viewports still keep a centered cue at full opacity.
+    assert!((lyrics::lyrics_edge_fade(40.0, 40.0, 120.0) - 1.0).abs() < 1e-5);
+}
+
+#[test]
+fn fullbleed_floating_lyrics_allows_top_edge_drag_while_excluding_floating_buttons() {
+    use wavora_domain::{LyricCue, LyricText, LyricTrack, LyricsDocument, LyricsMetadata};
+    use wavora_visuals::vfx::{
+        DeckSpec, DeckStyle, DockDeckConfig, LyricsSpec, LyricsStyle, PresentationLayout,
+        VfxPresentationSpec,
+    };
+
+    let mut ui = Ui::headless().expect("headless ui");
+    let app_icons = Icons::register(&mut ui);
+    fonts::register_stage_fonts(&mut ui);
+    let sandbox = tempfile::tempdir().expect("create UI sandbox");
+    let root = sandbox.path().to_path_buf();
+    let store = PersistenceStore::at(
+        root.join("config.json"),
+        root.join("state.json"),
+        root.join("data.json"),
+    );
+    let mut app = App::new(
+        AppConfig::default(),
+        AppState::default(),
+        UserData::default(),
+        store,
+        &[],
+        SharedVisualState::default(),
+    )
+    .expect("create test app");
+    app.open_lyrics_sheet_immediate();
+    app.duration_ms = 120_000;
+    app.set_lyrics(Some(LyricsDocument {
+        offset_ms: 0,
+        media: None,
+        metadata: LyricsMetadata::default(),
+        tracks: vec![LyricTrack {
+            id: "main".into(),
+            role: "main".into(),
+            label: None,
+            language: None,
+            direction: None,
+        }],
+        cues: (0..20)
+            .map(|i| LyricCue {
+                id: format!("c{i}"),
+                track_id: "main".into(),
+                start_ms: (i as u64) * 4_000,
+                end_ms: Some((i as u64 + 1) * 4_000),
+                texts: vec![LyricText {
+                    kind: "original".into(),
+                    language: None,
+                    direction: None,
+                    text: format!("Overlay full-bleed lyric line {i}"),
+                    segments: Vec::new(),
+                }],
+            })
+            .collect(),
+    }));
+
+    // Full-bleed scroll lyrics presentation: layout = overlay, deck = dock, lyrics = scroll.
+    let spec = VfxPresentationSpec {
+        layout: Some(PresentationLayout::Overlay),
+        deck: DeckSpec::style_only(DeckStyle::Dock(DockDeckConfig::default())),
+        lyrics: LyricsSpec::style_only(LyricsStyle::Scroll),
+    }
+    .resolve();
+    let (w, h) = (1280.0_f32, 800.0_f32);
+    let geom = lyrics::StageFloatingChromeGeometry::resolve(w, h, 0.0, spec, false);
+
+    let mut run_frame = |app: &mut App| {
+        let input = optics_ui::Input::new((w, h), 1.0 / 60.0);
+        ui.frame(&input, |frame| {
+            lyrics::lyrics(app, frame, &app_icons, w, h, Language::English, None, spec);
+        });
+        assert!(
+            ui.stats().overflow.is_empty(),
+            "full-bleed floating lyrics overflowed: {:?}",
+            ui.stats().overflow
+        );
+    };
+
+    // 1. Pressing directly on the floating collapse button must NOT start a lyrics drag.
+    app.set_pointer_state(
+        (
+            geom.collapse.x + geom.collapse.w * 0.5,
+            geom.collapse.y + geom.collapse.h * 0.5,
+        ),
+        true,
+        true,
+        false,
+    );
+    run_frame(&mut app);
+    assert!(
+        !app.lyrics_drag_active(),
+        "clicking floating collapse handle must not initiate lyrics drag"
+    );
+
+    // 2. Pressing in the top-left band (y=20, where a header bar used to block/clip)
+    //    DOES start a full-bleed lyrics drag.
+    app.set_pointer_state((200.0, 20.0), true, true, false);
+    run_frame(&mut app);
+    assert!(
+        app.lyrics_drag_active(),
+        "full-bleed lyrics stream must extend to the top edge (y=20)"
+    );
+
+    app_icons.unregister(&mut ui);
+}
+
+#[test]
+fn hidden_lyrics_overlay_suppresses_scroll_stream_and_keeps_dock() {
+    use wavora_domain::{LyricCue, LyricText, LyricTrack, LyricsDocument, LyricsMetadata};
+    use wavora_visuals::vfx::{
+        DeckSpec, DeckStyle, DockDeckConfig, LyricsSpec, LyricsStyle, PresentationLayout,
+        VfxPresentationSpec,
+    };
+
+    let mut ui = Ui::headless().expect("headless ui");
+    let app_icons = Icons::register(&mut ui);
+    fonts::register_stage_fonts(&mut ui);
+    let sandbox = tempfile::tempdir().expect("create UI sandbox");
+    let root = sandbox.path().to_path_buf();
+    let store = PersistenceStore::at(
+        root.join("config.json"),
+        root.join("state.json"),
+        root.join("data.json"),
+    );
+    let mut app = App::new(
+        AppConfig::default(),
+        AppState::default(),
+        UserData::default(),
+        store,
+        &[],
+        SharedVisualState::default(),
+    )
+    .expect("create test app");
+    app.open_lyrics_sheet_immediate();
+    app.duration_ms = 120_000;
+    app.set_lyrics(Some(LyricsDocument {
+        offset_ms: 0,
+        media: None,
+        metadata: LyricsMetadata::default(),
+        tracks: vec![LyricTrack {
+            id: "main".into(),
+            role: "main".into(),
+            label: None,
+            language: None,
+            direction: None,
+        }],
+        cues: (0..12)
+            .map(|i| LyricCue {
+                id: format!("v{i}"),
+                track_id: "main".into(),
+                start_ms: (i as u64) * 3_000,
+                end_ms: Some((i as u64 + 1) * 3_000),
+                texts: vec![LyricText {
+                    kind: "original".into(),
+                    language: None,
+                    direction: None,
+                    text: format!("Hidden lyric line {i}"),
+                    segments: Vec::new(),
+                }],
+            })
+            .collect(),
+    }));
+
+    // Vinyl Halo presentation: layout = overlay, deck = dock, lyrics = hidden.
+    let spec = VfxPresentationSpec {
+        layout: Some(PresentationLayout::Overlay),
+        deck: DeckSpec::style_only(DeckStyle::Dock(DockDeckConfig::default())),
+        lyrics: LyricsSpec::style_only(LyricsStyle::Hidden),
+    }
+    .resolve();
+    let (w, h) = (1280.0_f32, 800.0_f32);
+    let geom = lyrics::StageFloatingChromeGeometry::resolve(w, h, 0.0, spec, true);
+    assert!(
+        geom.floating_deck.is_some(),
+        "dock deck must remain visible when lyrics are hidden"
+    );
+
+    // Pressing anywhere on the stage center must NOT start a lyrics drag.
+    app.set_pointer_state((w * 0.5, h * 0.5), true, true, false);
+    let input = optics_ui::Input::new((w, h), 1.0 / 60.0);
+    ui.frame(&input, |frame| {
+        lyrics::lyrics(
+            &mut app,
+            frame,
+            &app_icons,
+            w,
+            h,
+            Language::English,
+            None,
+            spec,
+        );
+    });
+    assert!(
+        ui.stats().overflow.is_empty(),
+        "hidden-lyrics overlay overflowed: {:?}",
+        ui.stats().overflow
+    );
+    assert!(
+        !app.lyrics_drag_active(),
+        "pressing stage center must not initiate lyrics drag when lyrics are hidden"
+    );
+
+    app_icons.unregister(&mut ui);
+}
+
+#[test]
+fn slider_does_not_hijack_ancestor_scroll() {
+    let mut ui = Ui::headless().expect("create ui");
+    let mut preamp = 0.0_f32;
+    let effects = wavora_domain::AudioEffects::default();
+    let mut eq_mutated = false;
+
+    let mut run = |input: &Input, preamp: &mut f32, eq_mutated: &mut bool| {
+        let mut offset = None;
+        ui.frame(input, |frame| {
+            frame
+                .scroll_area("sfx-test-scroll")
+                .width(520.0)
+                .height(260.0)
+                .show(|frame| {
+                    frame.column().width(480.0).gap(space::SM).show(|frame| {
+                        let _ = super::equalizer::sfx_slider_control(
+                            frame,
+                            "##test-preamp",
+                            "Preamp",
+                            "0.0 dB",
+                            preamp,
+                            -12.0,
+                            12.0,
+                            0.5,
+                            false,
+                            true,
+                            0.0,
+                            false,
+                            Language::English,
+                        );
+                        let mut mutations = super::equalizer::EffectsMutation::default();
+                        super::equalizer::sfx_equalizer_body(
+                            frame,
+                            &effects,
+                            &[0.0; 32],
+                            480.0,
+                            Language::English,
+                            &mut mutations,
+                        );
+                        if !mutations.bands.is_empty() {
+                            *eq_mutated = true;
+                        }
+                        frame.spacer(600.0);
+                    });
+                });
+            offset = frame.scroll_offset("sfx-test-scroll");
+        });
+        let snap = ui.snapshot().expect("snapshot scroll test");
+        ui.activate(&snap).expect("activate scroll test");
+        offset
+    };
+
+    // Frame 1: settle layout so the scroll container and sliders have hit rects.
+    let mut settle = Input::new((520.0, 260.0), 1.0 / 60.0);
+    settle.set_cursor(80.0, 10.0);
+    run(&settle, &mut preamp, &mut eq_mutated);
+
+    // Frame 2: discrete wheel scroll directly over the horizontal preamp slider.
+    let mut wheel_horiz = Input::new((520.0, 260.0), 1.0 / 60.0);
+    wheel_horiz.set_cursor(80.0, 10.0);
+    wheel_horiz.set_scroll(0.0, -2.0);
+    run(&wheel_horiz, &mut preamp, &mut eq_mutated);
+    let scroll_after_horiz = run(&settle, &mut preamp, &mut eq_mutated).map_or(0.0, |(_, y)| y);
+
+    // Frame 4: touchpad pixel scroll directly over the 10-band vertical EQ sliders.
+    let mut wheel_vert = Input::new((520.0, 260.0), 1.0 / 60.0);
+    wheel_vert.set_cursor(120.0, 160.0);
+    wheel_vert.set_scroll_pixels(0.0, -48.0);
+    run(&wheel_vert, &mut preamp, &mut eq_mutated);
+    let scroll_after_vert = run(&settle, &mut preamp, &mut eq_mutated).map_or(0.0, |(_, y)| y);
+
+    assert!(
+        preamp.abs() < 1e-6,
+        "scrolling over horizontal slider must never mutate its value, got {preamp}"
+    );
+    assert!(
+        !eq_mutated,
+        "scrolling over vertical EQ band sliders must never mutate band gains"
+    );
+    assert!(
+        scroll_after_horiz > 0.0,
+        "scrolling over horizontal slider must scroll ancestor container, got {scroll_after_horiz}"
+    );
+    assert!(
+        scroll_after_vert > scroll_after_horiz + 30.0,
+        "scrolling over vertical EQ sliders must keep scrolling ancestor container ({scroll_after_horiz} -> {scroll_after_vert})"
+    );
+}
+
+#[test]
+fn volume_popover_wheel_adjusts_by_single_step_without_double_stepping() {
+    let mut ui = Ui::headless().expect("create headless ui");
+    let app_icons = Icons::register(&mut ui);
+    let tmp = tempfile::tempdir().expect("create isolated tempdir");
+    let store = PersistenceStore::at(
+        tmp.path().join("config.json"),
+        tmp.path().join("state.json"),
+        tmp.path().join("data.json"),
+    );
+    let mut app = App::new(
+        AppConfig::default(),
+        AppState::default(),
+        UserData::default(),
+        store,
+        &[],
+        SharedVisualState::default(),
+    )
+    .expect("create test app");
+    app.volume = 0.50;
+
+    let size = (960.0, 640.0);
+    let step = |ui: &mut Ui, app: &mut App, input: &Input, open_overlay: bool| {
+        let (_sx, sy) = input.scroll();
+        let (_spx, spy) = input.scroll_pixels();
+        app.set_wheel_scroll_y(sy + spy / 40.0);
+        let mut trigger_rect = Rect::default();
+        ui.frame(input, |frame| {
+            frame
+                .column()
+                .width(size.0)
+                .height(size.1)
+                .show(|frame| {
+                    kit::fill(frame);
+                    frame
+                        .row()
+                        .width(size.0)
+                        .height(PLAYER_HEIGHT)
+                        .items_center()
+                        .show(|frame| {
+                            kit::fill(frame);
+                            if open_overlay {
+                                frame.place_open(super::player::VOLUME_OVERLAY_ID);
+                            }
+                            let trigger = super::player::volume_control(
+                                app,
+                                frame,
+                                &app_icons,
+                                Language::English,
+                            );
+                            trigger_rect = trigger.rect;
+                        });
+                });
+        });
+        let snap = ui.snapshot().expect("snapshot volume wheel frame");
+        ui.activate(&snap).expect("activate volume wheel frame");
+        trigger_rect
+    };
+
+    // Settle layout and open volume popover.
+    let idle = Input::new(size, 1.0 / 60.0);
+    let _ = step(&mut ui, &mut app, &idle, true);
+    let anchor = step(&mut ui, &mut app, &idle, false);
+
+    // 1. Scroll up directly over the vertical volume slider inside the open popover:
+    //    must step by exactly +0.05 (never double-step).
+    let mut over_slider = Input::new(size, 1.0 / 60.0);
+    over_slider.set_cursor(anchor.x + anchor.w * 0.5, anchor.y - 100.0);
+    over_slider.set_scroll(0.0, 1.0);
+    let _ = step(&mut ui, &mut app, &over_slider, false);
+    assert!(
+        (app.volume - 0.55).abs() < 1e-4,
+        "wheel over volume popover slider must adjust by exactly +0.05, got {}",
+        app.volume
+    );
+
+    // 2. Scroll down over the volume trigger button itself: must step by -0.05.
+    let mut over_trigger = Input::new(size, 1.0 / 60.0);
+    over_trigger.set_cursor(anchor.x + anchor.w * 0.5, anchor.y + anchor.h * 0.5);
+    over_trigger.set_scroll(0.0, -1.0);
+    let _ = step(&mut ui, &mut app, &over_trigger, false);
+    assert!(
+        (app.volume - 0.50).abs() < 1e-4,
+        "wheel over volume trigger button must adjust by exactly -0.05, got {}",
+        app.volume
+    );
+
+    app_icons.unregister(&mut ui);
+}
+
+#[test]
+fn settings_reset_controls_render_cleanly_across_languages_and_viewports() {
+    let mut ui = Ui::headless().expect("create headless ui");
+    let app_icons = Icons::register(&mut ui);
+    let sandbox = tempfile::tempdir().expect("create UI sandbox");
+    let root = sandbox.path().to_path_buf();
+    let store = PersistenceStore::at(
+        root.join("config.json"),
+        root.join("state.json"),
+        root.join("data.json"),
+    );
+    let mut app = App::new(
+        AppConfig::default(),
+        AppState::default(),
+        UserData::default(),
+        store,
+        &[],
+        SharedVisualState::default(),
+    )
+    .expect("create test app");
+
+    // 1. Settings -> System: standalone Reset to defaults row on wide & compact viewports.
+    app.set_settings_category(SettingsCategory::System);
+    for (w, h) in [(1_280.0, 800.0), (480.0, 600.0)] {
+        let input = Input::new((w, h), 1.0 / 60.0);
+        for language in [Language::English, Language::SimplifiedChinese] {
+            ui.frame(&input, |frame| {
+                settings(&mut app, frame, &app_icons, w, h, language, None, None);
+            });
+            assert!(
+                ui.stats().overflow.is_empty(),
+                "Settings -> System overflowed at {w}x{h} in {language:?}: {:?}",
+                ui.stats().overflow
+            );
+        }
+    }
+
+    // 2. Settings -> VFX: inline reset pill visible when conditioning deviates from default.
+    app.set_settings_category(SettingsCategory::Vfx);
+    app.visual_stage.subject.tuning.intensity = 1.45;
+    let vis_input = Input::new((1_280.0, 800.0), 1.0 / 60.0);
+    for language in [Language::English, Language::SimplifiedChinese] {
+        ui.frame(&vis_input, |frame| {
+            settings(
+                &mut app,
+                frame,
+                &app_icons,
+                1_280.0,
+                800.0,
+                language,
+                None,
+                None,
+            );
+        });
+        assert!(
+            ui.stats().overflow.is_empty(),
+            "Settings -> VFX overflowed in {language:?}: {:?}",
+            ui.stats().overflow
+        );
+    }
+
+    // 3. kit::button_xs respects control::XS height with and without Glyph::RotateCcw.
+    let btn_input = Input::new((400.0, 120.0), 1.0 / 60.0);
+    let mut text_only_rect = Rect::default();
+    let mut with_icon_rect = Rect::default();
+    for _ in 0..2 {
+        ui.frame(&btn_input, |frame| {
+            frame.row().gap(space::SM).items_center().show(|frame| {
+                text_only_rect = kit::button_xs(
+                    frame,
+                    "test-reset-xs-text",
+                    text(Language::English, Key::Reset),
+                    None,
+                    kit::Tone::Filled,
+                )
+                .rect;
+                with_icon_rect = kit::button_xs(
+                    frame,
+                    "test-reset-xs-icon",
+                    text(Language::SimplifiedChinese, Key::Reset),
+                    Some(app_icons.get(Glyph::RotateCcw)),
+                    kit::Tone::Ghost,
+                )
+                .rect;
+            });
+        });
+        let snap = ui.snapshot().expect("snapshot button_xs frame");
+        ui.activate(&snap).expect("activate button_xs frame");
+    }
+    assert!(
+        (text_only_rect.h - control::XS).abs() < 0.5 && text_only_rect.w > 24.0,
+        "unexpected text-only button_xs rect: {text_only_rect:?}"
+    );
+    assert!(
+        (with_icon_rect.h - control::XS).abs() < 0.5 && with_icon_rect.w > 24.0,
+        "unexpected icon button_xs rect: {with_icon_rect:?}"
+    );
+
+    app_icons.unregister(&mut ui);
 }

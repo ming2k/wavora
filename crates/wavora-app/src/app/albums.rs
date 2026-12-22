@@ -46,7 +46,26 @@ impl AlbumSummary {
 #[derive(Debug, Default)]
 pub(crate) struct AlbumShelf {
     albums: Vec<AlbumSummary>,
+    key_to_album: HashMap<String, usize>,
+    track_to_album: HashMap<TrackId, usize>,
     built_at: Option<Instant>,
+}
+
+impl AlbumShelf {
+    fn rebuild(&mut self, tracks: &[Track]) {
+        self.albums = build_albums(tracks);
+        self.key_to_album.clear();
+        self.key_to_album.reserve(self.albums.len());
+        self.track_to_album.clear();
+        self.track_to_album.reserve(tracks.len());
+        for (index, album) in self.albums.iter().enumerate() {
+            self.key_to_album.insert(album.key.clone(), index);
+            for &track_id in &album.tracks {
+                self.track_to_album.insert(track_id, index);
+            }
+        }
+        self.built_at = Some(Instant::now());
+    }
 }
 
 fn folder_of(uri: &str) -> &str {
@@ -121,12 +140,7 @@ pub fn build_albums(tracks: &[Track]) -> Vec<AlbumSummary> {
             }
         })
         .collect();
-    albums.sort_by(|a, b| {
-        a.title
-            .to_lowercase()
-            .cmp(&b.title.to_lowercase())
-            .then_with(|| a.key.cmp(&b.key))
-    });
+    albums.sort_by_cached_key(|a| (a.title.to_lowercase(), a.key.clone()));
     albums
 }
 
@@ -153,9 +167,8 @@ impl App {
                 .built_at
                 .is_some_and(|at| at.elapsed() < ALBUM_REBUILD_INTERVAL);
         if self.derived.albums_dirty && !throttled {
-            self.albums.albums = build_albums(&self.tracks);
+            self.albums.rebuild(&self.tracks);
             self.derived.albums_dirty = false;
-            self.albums.built_at = Some(Instant::now());
         }
         &self.albums.albums
     }
@@ -169,23 +182,29 @@ impl App {
 
     #[must_use]
     pub fn album(&self, key: &str) -> Option<&AlbumSummary> {
-        self.albums.albums.iter().find(|album| album.key == key)
+        let &index = self.albums.key_to_album.get(key)?;
+        self.albums.albums.get(index)
+    }
+
+    /// Looks up a track by ID in O(1) using `track_index`.
+    #[must_use]
+    pub fn track_by_id(&self, id: TrackId) -> Option<&Track> {
+        let &index = self.track_index.get(&id)?;
+        self.tracks.get(index)
     }
 
     /// Up to `count` albums of the recently played tracks, most recent first.
     #[must_use]
     pub fn recent_albums(&self, count: usize) -> Vec<&AlbumSummary> {
-        let mut out: Vec<&AlbumSummary> = Vec::new();
+        let mut out: Vec<&AlbumSummary> = Vec::with_capacity(count);
         for track in &self.recent {
             if out.len() >= count {
                 break;
             }
-            let Some(album) = self
-                .albums
-                .albums
-                .iter()
-                .find(|album| album.tracks.contains(&track.id))
-            else {
+            let Some(&album_idx) = self.albums.track_to_album.get(&track.id) else {
+                continue;
+            };
+            let Some(album) = self.albums.albums.get(album_idx) else {
                 continue;
             };
             if !out.iter().any(|seen| seen.key == album.key) {
@@ -200,18 +219,24 @@ impl App {
     /// day number (days since the Unix epoch in production).
     #[must_use]
     pub fn rediscover_albums(&self, count: usize, day: u64) -> Vec<&AlbumSummary> {
-        let mut ranked: Vec<(u64, &AlbumSummary)> = self
-            .albums
-            .albums
-            .iter()
-            .map(|album| (key_hash(&album.key, day), album))
-            .collect();
-        ranked.sort_by_key(|(rank, _)| *rank);
-        ranked
-            .into_iter()
-            .take(count)
-            .map(|(_, album)| album)
-            .collect()
+        if count == 0 || self.albums.albums.is_empty() {
+            return Vec::new();
+        }
+        // Bounded top-K selection: keeps at most `count` items sorted by
+        // `(rank, index)` so we never allocate or full-sort all albums.
+        let mut top: Vec<(u64, usize, &AlbumSummary)> = Vec::with_capacity(count + 1);
+        for (index, album) in self.albums.albums.iter().enumerate() {
+            let rank = key_hash(&album.key, day);
+            if top.len() == count && (rank, index) >= (top[count - 1].0, top[count - 1].1) {
+                continue;
+            }
+            let pos = top.partition_point(|&(r, idx, _)| (r, idx) < (rank, index));
+            top.insert(pos, (rank, index, album));
+            if top.len() > count {
+                top.pop();
+            }
+        }
+        top.into_iter().map(|(_, _, album)| album).collect()
     }
 
     /// Open an album's detail page.
@@ -233,10 +258,20 @@ impl App {
 
     /// Play `key`'s tracks in disc order, starting at `start`.
     pub fn play_album(&mut self, key: &str, start: usize) {
-        let Some(tracks) = self.album(key).map(|album| album.tracks.clone()) else {
+        let Some((album_key, album_title, tracks)) = self
+            .album(key)
+            .map(|album| (album.key.clone(), album.title.clone(), album.tracks.clone()))
+        else {
             return;
         };
-        self.play_collection(tracks, start);
+        self.start_queue(
+            QueueSource::Album {
+                key: album_key,
+                title: album_title,
+            },
+            tracks,
+            start,
+        );
     }
 
     /// Play the favourites in catalogue order, starting at the first.
@@ -247,15 +282,30 @@ impl App {
             .filter(|track| track.favorite)
             .map(|track| track.id)
             .collect();
-        self.play_collection(tracks, 0);
+        self.start_queue(QueueSource::Favorites, tracks, 0);
     }
 
-    /// Replace the queue with a fixed list and start playing `start`.
-    pub fn play_collection(&mut self, tracks: Vec<TrackId>, start: usize) {
+    /// Play the favourites in catalogue order, starting at `track_id`.
+    pub fn play_favorite_track(&mut self, track_id: TrackId) {
+        let tracks: Vec<TrackId> = self
+            .tracks
+            .iter()
+            .filter(|track| track.favorite)
+            .map(|track| track.id)
+            .collect();
+        let Some(start) = tracks.iter().position(|&id| id == track_id) else {
+            return;
+        };
+        self.start_queue(QueueSource::Favorites, tracks, start);
+    }
+
+    /// Replace the active playback queue with `tracks` from `source` and start
+    /// playing `start`.
+    pub(crate) fn start_queue(&mut self, source: QueueSource, tracks: Vec<TrackId>, start: usize) {
         let Some(&track_id) = tracks.get(start) else {
             return;
         };
-        self.queue_source = QueueSource::Collection;
+        self.queue_source = source;
         self.playback_queue = PlaybackQueue::new(tracks, Some(start));
         self.derived.invalidate_queue();
         self.play_track(track_id);

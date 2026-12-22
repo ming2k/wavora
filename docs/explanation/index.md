@@ -1,11 +1,16 @@
-# Explanation
+# Explanations
 
-Conceptual guides explaining Wavora's architecture, identity model, visual
-stage principles, and non-functional design trade-offs.
+Explanation pages describe Wavora's concepts, design rationale, and system
+behavior.
 
-| Page | Purpose |
-| :--- | :--- |
-| [System Architecture](system-architecture.md) | Thread boundaries, audio/WSOLA pipeline, reactive indexing, artwork caching, and presentation gating |
-| [Track Identity](track-identity.md) | Separation between durable `TrackId` and mutable file locations |
-| [Non-Functional Design](nonfunctional-design.md) | Reasoning and trade-offs behind performance, reliability, local-first privacy, and drift guards |
-| [Visual Design](visual-design.md) | Principles behind the full-bleed Visual Stage, bundled themes, and audio-responsive motion |
+- [System Architecture](system-architecture.md) explains the boundaries among
+  interaction, media work, persistence, and rendering.
+- [Track Identity](track-identity.md) explains the separation between a
+  durable track identity and a mutable file location.
+- [Non-Functional Design](nonfunctional-design.md) explains the reasoning
+  and trade-offs behind the performance, reliability, security, and
+  governance requirements.
+- [Visual Design](visual-design.md) explains the principles behind the
+  immersive stage and audio-responsive motion.
+- [UI Design Language](design-language.md) explains the borderless tonal
+  surface system, Gestalt grouping rules, and Z-axis-only elevation shadows.

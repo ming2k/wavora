@@ -23,10 +23,26 @@ impl App {
         self.catalog.path()
     }
 
+    #[must_use]
+    pub fn artwork_cache_dir(&self) -> PathBuf {
+        self.persistence_store.artwork_cache_dir()
+    }
+
+    /// Record the OS-provided BCP-47 locale tag (e.g. from
+    /// `optics_window::system_locale`) and re-resolve the active language when
+    /// following the system locale.
+    pub fn set_system_locale(&mut self, locale: Option<String>) {
+        self.system_locale = locale;
+        self.language = self
+            .config
+            .language
+            .resolve_with_locale(self.system_locale.as_deref());
+    }
+
     pub fn set_language_preference(&mut self, preference: LanguagePreference) {
         if self.config.language != preference {
             self.config.language = preference;
-            self.language = preference.resolve();
+            self.language = preference.resolve_with_locale(self.system_locale.as_deref());
             self.mark_persistence_dirty();
         }
     }
@@ -39,15 +55,7 @@ impl App {
     pub(crate) fn save_persistence(&mut self) {
         self.config.volume = self.volume;
         self.config.playback_mode = self.playback_mode;
-        if self.preset_override.is_none() {
-            self.config.visual_stage.subject.effect = self.visual_stage.subject.effect;
-        }
-        self.config.visual_stage.subject.enabled = self.visual_stage.subject.enabled;
-        self.config.visual_stage.subject.tuning = self.visual_stage.subject.tuning;
-        self.config
-            .visual_stage
-            .ambient
-            .clone_from(&self.visual_stage.ambient);
+        self.config.visual_stage.clone_from(&self.visual_stage);
         self.user_data.normalize();
         let persistent = PersistentApp {
             config: self.config.clone(),

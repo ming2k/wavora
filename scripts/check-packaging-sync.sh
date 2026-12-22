@@ -6,7 +6,7 @@
 # declared list from the .desktop file and compares it against the constant,
 # so a stray edit to either side fails fast, locally and in CI. A Rust
 # integration test (crates/wavora-media/tests/packaging_sync.rs) performs the
-# same check inside `cargo test`; this shell guard additionally runs in CI
+# same check inside `cargo nextest run`; this shell guard additionally runs in CI
 # before any compilation, giving an early, toolchain-free signal.
 set -euo pipefail
 

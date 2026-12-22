@@ -26,11 +26,16 @@ pub(crate) struct LibraryPage {
     presences: Vec<String>,
     /// Files that vanished from disk.
     absences: Vec<String>,
+    /// Directories that vanished from disk (URI prefixes ending in `/`).
+    dir_absences: Vec<String>,
 }
 
 impl LibraryPage {
     pub(crate) fn is_empty(&self) -> bool {
-        self.observations.is_empty() && self.presences.is_empty() && self.absences.is_empty()
+        self.observations.is_empty()
+            && self.presences.is_empty()
+            && self.absences.is_empty()
+            && self.dir_absences.is_empty()
     }
 
     pub(crate) fn push_observation(&mut self, scanned: ScannedTrack) {
@@ -43,6 +48,10 @@ impl LibraryPage {
 
     pub(crate) fn push_absence(&mut self, uri: String) {
         self.absences.push(uri);
+    }
+
+    pub(crate) fn push_dir_absence(&mut self, uri_prefix: String) {
+        self.dir_absences.push(uri_prefix);
     }
 
     /// Applies the page to `app` as one catalog commit.
@@ -67,21 +76,55 @@ impl LibraryPage {
                         .filter_map(|result| match result {
                             Ok(track) => Some(track),
                             Err(error) => {
-                                app.set_toast(format!("Catalog update failed: {error}"), true);
+                                app.set_toast(
+                                    format!(
+                                        "{}: {error}",
+                                        text(app.language, Key::CatalogUpdateFailed)
+                                    ),
+                                    true,
+                                );
                                 None
                             }
                         })
                         .collect();
                     app.apply_written_tracks(written);
                 }
-                Err(error) => app.set_toast(format!("Catalog update failed: {error}"), true),
+                Err(error) => app.set_toast(
+                    format!("{}: {error}", text(app.language, Key::CatalogUpdateFailed)),
+                    true,
+                ),
             }
         }
 
-        if !self.presences.is_empty()
-            && let Err(error) = app.catalog.mark_seen_uris(&self.presences)
-        {
-            app.set_toast(format!("Catalog update failed: {error}"), true);
+        if !self.presences.is_empty() {
+            let restored_outside_scan = app.active_scans == 0
+                && self
+                    .presences
+                    .iter()
+                    .any(|uri| !app.tracks.iter().any(|track| track.uri == *uri));
+            if let Err(error) = app.catalog.mark_seen_uris(&self.presences) {
+                app.set_toast(
+                    format!("{}: {error}", text(app.language, Key::CatalogUpdateFailed)),
+                    true,
+                );
+            } else if restored_outside_scan {
+                app.finish_watched_batch();
+            }
+        }
+
+        let mut removed_ids: Vec<TrackId> = Vec::new();
+        if !self.dir_absences.is_empty() {
+            // In-memory prefix match avoids hitting SQLite when a non-audio
+            // file (e.g. `.part` or `cover.jpg`) is renamed or deleted.
+            for track in &app.tracks {
+                if self
+                    .dir_absences
+                    .iter()
+                    .any(|prefix| track.uri.starts_with(prefix.as_str()))
+                {
+                    removed_ids.push(track.id);
+                }
+            }
         }
 
         if !self.absences.is_empty() {
@@ -90,16 +133,25 @@ impl LibraryPage {
             // number of events.
             match app.catalog.track_ids_for_uris(&self.absences) {
                 Ok(ids) => {
-                    let ids: Vec<TrackId> = ids.into_iter().flatten().collect();
-                    match app.catalog.set_unavailable(&ids) {
-                        Ok(changed) if changed > 0 => app.remove_tracks_by_id(&ids),
-                        Ok(_) => {}
-                        Err(error) => {
-                            app.set_toast(format!("Catalog update failed: {error}"), true);
-                        }
-                    }
+                    removed_ids.extend(ids.into_iter().flatten());
                 }
-                Err(error) => app.set_toast(format!("Catalog update failed: {error}"), true),
+                Err(error) => app.set_toast(
+                    format!("{}: {error}", text(app.language, Key::CatalogUpdateFailed)),
+                    true,
+                ),
+            }
+        }
+
+        if !removed_ids.is_empty() {
+            match app.catalog.set_unavailable(&removed_ids) {
+                Ok(changed) if changed > 0 => app.remove_tracks_by_id(&removed_ids),
+                Ok(_) => {}
+                Err(error) => {
+                    app.set_toast(
+                        format!("{}: {error}", text(app.language, Key::CatalogUpdateFailed)),
+                        true,
+                    );
+                }
             }
         }
     }

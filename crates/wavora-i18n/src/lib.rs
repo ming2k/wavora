@@ -17,11 +17,31 @@ pub enum Language {
     SimplifiedChinese,
 }
 
+impl Language {
+    /// BCP-47 language tag passed to the text shaper for OpenType `locl`
+    /// glyph selection.
+    #[must_use]
+    pub const fn bcp47(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::SimplifiedChinese => "zh-Hans",
+        }
+    }
+}
+
 impl LanguagePreference {
     #[must_use]
     pub fn resolve(self) -> Language {
+        self.resolve_with_locale(None)
+    }
+
+    /// Resolve the active language using an OS-provided BCP-47 locale tag
+    /// (e.g. from `optics_window::system_locale`) when following the system,
+    /// falling back to POSIX environment variables if `system_locale` is `None`.
+    #[must_use]
+    pub fn resolve_with_locale(self, system_locale: Option<&str>) -> Language {
         match self {
-            Self::System => system_language(),
+            Self::System => system_locale.map_or_else(system_language, language_from_locale),
             Self::English => Language::English,
             Self::SimplifiedChinese => Language::SimplifiedChinese,
         }
@@ -60,7 +80,6 @@ pub enum Key {
     Lyrics,
     VisualStage,
     Scanning,
-    LazyVisuals,
     ScanPolicy,
     ScanPolicyStartup,
     ScanPolicyManual,
@@ -82,11 +101,18 @@ pub enum Key {
     LocalLibrary,
     Tracks,
     Albums,
+    AlbumsTitle,
     Artists,
     Import,
     SearchLibrary,
+    ClearSearch,
+    AddAudioFiles,
+    ManageFolders,
     Quit,
     EmptyLibrary,
+    EmptyFavorites,
+    NoMatchingTracks,
+    NoMatchingTracksHint,
     NoRecentTracks,
     Title,
     Artist,
@@ -177,7 +203,9 @@ pub enum Key {
     SupportedFormats,
     UpNext,
     Queue,
+    QueueHistory,
     EmptyQueue,
+    EmptyQueueHistory,
     NothingPlaying,
     AddLocalTrack,
     Volume,
@@ -196,7 +224,9 @@ pub enum Key {
     InvalidFilePath,
     InvalidFolder,
     InvalidFolderPath,
+    AddedTrack,
     AddedTracks,
+    ScanSummarySingular,
     ScanSummary,
     Favorited,
     Unfavorited,
@@ -221,6 +251,17 @@ pub enum Key {
     ShuffleAll,
     PlayFavorites,
     JumpBackIn,
+    ForYou,
+    DailyMix,
+    DailyMixHint,
+    RefreshMix,
+    ContinueListening,
+    MostPlayed,
+    PlayAll,
+    PlaysSuffix,
+    TodaysPicks,
+    GreetingHint,
+    CreateFirstPlaylist,
     Rediscover,
     RediscoverHint,
     AllAlbums,
@@ -239,11 +280,17 @@ pub enum Key {
     StageHint,
     Minutes,
     Play,
+    Pause,
+    PreviousTrack,
+    NextTrack,
     Recent,
     AddMonitoredFolder,
     AddToFavorites,
     RemoveFromFavorites,
     AddToPlaylist,
+    AddedToPlaylist,
+    RemovedFromPlaylist,
+    AlreadyInPlaylist,
     CopyPath,
     PathCopied,
     RemoveFolder,
@@ -256,26 +303,101 @@ pub enum Key {
     GraphicsStack,
     StorageBackend,
     EngineSpecs,
+    Reset,
+    ResetToDefault,
     ResetDefaults,
+    ResetDefaultsDesc,
     DefaultsRestored,
     DefaultVolumeDesc,
     LanguageDesc,
-    LazyVisualsDesc,
     LibrarySectionDesc,
+    ScanningSectionDesc,
+    ScanCadence,
+    ScanCadenceDesc,
+    ManualRescan,
+    ManualRescanDesc,
+    LyricsAndFormats,
+    LyricsAndFormatsDesc,
+    TimedLyricsTitle,
+    TimedLyricsDesc,
+    LyricsCapabilitySyllable,
+    LyricsCapabilityTranslation,
+    AudioDecodersTitle,
+    AudioDecodersDesc,
+    AddFilesShort,
+    AddFolderShort,
     OpenFineTune,
     OpenFineTuneDesc,
     PlaybackModeDesc,
     PlaybackSectionDesc,
     PlaybackSpeed,
     PlaybackSpeedDesc,
+    StretchModeMusic,
+    StretchModeSpeech,
+    StretchModeTape,
     PlaylistDisplayStyle,
     PlaylistDisplayStyleDesc,
-    SettingsAll,
     SettingsLibrary,
     SettingsPlayback,
+    SettingsVfx,
+    SettingsSfx,
     SettingsSystem,
     SystemSectionDesc,
-    VisualsSectionDesc,
+    TrackInfo,
+    Format,
+    Location,
+    Mute,
+    Unmute,
+    WindowTitle,
+    DefaultPlaylistName,
+    CreatePlaylistFailed,
+    DeletePlaylistFailed,
+    UpdatePlaylistFailed,
+    ReorderPlaylistFailed,
+    ReadPlaylistFailed,
+    ReadPlaylistCoversFailed,
+    PlaylistItemMissing,
+    UpdatePlaybackHistoryFailed,
+    ReadPlaybackHistoryFailed,
+    UpdateFavoritesFailed,
+    CatalogScanFailed,
+    CatalogRefreshFailed,
+    CatalogUpdateFailed,
+    LyricsVerifyBindingFailed,
+    EngineAudioSpec,
+    EngineGraphicsSpec,
+    EngineStorageSpec,
+    CollapseLyrics,
+    EnterFullscreen,
+    ExitFullscreen,
+    Equalizer,
+    EffectsOn,
+    EffectsOff,
+    Preamp,
+    StereoWidth,
+    SoftLimiter,
+    ResetEq,
+    EqPresetFlat,
+    EqPresetBassBoost,
+    EqPresetVocal,
+    EqPresetElectronic,
+    EqPresetAcoustic,
+    EqPresetRock,
+    EqPresetClassical,
+    EqPresetLateNight,
+    EqPresetCustom,
+    SfxEqualizerDesc,
+    SfxDynamicsTitle,
+    SfxDynamicsDesc,
+    PreampDesc,
+    StereoWidthDesc,
+    SoftLimiterDesc,
+    SfxTimeStretchTitle,
+    SfxTimeStretchDesc,
+    TimeStretchMode,
+    TimeStretchModeDesc,
+    AvSyncOffset,
+    AvSyncOffsetDesc,
 }
 
 #[must_use]
@@ -292,12 +414,23 @@ const fn english(key: Key) -> &'static str {
         Key::Home => "Home",
         Key::Songs => "Songs",
         Key::Folders => "Folders",
-        Key::Stage => "Stage",
+        Key::Stage => "Visuals",
         Key::VariousArtists => "Various artists",
         Key::QuickActions => "Quick actions",
         Key::ShuffleAll => "Shuffle all",
         Key::PlayFavorites => "Play favorites",
         Key::JumpBackIn => "Jump back in",
+        Key::ForYou => "For you today",
+        Key::DailyMix => "Daily mix",
+        Key::DailyMixHint => "A fixed mix from your library, updated each day",
+        Key::RefreshMix => "Refresh mix",
+        Key::ContinueListening => "Continue listening",
+        Key::MostPlayed => "Most played",
+        Key::PlayAll => "Play all",
+        Key::PlaysSuffix => "plays",
+        Key::TodaysPicks => "Today's picks",
+        Key::GreetingHint => "Put on some music from your library",
+        Key::CreateFirstPlaylist => "Create your first playlist",
         Key::Rediscover => "Rediscover today",
         Key::RediscoverHint => "A fresh pick from your shelves every day",
         Key::AllAlbums => "All albums",
@@ -317,11 +450,17 @@ const fn english(key: Key) -> &'static str {
         Key::StageHint => "Lyrics and visuals, full screen",
         Key::Minutes => "min",
         Key::Play => "Play",
+        Key::Pause => "Pause",
+        Key::PreviousTrack => "Previous",
+        Key::NextTrack => "Next",
         Key::Recent => "Recent",
         Key::AddMonitoredFolder => "Add music folder",
         Key::AddToFavorites => "Add to favorites",
         Key::RemoveFromFavorites => "Remove from favorites",
         Key::AddToPlaylist => "Add to playlist",
+        Key::AddedToPlaylist => "Added to",
+        Key::RemovedFromPlaylist => "Removed from",
+        Key::AlreadyInPlaylist => "Already in playlist",
         Key::CopyPath => "Copy path",
         Key::PathCopied => "Path copied",
         Key::RemoveFolder => "Remove folder",
@@ -334,26 +473,55 @@ const fn english(key: Key) -> &'static str {
         Key::GraphicsStack => "Graphics stack",
         Key::StorageBackend => "Library storage",
         Key::EngineSpecs => "Engine details",
+        Key::Reset => "Reset",
+        Key::ResetToDefault => "Reset to default",
         Key::ResetDefaults => "Reset to defaults",
+        Key::ResetDefaultsDesc => {
+            "Restore volume, playback mode, speed, equalizer, and playlist view to factory defaults."
+        }
         Key::DefaultsRestored => "Defaults restored",
         Key::DefaultVolumeDesc => "Starting volume for new sessions.",
         Key::LanguageDesc => "Interface language or follow the system locale.",
-        Key::LazyVisualsDesc => "Freeze the visual stage while playback is paused.",
         Key::LibrarySectionDesc => "Watched folders, scan cadence, and catalog location.",
-        Key::OpenFineTune => "Fine-tune stage",
-        Key::OpenFineTuneDesc => "Open the live stage controls to adjust effects and lighting.",
+        Key::ScanningSectionDesc => "Keep your local catalog in sync with disk changes.",
+        Key::ScanCadence => "Scan cadence",
+        Key::ScanCadenceDesc => "Automatically reconcile new, retagged, or removed tracks.",
+        Key::ManualRescan => "Manual refresh",
+        Key::ManualRescanDesc => "Re-index watched folders now without restarting Wavora.",
+        Key::LyricsAndFormats => "Lyrics & formats",
+        Key::LyricsAndFormatsDesc => "Local sidecar timed lyrics and built-in audio decoders.",
+        Key::TimedLyricsTitle => "Timed lyrics",
+        Key::TimedLyricsDesc => "Auto-matched beside each track: Track.flac.ttml → Track.ttml",
+        Key::LyricsCapabilitySyllable => "Syllable",
+        Key::LyricsCapabilityTranslation => "Translations",
+        Key::AudioDecodersTitle => "Audio decoders",
+        Key::AudioDecodersDesc => "Built-in lossless and lossy playback with zero external codecs.",
+        Key::AddFilesShort => "Add files",
+        Key::AddFolderShort => "Add folder",
+        Key::OpenFineTune => "Fine-tune visuals",
+        Key::OpenFineTuneDesc => {
+            "Open live visuals controls to adjust backdrop effects and lighting."
+        }
         Key::PlaybackModeDesc => "Order in which tracks advance through the queue.",
         Key::PlaybackSectionDesc => "Volume, playback order, and speed.",
         Key::PlaybackSpeed => "Playback speed",
         Key::PlaybackSpeedDesc => "Adjust listening tempo without changing pitch.",
+        Key::StretchModeMusic => "Music",
+        Key::StretchModeSpeech => "Speech",
+        Key::StretchModeTape => "Tape",
         Key::PlaylistDisplayStyle => "Playlist display",
         Key::PlaylistDisplayStyleDesc => "Show playlists as cover cards or a compact list.",
-        Key::SettingsAll => "All",
         Key::SettingsLibrary => "Library",
         Key::SettingsPlayback => "Playback",
+        Key::SettingsVfx => "VFX",
+        Key::SettingsSfx => "SFX",
         Key::SettingsSystem => "System",
         Key::SystemSectionDesc => "Appearance, language, storage paths, and engine info.",
-        Key::VisualsSectionDesc => "Stage rendering cadence and live visual customization.",
+        Key::TrackInfo => "Track info",
+        Key::Format => "Format",
+        Key::Location => "Location",
+        Key::Mute => "Mute",
+        Key::Unmute => "Unmute",
         Key::AppSubtitle => "LOCAL AUDIO SPACE",
         Key::YourSpace => "Home",
         Key::RecentlyPlayed => "Recently played",
@@ -361,12 +529,11 @@ const fn english(key: Key) -> &'static str {
         Key::Favorites => "Favorites",
         Key::Playlists => "Playlists",
         Key::Lyrics => "Lyrics",
-        Key::VisualStage => "Visual stage",
+        Key::VisualStage => "Visuals",
         Key::Scanning => "Reading media metadata…",
-        Key::LazyVisuals => "Freeze animated background while paused",
         Key::ScanPolicy => "Library scanning",
         Key::ScanPolicyStartup => "On every launch",
-        Key::ScanPolicyManual => "Only when I rescan",
+        Key::ScanPolicyManual => "Manual only",
         Key::RescanLibrary => "Rescan library",
         Key::RescanLibraryHint => {
             "Launches with the saved catalog; rescans reconcile new, retagged, and removed files"
@@ -389,11 +556,18 @@ const fn english(key: Key) -> &'static str {
         Key::LocalLibrary => "Local Library",
         Key::Tracks => "Tracks",
         Key::Albums => "albums",
+        Key::AlbumsTitle => "Albums",
         Key::Artists => "artists",
         Key::Import => "Import",
         Key::SearchLibrary => "Search your library...",
+        Key::ClearSearch => "Clear search",
+        Key::AddAudioFiles => "Add audio files...",
+        Key::ManageFolders => "Manage music folders",
         Key::Quit => "Quit",
         Key::EmptyLibrary => "No playable tracks yet. Add a music folder to get started.",
+        Key::EmptyFavorites => "No favorite tracks yet. Mark songs with a heart to keep them here.",
+        Key::NoMatchingTracks => "No matching tracks",
+        Key::NoMatchingTracksHint => "Try a different title, artist, or album keyword.",
         Key::NoRecentTracks => "Nothing played yet. Your recent tracks will appear here.",
         Key::Title => "Title",
         Key::Artist => "Artist",
@@ -405,9 +579,9 @@ const fn english(key: Key) -> &'static str {
         Key::VisualFootnote => {
             "Driven by 32-band PCM analysis, bass/mid/treble, dBFS loudness, pitch, centroid and onset."
         }
-        Key::VisualPreview => "Audio-reactive stage",
+        Key::VisualPreview => "Audio-reactive visuals",
         Key::VisualControls => "Visual controls",
-        Key::OpenVisualStage => "Open visual stage",
+        Key::OpenVisualStage => "Open visuals",
         Key::Subject => "Subject",
         Key::Ambient => "Ambient",
         Key::SubjectEffects => "Subject layer",
@@ -422,7 +596,7 @@ const fn english(key: Key) -> &'static str {
         Key::MotionAndAudio => "Motion and audio",
         Key::Live => "Live",
         Key::Listening => "Listening to decoded PCM",
-        Key::WaitingForAudio => "Play a track to wake the stage",
+        Key::WaitingForAudio => "Play a track to wake the visuals",
         Key::Loudness => "Loudness",
         Key::Pitch => "Pitch",
         Key::Centroid => "Centroid",
@@ -487,10 +661,12 @@ const fn english(key: Key) -> &'static str {
         Key::CatalogFile => "Music catalog",
         Key::MusicFolders => "Music folders",
         Key::NoMusicFolder => "None added",
-        Key::SupportedFormats => "Built-in: FLAC · MP3 · M4A/AAC · Ogg Vorbis · WAV",
+        Key::SupportedFormats => "Built-in audio decoders",
         Key::UpNext => "Up next",
         Key::Queue => "Queue",
+        Key::QueueHistory => "History",
         Key::EmptyQueue => "The queue is empty",
+        Key::EmptyQueueHistory => "No played tracks in this queue yet",
         Key::NothingPlaying => "Nothing playing",
         Key::AddLocalTrack => "Add a local track to begin",
         Key::Volume => "Volume",
@@ -509,7 +685,9 @@ const fn english(key: Key) -> &'static str {
         Key::InvalidFilePath => "The selected file path could not be read",
         Key::InvalidFolder => "The selected location is not a folder",
         Key::InvalidFolderPath => "The selected folder path could not be read",
+        Key::AddedTrack => "track added",
         Key::AddedTracks => "tracks added",
+        Key::ScanSummarySingular => "file could not be decoded and was skipped",
         Key::ScanSummary => "files could not be decoded and were skipped",
         Key::Favorited => "Added to favorites",
         Key::Unfavorited => "Removed from favorites",
@@ -525,6 +703,56 @@ const fn english(key: Key) -> &'static str {
         Key::ConfirmDeletePlaylist => "Select Delete playlist again to confirm",
         Key::NoPlaylists => "Create a playlist to organize your local music.",
         Key::MissingTrack => "Missing file",
+        Key::WindowTitle => "Wavora",
+        Key::DefaultPlaylistName => "New Playlist",
+        Key::CreatePlaylistFailed => "Could not create playlist",
+        Key::DeletePlaylistFailed => "Could not delete playlist",
+        Key::UpdatePlaylistFailed => "Could not update playlist",
+        Key::ReorderPlaylistFailed => "Could not reorder playlist",
+        Key::ReadPlaylistFailed => "Could not read playlist",
+        Key::ReadPlaylistCoversFailed => "Could not read playlist covers",
+        Key::PlaylistItemMissing => "This playlist item is missing from the library",
+        Key::UpdatePlaybackHistoryFailed => "Could not update playback history",
+        Key::ReadPlaybackHistoryFailed => "Could not read playback history",
+        Key::UpdateFavoritesFailed => "Could not update favorites",
+        Key::CatalogScanFailed => "Catalog scan failed",
+        Key::CatalogRefreshFailed => "Catalog refresh failed",
+        Key::CatalogUpdateFailed => "Catalog update failed",
+        Key::LyricsVerifyBindingFailed => "Could not verify media binding",
+        Key::EngineAudioSpec => "Symphonia (FLAC, MP3, WAV, ALAC, OGG, AAC)",
+        Key::EngineGraphicsSpec => "Optics (window · immediate UI · GFX canvas)",
+        Key::EngineStorageSpec => "SQLite catalog · atomic JSON state",
+        Key::CollapseLyrics => "Collapse",
+        Key::EnterFullscreen => "Fullscreen (F11)",
+        Key::ExitFullscreen => "Exit fullscreen (F11)",
+        Key::Equalizer => "Equalizer & Effects",
+        Key::EffectsOn => "On",
+        Key::EffectsOff => "Off",
+        Key::Preamp => "Preamp",
+        Key::StereoWidth => "Stereo width",
+        Key::SoftLimiter => "Limiter",
+        Key::ResetEq => "Reset equalizer",
+        Key::EqPresetFlat => "Flat",
+        Key::EqPresetBassBoost => "Bass",
+        Key::EqPresetVocal => "Vocal",
+        Key::EqPresetElectronic => "Electronic",
+        Key::EqPresetAcoustic => "Acoustic",
+        Key::EqPresetRock => "Rock",
+        Key::EqPresetClassical => "Classical",
+        Key::EqPresetLateNight => "Late Night",
+        Key::EqPresetCustom => "Custom",
+        Key::SfxEqualizerDesc => "10-band octave graphic equalizer with live frequency response.",
+        Key::SfxDynamicsTitle => "Soundstage & Dynamics",
+        Key::SfxDynamicsDesc => "Shape headroom, stereo width, and peak protection across the DSP chain.",
+        Key::PreampDesc => "Input gain before the equalizer filter bank to preserve headroom.",
+        Key::StereoWidthDesc => "Mid/Side stereo image from mono (0%) to widened soundstage (200%).",
+        Key::SoftLimiterDesc => "Transparent soft-knee peak limiter above −0.9 dBFS to prevent clipping.",
+        Key::SfxTimeStretchTitle => "Time-Stretch Engine",
+        Key::SfxTimeStretchDesc => "Choose how pitch and transients behave when changing playback speed.",
+        Key::TimeStretchMode => "Stretch algorithm",
+        Key::TimeStretchModeDesc => "Music preserves harmonics, Speech sharpens voice, Tape links pitch to speed.",
+        Key::AvSyncOffset => "VFX Timing Offset",
+        Key::AvSyncOffsetDesc => "Automatically detects active audio output latency; add -400..+600 ms relative VFX & lyrics trim (positive delays, negative advances).",
     }
 }
 
@@ -534,12 +762,23 @@ const fn chinese(key: Key) -> &'static str {
         Key::Home => "首页",
         Key::Songs => "歌曲",
         Key::Folders => "文件夹",
-        Key::Stage => "舞台",
+        Key::Stage => "律动背景",
         Key::VariousArtists => "群星",
         Key::QuickActions => "常用功能",
         Key::ShuffleAll => "随机播放全部",
         Key::PlayFavorites => "播放喜欢",
         Key::JumpBackIn => "最近常听",
+        Key::ForYou => "今日为你推荐",
+        Key::DailyMix => "每日推荐",
+        Key::DailyMixHint => "按日固定的本地精选，每天换一批",
+        Key::RefreshMix => "换一批",
+        Key::ContinueListening => "继续上次",
+        Key::MostPlayed => "最常听",
+        Key::PlayAll => "播放全部",
+        Key::PlaysSuffix => "次",
+        Key::TodaysPicks => "今日精选",
+        Key::GreetingHint => "来点本地音乐提提神吧",
+        Key::CreateFirstPlaylist => "新建第一个歌单",
         Key::Rediscover => "今日重温",
         Key::RediscoverHint => "每天从你的收藏里挑一些",
         Key::AllAlbums => "全部专辑",
@@ -560,11 +799,17 @@ const fn chinese(key: Key) -> &'static str {
         Key::StageHint => "歌词与视觉，全屏沉浸",
         Key::Minutes => "分钟",
         Key::Play => "播放",
+        Key::Pause => "暂停",
+        Key::PreviousTrack => "上一首",
+        Key::NextTrack => "下一首",
         Key::Recent => "最近播放",
         Key::AddMonitoredFolder => "添加音乐文件夹",
         Key::AddToFavorites => "添加到喜欢",
         Key::RemoveFromFavorites => "取消喜欢",
         Key::AddToPlaylist => "添加到歌单",
+        Key::AddedToPlaylist => "已添加到",
+        Key::RemovedFromPlaylist => "已移出",
+        Key::AlreadyInPlaylist => "已在歌单中",
         Key::CopyPath => "复制路径",
         Key::PathCopied => "已复制路径",
         Key::RemoveFolder => "移除文件夹",
@@ -577,26 +822,51 @@ const fn chinese(key: Key) -> &'static str {
         Key::GraphicsStack => "图形栈",
         Key::StorageBackend => "曲库存储",
         Key::EngineSpecs => "引擎信息",
+        Key::Reset => "重置",
+        Key::ResetToDefault => "恢复默认值",
         Key::ResetDefaults => "恢复默认设置",
+        Key::ResetDefaultsDesc => "将音量、播放模式、倍速、均衡器及歌单视图恢复为初始默认配置。",
         Key::DefaultsRestored => "已恢复默认设置",
         Key::DefaultVolumeDesc => "新会话启动时的默认音量。",
         Key::LanguageDesc => "界面显示语言，或跟随系统区域设置。",
-        Key::LazyVisualsDesc => "暂停播放时冻结视觉舞台以节省资源。",
         Key::LibrarySectionDesc => "监听文件夹、扫描策略与曲库位置。",
-        Key::OpenFineTune => "精调视觉舞台",
-        Key::OpenFineTuneDesc => "打开实时舞台面板，微调特效与灯光。",
+        Key::ScanningSectionDesc => "让本地曲库与磁盘变更保持同步。",
+        Key::ScanCadence => "扫描时机",
+        Key::ScanCadenceDesc => "自动同步新增、改标签或已移除的曲目。",
+        Key::ManualRescan => "手动刷新",
+        Key::ManualRescanDesc => "立即重新索引监听文件夹，无需重启应用。",
+        Key::LyricsAndFormats => "歌词与格式",
+        Key::LyricsAndFormatsDesc => "本地伴生逐字歌词规范与内置音频解码器。",
+        Key::TimedLyricsTitle => "逐字歌词",
+        Key::TimedLyricsDesc => "自动匹配音频同目录伴生文件：歌曲.flac.ttml → 歌曲.ttml",
+        Key::LyricsCapabilitySyllable => "逐字时间轴",
+        Key::LyricsCapabilityTranslation => "双语翻译",
+        Key::AudioDecodersTitle => "音频解码器",
+        Key::AudioDecodersDesc => "内置无损与有损解码器，无需额外安装编解码包。",
+        Key::AddFilesShort => "添加文件",
+        Key::AddFolderShort => "添加文件夹",
+        Key::OpenFineTune => "调校律动背景",
+        Key::OpenFineTuneDesc => "打开实时律动面板，微调背景特效与灯光。",
         Key::PlaybackModeDesc => "播放队列中曲目的切换顺序。",
         Key::PlaybackSectionDesc => "音量、播放模式与播放速度。",
         Key::PlaybackSpeed => "播放速度",
         Key::PlaybackSpeedDesc => "调整聆听倍速。",
+        Key::StretchModeMusic => "音乐",
+        Key::StretchModeSpeech => "人声",
+        Key::StretchModeTape => "磁带",
         Key::PlaylistDisplayStyle => "歌单视图",
         Key::PlaylistDisplayStyleDesc => "以封面卡片或紧凑列表展示歌单。",
-        Key::SettingsAll => "全部",
         Key::SettingsLibrary => "音乐库",
         Key::SettingsPlayback => "播放",
+        Key::SettingsVfx => "视效",
+        Key::SettingsSfx => "音效",
         Key::SettingsSystem => "系统",
         Key::SystemSectionDesc => "外观、语言、存储路径与引擎详情。",
-        Key::VisualsSectionDesc => "舞台渲染策略与实时视觉定制。",
+        Key::TrackInfo => "歌曲信息",
+        Key::Format => "格式",
+        Key::Location => "位置",
+        Key::Mute => "静音",
+        Key::Unmute => "取消静音",
         Key::AppSubtitle => "本地声场",
         Key::YourSpace => "首页",
         Key::RecentlyPlayed => "最近播放",
@@ -604,12 +874,11 @@ const fn chinese(key: Key) -> &'static str {
         Key::Favorites => "我喜欢",
         Key::Playlists => "歌单",
         Key::Lyrics => "歌词",
-        Key::VisualStage => "视觉舞台",
+        Key::VisualStage => "律动背景",
         Key::Scanning => "正在读取媒体信息…",
-        Key::LazyVisuals => "暂停时冻结动态背景",
         Key::ScanPolicy => "音乐库扫描",
         Key::ScanPolicyStartup => "每次启动时",
-        Key::ScanPolicyManual => "仅手动刷新时",
+        Key::ScanPolicyManual => "仅手动刷新",
         Key::RescanLibrary => "重新扫描音乐库",
         Key::RescanLibraryHint => "启动直接使用已存目录；重新扫描会整理新增、改标签与移除的文件",
         Key::Search => "搜索音乐",
@@ -627,11 +896,18 @@ const fn chinese(key: Key) -> &'static str {
         Key::LocalLibrary => "本地音乐库",
         Key::Tracks => "首曲目",
         Key::Albums => "张专辑",
+        Key::AlbumsTitle => "专辑",
         Key::Artists => "位艺人",
         Key::Import => "导入",
         Key::SearchLibrary => "搜索你的音乐库…",
+        Key::ClearSearch => "清除搜索",
+        Key::AddAudioFiles => "添加音频文件…",
+        Key::ManageFolders => "管理音乐文件夹",
         Key::Quit => "退出",
         Key::EmptyLibrary => "还没有可播放的曲目。添加音乐文件夹即可开始。",
+        Key::EmptyFavorites => "还没有喜欢的曲目。点击红心即可把常听歌曲收藏到这里。",
+        Key::NoMatchingTracks => "没有匹配的曲目",
+        Key::NoMatchingTracksHint => "换一个歌名、艺人或专辑关键词试试。",
         Key::NoRecentTracks => "还没有播放记录，播放过的曲目会出现在这里。",
         Key::Title => "标题",
         Key::Artist => "艺人",
@@ -641,9 +917,9 @@ const fn chinese(key: Key) -> &'static str {
         Key::VisualFootnote => {
             "由 32 段 PCM 频谱、低中高频、dBFS 响度、音高、频谱质心与瞬态共同驱动。"
         }
-        Key::VisualPreview => "音频响应舞台",
+        Key::VisualPreview => "音频律动背景",
         Key::VisualControls => "视觉控制",
-        Key::OpenVisualStage => "打开视觉舞台",
+        Key::OpenVisualStage => "打开律动背景",
         Key::Subject => "主体",
         Key::Ambient => "环境光",
         Key::SubjectEffects => "主体图层",
@@ -658,7 +934,7 @@ const fn chinese(key: Key) -> &'static str {
         Key::MotionAndAudio => "运动与音频",
         Key::Live => "实时",
         Key::Listening => "正在解析 PCM 音频",
-        Key::WaitingForAudio => "播放音乐，唤醒舞台",
+        Key::WaitingForAudio => "播放音乐，唤醒律动",
         Key::Loudness => "响度",
         Key::Pitch => "音高",
         Key::Centroid => "频谱质心",
@@ -722,10 +998,12 @@ const fn chinese(key: Key) -> &'static str {
         Key::CatalogFile => "音乐目录数据库",
         Key::MusicFolders => "音乐文件夹",
         Key::NoMusicFolder => "尚未添加",
-        Key::SupportedFormats => "内置支持：FLAC · MP3 · M4A/AAC · Ogg Vorbis · WAV",
+        Key::SupportedFormats => "内置音频解码器",
         Key::UpNext => "接下来播放",
         Key::Queue => "队列",
+        Key::QueueHistory => "历史记录",
         Key::EmptyQueue => "队列为空",
+        Key::EmptyQueueHistory => "当前队列暂无播放历史",
         Key::NothingPlaying => "没有正在播放的音乐",
         Key::AddLocalTrack => "添加本地曲目开始",
         Key::Volume => "音量",
@@ -744,8 +1022,8 @@ const fn chinese(key: Key) -> &'static str {
         Key::InvalidFilePath => "无法读取所选文件路径",
         Key::InvalidFolder => "所选位置不是文件夹",
         Key::InvalidFolderPath => "无法读取所选文件夹路径",
-        Key::AddedTracks => "首曲目已加入",
-        Key::ScanSummary => "个文件无法解码，已跳过",
+        Key::AddedTrack | Key::AddedTracks => "首曲目已加入",
+        Key::ScanSummarySingular | Key::ScanSummary => "个文件无法解码，已跳过",
         Key::Favorited => "已收藏",
         Key::Unfavorited => "已取消收藏",
         Key::NewPlaylist => "新歌单名称",
@@ -760,269 +1038,76 @@ const fn chinese(key: Key) -> &'static str {
         Key::ConfirmDeletePlaylist => "再次选择“删除歌单”以确认",
         Key::NoPlaylists => "创建一个歌单，整理你的本地音乐。",
         Key::MissingTrack => "文件已丢失",
+        Key::WindowTitle => "Wavora",
+        Key::DefaultPlaylistName => "新建歌单",
+        Key::CreatePlaylistFailed => "无法创建歌单",
+        Key::DeletePlaylistFailed => "无法删除歌单",
+        Key::UpdatePlaylistFailed => "无法更新歌单",
+        Key::ReorderPlaylistFailed => "无法调整歌单顺序",
+        Key::ReadPlaylistFailed => "无法读取歌单",
+        Key::ReadPlaylistCoversFailed => "无法读取歌单封面",
+        Key::PlaylistItemMissing => "该歌单曲目已不在音乐库中",
+        Key::UpdatePlaybackHistoryFailed => "无法更新播放历史",
+        Key::ReadPlaybackHistoryFailed => "无法读取播放历史",
+        Key::UpdateFavoritesFailed => "无法更新喜欢列表",
+        Key::CatalogScanFailed => "曲库扫描失败",
+        Key::CatalogRefreshFailed => "曲库刷新失败",
+        Key::CatalogUpdateFailed => "曲库更新失败",
+        Key::LyricsVerifyBindingFailed => "无法校验媒体绑定",
+        Key::EngineAudioSpec => "Symphonia（FLAC · MP3 · WAV · ALAC · OGG · AAC）",
+        Key::EngineGraphicsSpec => "Optics（原生窗口 · 即时 UI · GFX 画布）",
+        Key::EngineStorageSpec => "SQLite 曲库目录 · 原子 JSON 状态",
+        Key::CollapseLyrics => "收起歌词页",
+        Key::EnterFullscreen => "全屏播放 (F11)",
+        Key::ExitFullscreen => "退出全屏 (F11)",
+        Key::Equalizer => "均衡器与音效",
+        Key::EffectsOn => "开启",
+        Key::EffectsOff => "关闭",
+        Key::Preamp => "前级增益",
+        Key::StereoWidth => "声场宽度",
+        Key::SoftLimiter => "防削波限幅",
+        Key::ResetEq => "重置均衡器",
+        Key::EqPresetFlat => "平直",
+        Key::EqPresetBassBoost => "低音",
+        Key::EqPresetVocal => "人声",
+        Key::EqPresetElectronic => "电子",
+        Key::EqPresetAcoustic => "原声",
+        Key::EqPresetRock => "摇滚",
+        Key::EqPresetClassical => "古典",
+        Key::EqPresetLateNight => "深夜",
+        Key::EqPresetCustom => "自定义",
+        Key::SfxEqualizerDesc => "10 段倍频程图示均衡器与实时频响曲线。",
+        Key::SfxDynamicsTitle => "声场与动态",
+        Key::SfxDynamicsDesc => "调节前级余量、立体声宽与峰值保护，塑造整体听感。",
+        Key::PreampDesc => "均衡器滤波前输入增益，大幅提升频段时可预留动态余量。",
+        Key::StereoWidthDesc => "Mid/Side 立体声像宽度，支持单声道 (0%) 到拓宽声场 (200%)。",
+        Key::SoftLimiterDesc => "−0.9 dBFS 以上透明软拐点限幅，防止数字削波失真。",
+        Key::SfxTimeStretchTitle => "变速处理引擎",
+        Key::SfxTimeStretchDesc => "选择倍速播放时音频音高与瞬态的实时处理方式。",
+        Key::TimeStretchMode => "变速算法",
+        Key::TimeStretchModeDesc => "音乐保留谐波，人声强化清晰度，磁带模式随速度同步变调。",
+        Key::AvSyncOffset => "视觉时序偏移",
+        Key::AvSyncOffsetDesc => "自动识别外放协议并补偿基础延迟；可在此基础上追加 -400..+600 ms 视觉与歌词偏移（正值延后，负值提前）。",
     }
 }
 
-/// Localized display copy for a built-in subject effect.
-///
-/// Visual rendering deliberately stays language-neutral; UI copy lives here
-/// so switching languages never leaves a half-translated preset row behind.
+/// The bundled shader is localized here. External packs supply their own copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VisualPresetText {
+pub struct VisualThemeText {
     pub name: &'static str,
     pub subtitle: &'static str,
-    pub response: &'static str,
 }
 
 #[must_use]
-#[allow(clippy::too_many_lines)]
-pub const fn visual_preset_text(language: Language, index: usize) -> VisualPresetText {
+pub const fn builtin_theme_text(language: Language) -> VisualThemeText {
     match language {
-        Language::English => match index {
-            0 => VisualPresetText {
-                name: "Particle Veil",
-                subtitle: "A folded particle fabric",
-                response: "Pitch · mids · spectral centroid",
-            },
-            1 => VisualPresetText {
-                name: "Pulse Tunnel",
-                subtitle: "A low-frequency depth tunnel",
-                response: "Bass · transients · loudness",
-            },
-            2 => VisualPresetText {
-                name: "Orbital Core",
-                subtitle: "Frequency in orbit",
-                response: "Dominant frequency · treble · energy",
-            },
-            3 => VisualPresetText {
-                name: "Spectral Void",
-                subtitle: "A transient eclipse",
-                response: "Spectrum · peak · transients",
-            },
-            4 => VisualPresetText {
-                name: "Vinyl Halo",
-                subtitle: "Loudness etched into grooves",
-                response: "Loudness · bass · spectrum",
-            },
-            5 => VisualPresetText {
-                name: "Star River",
-                subtitle: "A three-band flow field",
-                response: "Bass · mids · treble",
-            },
-            6 => VisualPresetText {
-                name: "Prism Ribbons",
-                subtitle: "Layered spectrum ribbons in depth",
-                response: "Spectrum · energy · centroid",
-            },
-            7 => VisualPresetText {
-                name: "Luminous Bloom",
-                subtitle: "A radial flower of sound",
-                response: "Spectrum · pitch · transients",
-            },
-            8 => VisualPresetText {
-                name: "Ripple Field",
-                subtitle: "A point surface carrying concentric waves",
-                response: "Spectrum · transients · energy",
-            },
-            9 => VisualPresetText {
-                name: "Particle Terrain",
-                subtitle: "A glowing landscape of travelling ridges",
-                response: "Spectrum · bass · energy",
-            },
-            _ => VisualPresetText {
-                name: "Cover Relief",
-                subtitle: "Album artwork fragmented across rising columns",
-                response: "Artwork · spectrum · bass · transients",
-            },
+        Language::English => VisualThemeText {
+            name: "Chroma Wave",
+            subtitle: "Classic cosine shader driven by music",
         },
-        Language::SimplifiedChinese => match index {
-            0 => VisualPresetText {
-                name: "粒子帷幕",
-                subtitle: "折叠的粒子织面",
-                response: "音高 · 中频 · 频谱质心",
-            },
-            1 => VisualPresetText {
-                name: "脉冲隧道",
-                subtitle: "低频塑造纵深",
-                response: "低频 · 瞬态 · 响度",
-            },
-            2 => VisualPresetText {
-                name: "轨道核心",
-                subtitle: "让频率进入轨道",
-                response: "主频 · 高频 · 能量",
-            },
-            3 => VisualPresetText {
-                name: "频谱虚空",
-                subtitle: "瞬态掠过日蚀",
-                response: "频谱 · 峰值 · 瞬态",
-            },
-            4 => VisualPresetText {
-                name: "黑胶光环",
-                subtitle: "把响度刻进声槽",
-                response: "响度 · 低频 · 频谱",
-            },
-            5 => VisualPresetText {
-                name: "星河",
-                subtitle: "三频交织的流场",
-                response: "低频 · 中频 · 高频",
-            },
-            6 => VisualPresetText {
-                name: "棱镜飘带",
-                subtitle: "层叠在纵深中的频谱飘带",
-                response: "频谱 · 能量 · 频谱质心",
-            },
-            7 => VisualPresetText {
-                name: "流光花",
-                subtitle: "由声音绽放的径向花朵",
-                response: "频谱 · 音高 · 瞬态",
-            },
-            8 => VisualPresetText {
-                name: "涟漪场",
-                subtitle: "同心波掠过粒子曲面",
-                response: "频谱 · 瞬态 · 能量",
-            },
-            9 => VisualPresetText {
-                name: "粒子地形",
-                subtitle: "发光山脊持续穿行",
-                response: "频谱 · 低频 · 能量",
-            },
-            _ => VisualPresetText {
-                name: "封面浮雕",
-                subtitle: "完整封面分散投影在起伏柱阵上",
-                response: "封面 · 频谱 · 低频 · 瞬态",
-            },
-        },
-    }
-}
-
-/// User-facing copy for a bundled visual theme.
-#[must_use]
-#[allow(clippy::too_many_lines)]
-pub const fn visual_theme_text(language: Language, index: usize) -> VisualPresetText {
-    match language {
-        Language::English => match index {
-            0 => VisualPresetText {
-                name: "Clear Night",
-                subtitle: "A pure drifting starfield",
-                response: "A few stars swell with the bass",
-            },
-            1 => VisualPresetText {
-                name: "Veil",
-                subtitle: "Folded particles under a teal light",
-                response: "Pitch · mids · spectral centroid",
-            },
-            2 => VisualPresetText {
-                name: "Ember Tunnel",
-                subtitle: "A warm tunnel of low-frequency depth",
-                response: "Bass · transients · loudness",
-            },
-            3 => VisualPresetText {
-                name: "Orbit",
-                subtitle: "Frequency in orbit over an ocean wash",
-                response: "Dominant frequency · treble · energy",
-            },
-            4 => VisualPresetText {
-                name: "Void",
-                subtitle: "A transient eclipse in violet",
-                response: "Spectrum · peak · transients",
-            },
-            5 => VisualPresetText {
-                name: "Vinyl",
-                subtitle: "Loudness etched into golden grooves",
-                response: "Loudness · bass · spectrum",
-            },
-            6 => VisualPresetText {
-                name: "Star River",
-                subtitle: "A three-band flow over night haze",
-                response: "Bass · mids · treble",
-            },
-            7 => VisualPresetText {
-                name: "Prism",
-                subtitle: "Spectrum ribbons blooming magenta",
-                response: "Spectrum · energy · centroid",
-            },
-            8 => VisualPresetText {
-                name: "Bloom",
-                subtitle: "A radial flower of sound",
-                response: "Spectrum · pitch · transients",
-            },
-            9 => VisualPresetText {
-                name: "Ripple",
-                subtitle: "Concentric waves on a silver field",
-                response: "Spectrum · transients · energy",
-            },
-            10 => VisualPresetText {
-                name: "Terrain",
-                subtitle: "Sunset ridges of travelling particles",
-                response: "Spectrum · pitch · energy",
-            },
-            _ => VisualPresetText {
-                name: "Cover Relief",
-                subtitle: "The artwork carried into the stage",
-                response: "Spectrum · bass · artwork",
-            },
-        },
-        Language::SimplifiedChinese => match index {
-            0 => VisualPresetText {
-                name: "静夜",
-                subtitle: "纯粹流动的星光",
-                response: "少数星辰随低音明灭",
-            },
-            1 => VisualPresetText {
-                name: "薄纱",
-                subtitle: "青色光晕下的粒子褶皱",
-                response: "音高 · 中频 · 频谱质心",
-            },
-            2 => VisualPresetText {
-                name: "余烬隧道",
-                subtitle: "暖色低频深度隧道",
-                response: "低音 · 瞬态 · 响度",
-            },
-            3 => VisualPresetText {
-                name: "轨道",
-                subtitle: "海洋光晕中的频率轨道",
-                response: "主频 · 高频 · 能量",
-            },
-            4 => VisualPresetText {
-                name: "虚空",
-                subtitle: "紫色瞬态食相",
-                response: "频谱 · 峰值 · 瞬态",
-            },
-            5 => VisualPresetText {
-                name: "黑胶",
-                subtitle: "刻入金色纹路的响度",
-                response: "响度 · 低音 · 频谱",
-            },
-            6 => VisualPresetText {
-                name: "星河",
-                subtitle: "夜霭之上的三段流场",
-                response: "低音 · 中频 · 高频",
-            },
-            7 => VisualPresetText {
-                name: "棱镜",
-                subtitle: "品红绽放的频谱缎带",
-                response: "频谱 · 能量 · 质心",
-            },
-            8 => VisualPresetText {
-                name: "绽放",
-                subtitle: "声音的花冠",
-                response: "频谱 · 音高 · 瞬态",
-            },
-            9 => VisualPresetText {
-                name: "涟漪",
-                subtitle: "银色场上的同心波",
-                response: "频谱 · 瞬态 · 能量",
-            },
-            10 => VisualPresetText {
-                name: "地形",
-                subtitle: "落日余烬般的粒子山脊",
-                response: "频谱 · 音高 · 能量",
-            },
-            _ => VisualPresetText {
-                name: "封面浮雕",
-                subtitle: "把封面带进舞台",
-                response: "频谱 · 低音 · 封面",
-            },
+        Language::SimplifiedChinese => VisualThemeText {
+            name: "流光渐变",
+            subtitle: "随音乐三要素律动的经典余弦着色器",
         },
     }
 }
@@ -1065,6 +1150,25 @@ mod tests {
             Key::ScanPolicyManual,
             Key::RescanLibrary,
             Key::RescanLibraryHint,
+            Key::ScanningSectionDesc,
+            Key::ScanCadence,
+            Key::ScanCadenceDesc,
+            Key::ManualRescan,
+            Key::ManualRescanDesc,
+            Key::LyricsAndFormats,
+            Key::LyricsAndFormatsDesc,
+            Key::TimedLyricsTitle,
+            Key::TimedLyricsDesc,
+            Key::LyricsCapabilitySyllable,
+            Key::LyricsCapabilityTranslation,
+            Key::AudioDecodersTitle,
+            Key::AudioDecodersDesc,
+            Key::AddFilesShort,
+            Key::AddFolderShort,
+            Key::AddedTrack,
+            Key::AddedTracks,
+            Key::ScanSummarySingular,
+            Key::ScanSummary,
         ] {
             let english = text(Language::English, key);
             let chinese = text(Language::SimplifiedChinese, key);
@@ -1075,26 +1179,119 @@ mod tests {
     }
 
     #[test]
-    fn visual_presets_are_fully_localized() {
-        for index in 0..11 {
-            let english = visual_preset_text(Language::English, index);
-            assert!(
-                !english
-                    .name
-                    .chars()
-                    .chain(english.subtitle.chars())
-                    .chain(english.response.chars())
-                    .any(|character| ('\u{4e00}'..='\u{9fff}').contains(&character))
-            );
-            let chinese = visual_preset_text(Language::SimplifiedChinese, index);
-            assert!(
-                chinese
-                    .name
-                    .chars()
-                    .chain(chinese.subtitle.chars())
-                    .chain(chinese.response.chars())
-                    .any(|character| ('\u{4e00}'..='\u{9fff}').contains(&character))
-            );
+    fn bcp47_and_resolve_with_locale() {
+        assert_eq!(Language::English.bcp47(), "en");
+        assert_eq!(Language::SimplifiedChinese.bcp47(), "zh-Hans");
+        assert_eq!(
+            LanguagePreference::System.resolve_with_locale(Some("zh-CN")),
+            Language::SimplifiedChinese
+        );
+        assert_eq!(
+            LanguagePreference::System.resolve_with_locale(Some("en-US")),
+            Language::English
+        );
+        assert_eq!(
+            LanguagePreference::English.resolve_with_locale(Some("zh-CN")),
+            Language::English
+        );
+    }
+
+    #[test]
+    fn window_title_is_brand_name() {
+        assert_eq!(text(Language::English, Key::WindowTitle), "Wavora");
+        assert_eq!(
+            text(Language::SimplifiedChinese, Key::WindowTitle),
+            "Wavora"
+        );
+    }
+
+    #[test]
+    fn error_and_engine_strings_are_localized_in_both_languages() {
+        for key in [
+            Key::DefaultPlaylistName,
+            Key::CreatePlaylistFailed,
+            Key::DeletePlaylistFailed,
+            Key::UpdatePlaylistFailed,
+            Key::ReorderPlaylistFailed,
+            Key::ReadPlaylistFailed,
+            Key::ReadPlaylistCoversFailed,
+            Key::PlaylistItemMissing,
+            Key::UpdatePlaybackHistoryFailed,
+            Key::ReadPlaybackHistoryFailed,
+            Key::UpdateFavoritesFailed,
+            Key::CatalogScanFailed,
+            Key::CatalogRefreshFailed,
+            Key::CatalogUpdateFailed,
+            Key::LyricsVerifyBindingFailed,
+            Key::EngineAudioSpec,
+            Key::EngineGraphicsSpec,
+            Key::EngineStorageSpec,
+        ] {
+            let english = text(Language::English, key);
+            let chinese = text(Language::SimplifiedChinese, key);
+            assert!(!english.is_empty(), "{key:?} missing English text");
+            assert!(!chinese.is_empty(), "{key:?} missing Chinese text");
+            assert_ne!(english, chinese, "{key:?} looks untranslated");
+        }
+    }
+
+    #[test]
+    fn builtin_theme_is_localized() {
+        let english = builtin_theme_text(Language::English);
+        let chinese = builtin_theme_text(Language::SimplifiedChinese);
+        for (en, zh) in [
+            (english.name, chinese.name),
+            (english.subtitle, chinese.subtitle),
+        ] {
+            assert!(!en.is_empty() && !zh.is_empty());
+            assert!(!en.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)));
+            assert!(zh.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)));
+        }
+    }
+
+    #[test]
+    fn equalizer_strings_are_localized_in_both_languages() {
+        for key in [
+            Key::Equalizer,
+            Key::EffectsOn,
+            Key::EffectsOff,
+            Key::Preamp,
+            Key::StereoWidth,
+            Key::SoftLimiter,
+            Key::Reset,
+            Key::ResetToDefault,
+            Key::ResetEq,
+            Key::ResetDefaults,
+            Key::ResetDefaultsDesc,
+            Key::EqPresetFlat,
+            Key::EqPresetBassBoost,
+            Key::EqPresetVocal,
+            Key::EqPresetElectronic,
+            Key::EqPresetAcoustic,
+            Key::EqPresetRock,
+            Key::EqPresetClassical,
+            Key::EqPresetLateNight,
+            Key::EqPresetCustom,
+            Key::SettingsVfx,
+            Key::SettingsSfx,
+            Key::SfxEqualizerDesc,
+            Key::SfxDynamicsTitle,
+            Key::SfxDynamicsDesc,
+            Key::PreampDesc,
+            Key::StereoWidthDesc,
+            Key::SoftLimiterDesc,
+            Key::SfxTimeStretchTitle,
+            Key::SfxTimeStretchDesc,
+            Key::TimeStretchMode,
+            Key::TimeStretchModeDesc,
+            Key::AvSyncOffset,
+            Key::AvSyncOffsetDesc,
+        ] {
+            let english = text(Language::English, key);
+            let chinese = text(Language::SimplifiedChinese, key);
+            assert!(!english.is_empty(), "{key:?} missing English text");
+            assert!(!chinese.is_empty(), "{key:?} missing Chinese text");
+            assert_ne!(english, chinese, "{key:?} looks untranslated");
         }
     }
 }

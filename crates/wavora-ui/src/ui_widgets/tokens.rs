@@ -52,6 +52,7 @@ pub mod type_scale {
 
 /// Icon box sizes in logical pixels (the glyph grid is 24 units).
 pub mod icon {
+    pub const XS: f32 = 12.0;
     pub const SM: f32 = 16.0;
     pub const MD: f32 = 18.0;
     pub const LG: f32 = 20.0;
@@ -60,6 +61,8 @@ pub mod icon {
 
 /// Control heights in logical pixels.
 pub mod control {
+    /// Micro pill buttons and inline utility actions.
+    pub const XS: f32 = 24.0;
     /// Compact icon buttons and chips.
     pub const SM: f32 = 32.0;
     /// Default buttons, fields and list rows.

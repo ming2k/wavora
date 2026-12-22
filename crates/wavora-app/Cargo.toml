@@ -9,7 +9,7 @@ description = "Headless application state and business logic for Wavora"
 
 [dependencies]
 crossbeam-channel.workspace = true
-directories = "6.0.0"
+directories.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -36,3 +36,6 @@ cast_precision_loss = "allow"
 must_use_candidate = "allow"
 missing_errors_doc = "allow"
 implicit_hasher = "allow"
+
+[dev-dependencies]
+tempfile = "3"

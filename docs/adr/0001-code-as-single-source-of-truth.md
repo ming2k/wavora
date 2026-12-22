@@ -41,7 +41,7 @@ the only thing that kept them aligned, and it failed exactly as expected.
 2. Every surface that must agree with those constants is either derived
    from them or fails the build on disagreement:
    - `crates/wavora-media/tests/packaging_sync.rs` (runs under
-     `cargo test`);
+     `cargo nextest run`);
    - `scripts/check-packaging-sync.sh` (compile-free, CI + pre-commit);
    - `scripts/check-nfr-sync.sh` for numeric NFR anchors in
      `docs/reference/nonfunctional.md` (CI + pre-commit).

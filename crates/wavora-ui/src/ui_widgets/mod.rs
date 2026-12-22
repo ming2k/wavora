@@ -16,4 +16,4 @@ pub mod theme;
 pub mod tokens;
 
 pub use inspector::{inspector_group, inspector_note, inspector_section, inspector_slider};
-pub use theme::{Appearance, Palette, theme};
+pub use theme::{Appearance, Palette, SCROLLBAR_RESERVE, scrollbar_reserve};

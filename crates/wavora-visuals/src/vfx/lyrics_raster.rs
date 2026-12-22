@@ -1,0 +1,697 @@
+//! Host-side W3C TTML semantic lyric rasterizer for VFX shaders (ADR-0010 §5).
+//!
+//! Renders a [`VfxLyricCue`] (main line + optional translation) onto a fixed
+//! offscreen RGBA8 canvas using `cosmic-text` (full Unicode, CJK, and `BiDi`
+//! shaping via system fonts). Each pixel encodes:
+//! - `A`: crisp anti-aliased glyph coverage (`0..=255`)
+//! - `R`: premultiplied normalized syllable start time (`0..=255`)
+//! - `G`: premultiplied normalized syllable end time (`0..=255`)
+//! - `B`: premultiplied semantic role (`0.0` lead, `0.5` translation, `1.0` backing)
+
+use crate::vfx::abi::{VfxLyricCue, VfxTrackMeta};
+use cosmic_text::{
+    Align, Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap,
+};
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+
+/// Default offscreen lyric texture width in pixels (`HiDPI` semantic atlas, ADR-0015).
+pub const LYRIC_TEX_WIDTH: u32 = 2048;
+/// Default offscreen lyric texture height in pixels (`HiDPI` semantic atlas, ADR-0015).
+pub const LYRIC_TEX_HEIGHT: u32 = 512;
+
+/// Default offscreen track metadata texture width in pixels (`HiDPI` 3:2 semantic atlas).
+pub const TRACK_INFO_TEX_WIDTH: u32 = 1024;
+/// Default offscreen track metadata texture height in pixels (`HiDPI` 3:2 semantic atlas).
+pub const TRACK_INFO_TEX_HEIGHT: u32 = 682;
+
+/// Rasterized semantic RGBA8 lyric texture ready for GPU upload.
+#[derive(Debug, Clone)]
+pub struct RasterizedLyric {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Rasterized semantic RGBA8 track metadata texture ready for GPU upload.
+///
+/// Channel encoding:
+/// - `R`: premultiplied title glyph coverage (`0..=255`)
+/// - `G`: premultiplied artist glyph coverage (`0..=255`)
+/// - `B`: premultiplied album glyph coverage (`0..=255`)
+/// - `A`: combined anti-aliased glyph coverage (`0..=255`)
+#[derive(Debug, Clone)]
+pub struct RasterizedTrackInfo {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Reusable system-font text rasterizer (initialized lazily on first lyric cue).
+pub struct VfxLyricRasterizer {
+    font_system: FontSystem,
+    swash_cache: SwashCache,
+}
+
+impl Default for VfxLyricRasterizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VfxLyricRasterizer {
+    /// Creates a rasterizer backed by the host's installed system fonts.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            font_system: FontSystem::new(),
+            swash_cache: SwashCache::new(),
+        }
+    }
+
+    /// Rasterizes `cue` into a premultiplied semantic RGBA8 image of size
+    /// `(LYRIC_TEX_WIDTH, LYRIC_TEX_HEIGHT)`.
+    #[must_use]
+    pub fn rasterize(&mut self, cue: &VfxLyricCue) -> RasterizedLyric {
+        let width = LYRIC_TEX_WIDTH;
+        let height = LYRIC_TEX_HEIGHT;
+        let mut rgba = vec![0_u8; (width * height * 4) as usize];
+
+        let has_translation = cue
+            .translation
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty());
+        let main_font_size = if has_translation { 104.0 } else { 124.0 };
+        let main_line_height = main_font_size * 1.24;
+        let pad_x = 80.0_f32;
+        let text_width = (width as f32) - pad_x * 2.0;
+
+        let role_u8 = norm_to_u8(cue.role);
+        let base_attrs = Attrs::new().family(Family::SansSerif).weight(Weight::BOLD);
+
+        let mut main_buf = Buffer::new(
+            &mut self.font_system,
+            Metrics::new(main_font_size, main_line_height),
+        );
+        main_buf.set_size(Some(text_width), Some(height as f32));
+        main_buf.set_wrap(Wrap::WordOrGlyph);
+
+        if cue.segments.is_empty() {
+            let color = Color::rgba(0, 255, role_u8, 255);
+            main_buf.set_rich_text(
+                [(cue.text.as_str(), base_attrs.clone().color(color))],
+                &base_attrs,
+                Shaping::Advanced,
+                Some(Align::Center),
+            );
+        } else {
+            let spans: Vec<(&str, Attrs<'_>)> = cue
+                .segments
+                .iter()
+                .map(|seg| {
+                    let s = norm_to_u8(seg.start_norm);
+                    let e = norm_to_u8(seg.end_norm.max(seg.start_norm));
+                    (
+                        seg.text.as_str(),
+                        base_attrs.clone().color(Color::rgba(s, e, role_u8, 255)),
+                    )
+                })
+                .collect();
+            main_buf.set_rich_text(spans, &base_attrs, Shaping::Advanced, Some(Align::Center));
+        }
+        main_buf.shape_until_scroll(&mut self.font_system, false);
+
+        let main_lines = main_buf.layout_runs().count().max(1) as f32;
+        let main_block_h = main_lines * main_line_height;
+
+        let mut trans_buf = if let Some(trans) =
+            cue.translation.as_deref().filter(|t| !t.trim().is_empty())
+        {
+            let trans_size = 60.0_f32;
+            let trans_lh = trans_size * 1.25;
+            let trans_attrs = Attrs::new()
+                .family(Family::SansSerif)
+                .weight(Weight::MEDIUM)
+                .color(Color::rgba(0, 255, 128, 255));
+            let mut buf = Buffer::new(&mut self.font_system, Metrics::new(trans_size, trans_lh));
+            buf.set_size(Some(text_width), Some(height as f32 * 0.45));
+            buf.set_wrap(Wrap::WordOrGlyph);
+            buf.set_rich_text(
+                [(trans, trans_attrs.clone())],
+                &trans_attrs,
+                Shaping::Advanced,
+                Some(Align::Center),
+            );
+            buf.shape_until_scroll(&mut self.font_system, false);
+            Some((buf, trans_lh))
+        } else {
+            None
+        };
+
+        let trans_block_h = trans_buf.as_ref().map_or(0.0, |(buf, lh)| {
+            buf.layout_runs().count().max(1) as f32 * lh + 20.0
+        });
+        let total_h = main_block_h + trans_block_h;
+        let top_y = (((height as f32) - total_h) * 0.5).max(16.0);
+
+        let default_color = Color::rgba(0, 255, role_u8, 255);
+        blit_buffer(
+            &mut main_buf,
+            &mut self.font_system,
+            &mut self.swash_cache,
+            default_color,
+            pad_x as i32,
+            top_y as i32,
+            width,
+            height,
+            &mut rgba,
+        );
+
+        if let Some((buf, _)) = trans_buf.as_mut() {
+            let trans_y = (top_y + main_block_h + 20.0) as i32;
+            blit_buffer(
+                buf,
+                &mut self.font_system,
+                &mut self.swash_cache,
+                Color::rgba(0, 255, 128, 255),
+                pad_x as i32,
+                trans_y,
+                width,
+                height,
+                &mut rgba,
+            );
+        }
+
+        RasterizedLyric {
+            width,
+            height,
+            rgba,
+        }
+    }
+
+    /// Rasterizes track metadata (`title`, `artist`, optional `album`) into a
+    /// `TRACK_INFO_TEX_WIDTH × TRACK_INFO_TEX_HEIGHT` semantic RGBA8 atlas:
+    /// - `R`: premultiplied title coverage
+    /// - `G`: premultiplied artist coverage
+    /// - `B`: premultiplied album coverage
+    /// - `A`: combined anti-aliased glyph coverage
+    #[must_use]
+    pub fn rasterize_track_info(&mut self, meta: &VfxTrackMeta) -> RasterizedTrackInfo {
+        let width = TRACK_INFO_TEX_WIDTH;
+        let height = TRACK_INFO_TEX_HEIGHT;
+        let mut rgba = vec![0_u8; (width * height * 4) as usize];
+
+        let title = meta.title.trim();
+        let artist = meta.artist.trim();
+        let album = meta
+            .album
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty() && !a.eq_ignore_ascii_case(title));
+
+        if title.is_empty() && artist.is_empty() && album.is_none() {
+            return RasterizedTrackInfo {
+                width,
+                height,
+                rgba,
+            };
+        }
+
+        let pad_x = 56.0_f32;
+        let text_width = (width as f32) - pad_x * 2.0;
+
+        let title_size = if title.chars().count() > 16 { 64.0 } else { 82.0 };
+        let title_lh = title_size * 1.24;
+        let title_color = Color::rgba(255, 0, 0, 255);
+        let mut title_buf = if title.is_empty() {
+            None
+        } else {
+            let attrs = Attrs::new()
+                .family(Family::SansSerif)
+                .weight(Weight::BOLD)
+                .color(title_color);
+            let mut buf = Buffer::new(&mut self.font_system, Metrics::new(title_size, title_lh));
+            buf.set_size(Some(text_width), Some(title_lh * 3.2));
+            buf.set_wrap(Wrap::WordOrGlyph);
+            buf.set_rich_text(
+                [(title, attrs.clone())],
+                &attrs,
+                Shaping::Advanced,
+                Some(Align::Center),
+            );
+            buf.shape_until_scroll(&mut self.font_system, false);
+            Some((buf, title_lh))
+        };
+
+        let artist_size = 52.0_f32;
+        let artist_lh = artist_size * 1.28;
+        let artist_color = Color::rgba(0, 255, 0, 255);
+        let mut artist_buf = if artist.is_empty() {
+            None
+        } else {
+            let attrs = Attrs::new()
+                .family(Family::SansSerif)
+                .weight(Weight::SEMIBOLD)
+                .color(artist_color);
+            let mut buf = Buffer::new(&mut self.font_system, Metrics::new(artist_size, artist_lh));
+            buf.set_size(Some(text_width), Some(artist_lh * 2.2));
+            buf.set_wrap(Wrap::WordOrGlyph);
+            buf.set_rich_text(
+                [(artist, attrs.clone())],
+                &attrs,
+                Shaping::Advanced,
+                Some(Align::Center),
+            );
+            buf.shape_until_scroll(&mut self.font_system, false);
+            Some((buf, artist_lh))
+        };
+
+        let album_size = 38.0_f32;
+        let album_lh = album_size * 1.30;
+        let album_color = Color::rgba(0, 0, 255, 255);
+        let mut album_buf = album.map(|album_str| {
+            let attrs = Attrs::new()
+                .family(Family::SansSerif)
+                .weight(Weight::MEDIUM)
+                .color(album_color);
+            let mut buf = Buffer::new(&mut self.font_system, Metrics::new(album_size, album_lh));
+            buf.set_size(Some(text_width), Some(album_lh * 1.5));
+            buf.set_wrap(Wrap::WordOrGlyph);
+            buf.set_rich_text(
+                [(album_str, attrs.clone())],
+                &attrs,
+                Shaping::Advanced,
+                Some(Align::Center),
+            );
+            buf.shape_until_scroll(&mut self.font_system, false);
+            (buf, album_lh)
+        });
+
+        let title_block_h = title_buf.as_ref().map_or(0.0, |(b, lh)| {
+            (b.layout_runs().count().clamp(1, 3) as f32) * lh
+        });
+        let artist_block_h = artist_buf.as_ref().map_or(0.0, |(b, lh)| {
+            (b.layout_runs().count().clamp(1, 2) as f32) * lh
+        });
+        let album_block_h = album_buf
+            .as_ref()
+            .map_or(0.0, |(b, lh)| (b.layout_runs().count().clamp(1, 1) as f32) * lh);
+
+        let gap_title_artist = if title_block_h > 0.0 && artist_block_h > 0.0 {
+            30.0
+        } else {
+            0.0
+        };
+        let gap_artist_album =
+            if (title_block_h > 0.0 || artist_block_h > 0.0) && album_block_h > 0.0 {
+                20.0
+            } else {
+                0.0
+            };
+        let total_h =
+            title_block_h + gap_title_artist + artist_block_h + gap_artist_album + album_block_h;
+        let mut cursor_y = (((height as f32) - total_h) * 0.5).max(20.0);
+
+        if let Some((buf, _)) = title_buf.as_mut() {
+            blit_buffer(
+                buf,
+                &mut self.font_system,
+                &mut self.swash_cache,
+                title_color,
+                pad_x as i32,
+                cursor_y as i32,
+                width,
+                height,
+                &mut rgba,
+            );
+            cursor_y += title_block_h + gap_title_artist;
+        }
+        if let Some((buf, _)) = artist_buf.as_mut() {
+            blit_buffer(
+                buf,
+                &mut self.font_system,
+                &mut self.swash_cache,
+                artist_color,
+                pad_x as i32,
+                cursor_y as i32,
+                width,
+                height,
+                &mut rgba,
+            );
+            cursor_y += artist_block_h + gap_artist_album;
+        }
+        if let Some((buf, _)) = album_buf.as_mut() {
+            blit_buffer(
+                buf,
+                &mut self.font_system,
+                &mut self.swash_cache,
+                album_color,
+                pad_x as i32,
+                cursor_y as i32,
+                width,
+                height,
+                &mut rgba,
+            );
+        }
+
+        RasterizedTrackInfo {
+            width,
+            height,
+            rgba,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blit_buffer(
+    buf: &mut Buffer,
+    font_system: &mut FontSystem,
+    swash_cache: &mut SwashCache,
+    default_color: Color,
+    offset_x: i32,
+    offset_y: i32,
+    width: u32,
+    height: u32,
+    rgba: &mut [u8],
+) {
+    buf.draw(
+        font_system,
+        swash_cache,
+        default_color,
+        |x, y, _w, _h, color| {
+            let px = x + offset_x;
+            let py = y + offset_y;
+            if px < 0 || py < 0 {
+                return;
+            }
+            let ux = px as u32;
+            let uy = py as u32;
+            if ux >= width || uy >= height {
+                return;
+            }
+            let a = color.a();
+            if a == 0 {
+                return;
+            }
+            let idx = ((uy * width + ux) * 4) as usize;
+            // Keep the strongest coverage sample (handles slight glyph overlap cleanly).
+            if a >= rgba[idx + 3] {
+                let af = f32::from(a) / 255.0;
+                rgba[idx] = (f32::from(color.r()) * af).round() as u8;
+                rgba[idx + 1] = (f32::from(color.g()) * af).round() as u8;
+                rgba[idx + 2] = (f32::from(color.b()) * af).round() as u8;
+                rgba[idx + 3] = a;
+            }
+        },
+    );
+}
+
+fn norm_to_u8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Completed background raster output.
+enum RasterDone {
+    Lyric(u64, RasterizedLyric),
+    TrackInfo(u64, RasterizedTrackInfo),
+}
+
+/// Latest-wins prioritized mailbox shared with the background raster worker.
+/// Holds at most 3 pending cues in priority order (`current` → `next` → `prev`)
+/// plus at most 1 pending track metadata snapshot so rapid scrubbing or track
+/// skipping never builds an obsolete FIFO backlog.
+#[derive(Default)]
+struct RasterMailbox {
+    /// Pending cues ordered from highest to lowest priority.
+    pending: Vec<VfxLyricCue>,
+    /// Latest requested track metadata snapshot (latest-wins).
+    pending_track: Option<VfxTrackMeta>,
+    shutdown: bool,
+}
+
+/// Single-worker asynchronous text rasterizer for zero-hitch 1-cue lookahead
+/// lyrics (ADR-0013 `INV-SYNC-04`) and off-thread track metadata atlases.
+///
+/// Keeps a single reusable [`VfxLyricRasterizer`] (`FontSystem` + `SwashCache`)
+/// off the render thread so CPU glyph shaping and RGBA8 blitting never stall
+/// frame presentation. Uses a latest-wins prioritized mailbox so rapid seeking
+/// or track skipping immediately preempts stale work.
+pub struct AsyncLyricRasterizer {
+    mailbox: Arc<(Mutex<RasterMailbox>, Condvar)>,
+    rx: Receiver<RasterDone>,
+    in_flight: HashSet<u64>,
+    ready: HashMap<u64, RasterizedLyric>,
+    track_in_flight: Option<u64>,
+    track_ready: Option<(u64, RasterizedTrackInfo)>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Default for AsyncLyricRasterizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AsyncLyricRasterizer {
+    /// Spawns a dedicated background thread for off-thread text rasterization.
+    #[must_use]
+    pub fn new() -> Self {
+        let mailbox = Arc::new((Mutex::new(RasterMailbox::default()), Condvar::new()));
+        let worker_mailbox = Arc::clone(&mailbox);
+        let (done_tx, done_rx) = mpsc::channel::<RasterDone>();
+        let worker = thread::Builder::new()
+            .name("wavora-lyric-raster".to_owned())
+            .spawn(move || {
+                let mut rasterizer = VfxLyricRasterizer::new();
+                let (lock, cvar) = &*worker_mailbox;
+                loop {
+                    enum Job {
+                        Lyric(VfxLyricCue),
+                        Track(VfxTrackMeta),
+                    }
+                    let job = {
+                        let mut guard = lock
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        while guard.pending.is_empty()
+                            && guard.pending_track.is_none()
+                            && !guard.shutdown
+                        {
+                            guard = cvar
+                                .wait(guard)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        }
+                        if guard.shutdown {
+                            break;
+                        }
+                        if !guard.pending.is_empty() {
+                            Job::Lyric(guard.pending.remove(0))
+                        } else if let Some(track) = guard.pending_track.take() {
+                            Job::Track(track)
+                        } else {
+                            continue;
+                        }
+                    };
+                    let msg = match job {
+                        Job::Lyric(cue) => {
+                            let key = cue.key;
+                            let raster = rasterizer.rasterize(&cue);
+                            RasterDone::Lyric(key, raster)
+                        }
+                        Job::Track(meta) => {
+                            let key = meta.key;
+                            let raster = rasterizer.rasterize_track_info(&meta);
+                            RasterDone::TrackInfo(key, raster)
+                        }
+                    };
+                    if done_tx.send(msg).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok();
+        Self {
+            mailbox,
+            rx: done_rx,
+            in_flight: HashSet::new(),
+            ready: HashMap::new(),
+            track_in_flight: None,
+            track_ready: None,
+            worker,
+        }
+    }
+
+    /// Drains any completed rasters from the background worker without blocking.
+    pub fn poll_ready(&mut self) {
+        while let Ok(done) = self.rx.try_recv() {
+            match done {
+                RasterDone::Lyric(key, raster) => {
+                    self.in_flight.remove(&key);
+                    self.ready.insert(key, raster);
+                }
+                RasterDone::TrackInfo(key, raster) => {
+                    if self.track_in_flight == Some(key) {
+                        self.track_in_flight = None;
+                    }
+                    self.track_ready = Some((key, raster));
+                }
+            }
+        }
+    }
+
+    /// Requests off-thread rasterization of `meta` (latest-wins) unless it is
+    /// already staged or in flight.
+    pub fn request_track_info(&mut self, meta: &VfxTrackMeta) {
+        self.poll_ready();
+        if self.track_ready.as_ref().is_some_and(|(k, _)| *k == meta.key)
+            || self.track_in_flight == Some(meta.key)
+        {
+            return;
+        }
+        self.track_ready = None;
+        self.track_in_flight = Some(meta.key);
+        let (lock, cvar) = &*self.mailbox;
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.pending_track = Some(meta.clone());
+        cvar.notify_one();
+    }
+
+    /// Takes a completed track metadata raster matching `key`, if ready.
+    #[must_use]
+    pub fn take_ready_track_info(&mut self, key: u64) -> Option<RasterizedTrackInfo> {
+        if self.track_ready.as_ref().is_some_and(|(k, _)| *k == key) {
+            self.track_ready.take().map(|(_, r)| r)
+        } else {
+            None
+        }
+    }
+
+    /// Cancels any pending or staged track metadata raster.
+    pub fn clear_track_info(&mut self) {
+        self.track_in_flight = None;
+        self.track_ready = None;
+        let (lock, _) = &*self.mailbox;
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.pending_track = None;
+    }
+
+    /// Replaces the pending mailbox with `prioritized_missing` (ordered
+    /// `current`, `next`, `prev`), preempting any obsolete queued cues from
+    /// rapid scrubbing and keeping staging memory strictly bounded to
+    /// `active_keys`.
+    pub fn sync_requests(&mut self, prioritized_missing: &[&VfxLyricCue], active_keys: &[u64]) {
+        self.poll_ready();
+        self.ready.retain(|k, _| active_keys.contains(k));
+        self.in_flight.retain(|k| active_keys.contains(k));
+
+        let mut next_pending = Vec::with_capacity(prioritized_missing.len());
+        for &cue in prioritized_missing {
+            if !self.ready.contains_key(&cue.key) && !self.in_flight.contains(&cue.key) {
+                next_pending.push(cue.clone());
+                self.in_flight.insert(cue.key);
+            }
+        }
+
+        let (lock, cvar) = &*self.mailbox;
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Any previously queued-but-not-yet-started keys outside `active_keys`
+        // are discarded immediately; keep any still-active queued cues behind
+        // higher-priority newly missing ones without duplicates.
+        let mut merged = next_pending;
+        for old in guard.pending.drain(..) {
+            if active_keys.contains(&old.key)
+                && !self.ready.contains_key(&old.key)
+                && !merged.iter().any(|c| c.key == old.key)
+            {
+                merged.push(old);
+            }
+        }
+        guard.pending = merged;
+        if !guard.pending.is_empty() {
+            cvar.notify_one();
+        }
+    }
+
+    /// Enqueues a single `cue` for background rasterization (convenience helper).
+    pub fn request(&mut self, cue: &VfxLyricCue) {
+        if self.ready.contains_key(&cue.key) || self.in_flight.contains(&cue.key) {
+            return;
+        }
+        self.in_flight.insert(cue.key);
+        let (lock, cvar) = &*self.mailbox;
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.pending.iter().any(|c| c.key == cue.key) {
+            guard.pending.push(cue.clone());
+            cvar.notify_one();
+        }
+    }
+
+    /// Takes a completed raster for `key`, if available.
+    #[must_use]
+    pub fn take_ready(&mut self, key: u64) -> Option<RasterizedLyric> {
+        self.ready.remove(&key)
+    }
+
+    /// Whether any requested cue or track metadata is still rasterizing or
+    /// staged for upload, signaling the host to schedule another frame (even
+    /// while paused).
+    #[must_use]
+    pub fn has_pending(&self) -> bool {
+        !self.in_flight.is_empty()
+            || !self.ready.is_empty()
+            || self.track_in_flight.is_some()
+            || self.track_ready.is_some()
+    }
+
+    /// Drops staged rasters outside the active `{prev, curr, next}` window so
+    /// CPU staging memory remains strictly bounded.
+    pub fn retain_keys(&mut self, keep: &[u64]) {
+        self.ready.retain(|k, _| keep.contains(k));
+        self.in_flight.retain(|k| keep.contains(k));
+    }
+
+    /// Clears all pending lyric requests and staged lyric rasters.
+    pub fn clear_lyrics(&mut self) {
+        self.poll_ready();
+        self.ready.clear();
+        self.in_flight.clear();
+        let (lock, _) = &*self.mailbox;
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.pending.clear();
+    }
+
+    /// Clears all pending requests and staged rasters (e.g. on GPU teardown).
+    pub fn clear(&mut self) {
+        self.clear_lyrics();
+        self.clear_track_info();
+    }
+}
+
+impl Drop for AsyncLyricRasterizer {
+    fn drop(&mut self) {
+        {
+            let (lock, cvar) = &*self.mailbox;
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.shutdown = true;
+            guard.pending.clear();
+            cvar.notify_all();
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}

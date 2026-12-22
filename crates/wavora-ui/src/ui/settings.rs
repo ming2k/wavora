@@ -1,8 +1,14 @@
 //! Settings: grouped cards of labelled rows, one control per row.
 
+use super::equalizer::{
+    self, EffectsMutation, GAIN_STEP_DB, STEREO_WIDTH_STEP, format_gain_db,
+};
 use super::kit::{self, Tone};
 use super::*;
 use wavora_app::AppearancePreference;
+use wavora_domain::{
+    DEFAULT_STEREO_WIDTH, EQ_MAX_GAIN_DB, EQ_MIN_GAIN_DB, MAX_STEREO_WIDTH, MIN_STEREO_WIDTH,
+};
 
 /// Renders the settings page.
 pub(super) fn settings(
@@ -12,99 +18,109 @@ pub(super) fn settings(
     width: f32,
     height: f32,
     language: Language,
+    artwork: Option<ArtworkTexture>,
+    stage_host: Option<(
+        &mut VisualRenderer,
+        Option<&optics_gfx::Device>,
+        &SharedVisualState,
+    )>,
 ) {
-    let p = palette();
-    let subtitle = format!(
-        "v{}  ·  {}",
-        env!("CARGO_PKG_VERSION"),
-        text(language, Key::PureLocal)
-    );
-    kit::page_header(
-        frame,
-        text(language, Key::Settings),
-        Some(&subtitle),
-        |_| {},
-    );
-
-    let category_labels = [
-        text(language, Key::SettingsAll),
-        text(language, Key::SettingsPlayback),
-        text(language, Key::Interface),
-        text(language, Key::SettingsLibrary),
-        text(language, Key::SettingsSystem),
+    let category_items = [
+        (
+            text(language, Key::SettingsVfx),
+            Some(app_icons.get(Glyph::Stage)),
+        ),
+        (
+            text(language, Key::SettingsSfx),
+            Some(app_icons.get(Glyph::Sliders)),
+        ),
+        (
+            text(language, Key::SettingsLibrary),
+            Some(app_icons.get(Glyph::Folder)),
+        ),
+        (
+            text(language, Key::SettingsSystem),
+            Some(app_icons.get(Glyph::Drive)),
+        ),
     ];
     let mut category = match app.settings_category {
-        SettingsCategory::All => 0,
-        SettingsCategory::Playback => 1,
-        SettingsCategory::Visuals => 2,
-        SettingsCategory::Library => 3,
-        SettingsCategory::System => 4,
+        SettingsCategory::Vfx => 0,
+        SettingsCategory::Sfx => 1,
+        SettingsCategory::Library => 2,
+        SettingsCategory::System => 3,
     };
-    if frame.segmented("settings-category-rail", &mut category, &category_labels) {
+    if kit::segmented_tabs(
+        frame,
+        "settings-category-rail",
+        &mut category,
+        &category_items,
+    ) {
         app.set_settings_category(match category {
-            1 => SettingsCategory::Playback,
-            2 => SettingsCategory::Visuals,
-            3 => SettingsCategory::Library,
-            4 => SettingsCategory::System,
-            _ => SettingsCategory::All,
+            1 => SettingsCategory::Sfx,
+            2 => SettingsCategory::Library,
+            3 => SettingsCategory::System,
+            _ => SettingsCategory::Vfx,
         });
     }
 
-    let inner_width = (width - space::SM).max(280.0);
-    frame.size_next(width, (height - 128.0).max(120.0));
-    frame.scroll("settings-scroll", |frame| {
-        frame
-            .column()
-            .width(inner_width)
-            .gap(space::LG)
-            .cross(Align::Stretch)
-            .show(|frame| {
-                let current = app.settings_category;
-                let shows = |category| current == SettingsCategory::All || current == category;
-                if shows(SettingsCategory::Playback) {
-                    section(
-                        frame,
-                        app_icons,
-                        Glyph::VolumeHigh,
-                        text(language, Key::SettingsPlayback),
-                        text(language, Key::PlaybackSectionDesc),
-                        |frame| playback_settings(app, frame, app_icons, inner_width, language),
-                    );
-                }
-                if shows(SettingsCategory::Visuals) {
-                    section(
-                        frame,
-                        app_icons,
-                        Glyph::Palette,
-                        text(language, Key::Interface),
-                        text(language, Key::VisualsSectionDesc),
-                        |frame| interface_settings(app, frame, app_icons, inner_width, language),
-                    );
-                }
-                if shows(SettingsCategory::Library) {
-                    section(
-                        frame,
-                        app_icons,
-                        Glyph::Folder,
-                        text(language, Key::SettingsLibrary),
-                        text(language, Key::LibrarySectionDesc),
-                        |frame| library_settings(app, frame, app_icons, language),
-                    );
-                }
-                if shows(SettingsCategory::System) {
-                    section(
-                        frame,
-                        app_icons,
-                        Glyph::Drive,
-                        text(language, Key::SettingsSystem),
-                        text(language, Key::SystemSectionDesc),
-                        |frame| system_settings(app, frame, app_icons, inner_width, language),
-                    );
-                }
-                frame.spacer(space::SM);
-                let _ = p;
-            });
-    });
+    // Dedicated VFX tab: embed the live VFX Port + always-on Controls
+    // across the full available height (no extra window, no nested scroll).
+    if app.settings_category == SettingsCategory::Vfx {
+        let tab_overhead = control::MD + space::LG;
+        let studio_h = (height - tab_overhead).max(260.0);
+        visuals::vfx_studio(
+            app, frame, app_icons, width, studio_h, language, artwork, stage_host,
+        );
+        return;
+    }
+
+    let inner_width = (width - CONTENT_PAD).max(280.0);
+    frame
+        .scroll_area("settings-scroll")
+        .width(width)
+        .flex(1.0)
+        .padding_insets(Insets {
+            top: 0.0,
+            right: CONTENT_PAD,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .show(|frame| {
+            frame
+                .column()
+                .width(inner_width)
+                .gap(space::LG)
+                .cross(Align::Stretch)
+                .show(|frame| match app.settings_category {
+                    SettingsCategory::Vfx => {}
+                    SettingsCategory::Sfx => {
+                        sfx_settings(app, frame, app_icons, inner_width, language);
+                    }
+                    SettingsCategory::Library => {
+                        library_settings(app, frame, app_icons, inner_width, language);
+                    }
+                    SettingsCategory::System => {
+                        section(
+                            frame,
+                            app_icons,
+                            Glyph::Sun,
+                            text(language, Key::Interface),
+                            text(language, Key::AppearanceDesc),
+                            |frame| {
+                                interface_settings(app, frame, app_icons, inner_width, language);
+                            },
+                        );
+                        section(
+                            frame,
+                            app_icons,
+                            Glyph::Drive,
+                            text(language, Key::SettingsSystem),
+                            text(language, Key::SystemSectionDesc),
+                            |frame| system_settings(app, frame, app_icons, inner_width, language),
+                        );
+                    }
+                });
+        });
 }
 
 /// A titled card of settings rows.
@@ -151,34 +167,67 @@ fn icon_well(frame: &mut Frame, app_icons: &Icons, glyph: Glyph) {
         });
 }
 
-/// One labelled settings row with a trailing control.
+const COMPACT_SETTINGS_WIDTH: f32 = 660.0;
+
+/// One labelled settings row with a trailing control, resting cleanly on the
+/// enclosing card surface so filled controls, chips, and segmented tracks hold
+/// crisp borderless figure–ground separation. Stacks the control neatly below
+/// the copy when `compact` is true so narrow viewports never clip or overflow.
 fn row(
     frame: &mut Frame,
     app_icons: &Icons,
     glyph: Glyph,
     title: &str,
     description: &str,
+    compact: bool,
     control: impl FnOnce(&mut Frame),
 ) {
     let p = palette();
-    frame
-        .row()
-        .gap(space::MD)
-        .padding_xy(space::MD, space::MD)
-        .items_center()
-        .bg(p.surface_sunken)
-        .corner_radii(radius::MD)
-        .show(|frame| {
-            kit::glyph(frame, app_icons.get(glyph), icon_size::MD, p.text_secondary);
-            frame.column().flex(1.0).gap(space::XXS).show(|frame| {
-                kit::text_strong(frame, title, type_scale::LABEL, p.text);
-                kit::text_clip(frame, description, type_scale::CAPTION, p.text_secondary);
+    if compact {
+        frame
+            .column()
+            .gap(space::SM)
+            .padding_xy(space::XS, space::XS)
+            .cross(Align::Stretch)
+            .show(|frame| {
+                frame.row().gap(space::MD).items_center().show(|frame| {
+                    kit::glyph(frame, app_icons.get(glyph), icon_size::MD, p.text_secondary);
+                    frame.column().flex(1.0).gap(space::XXS).show(|frame| {
+                        kit::text_strong(frame, title, type_scale::LABEL, p.text);
+                        kit::text_clip(frame, description, type_scale::CAPTION, p.text_secondary);
+                    });
+                });
+                frame
+                    .row()
+                    .padding(Insets {
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: icon_size::MD + space::MD,
+                    })
+                    .items_center()
+                    .show(|frame| {
+                        control(frame);
+                    });
             });
-            control(frame);
-        });
+    } else {
+        frame
+            .row()
+            .gap(space::MD)
+            .padding_xy(space::XS, space::XS)
+            .items_center()
+            .show(|frame| {
+                kit::glyph(frame, app_icons.get(glyph), icon_size::MD, p.text_secondary);
+                frame.column().flex(1.0).gap(space::XXS).show(|frame| {
+                    kit::text_strong(frame, title, type_scale::LABEL, p.text);
+                    kit::text_clip(frame, description, type_scale::CAPTION, p.text_secondary);
+                });
+                control(frame);
+            });
+    }
 }
 
-fn playback_settings(
+fn sfx_settings(
     app: &mut App,
     frame: &mut Frame,
     app_icons: &Icons,
@@ -186,95 +235,199 @@ fn playback_settings(
     language: Language,
 ) {
     let p = palette();
-    let volume_glyph = if app.volume <= 0.001 {
-        Glyph::VolumeMute
-    } else if app.volume < 0.5 {
-        Glyph::VolumeLow
-    } else {
-        Glyph::VolumeHigh
-    };
-    row(
-        frame,
-        app_icons,
-        volume_glyph,
-        text(language, Key::DefaultVolume),
-        text(language, Key::DefaultVolumeDesc),
-        |frame| {
-            let slider_width = if inner_width > 560.0 { 180.0 } else { 120.0 };
-            frame.size_next(slider_width, 20.0);
-            let theme = frame.theme().with_slider_fill_color(p.accent);
-            if with_theme(frame, theme, |frame| {
-                frame.slider("##settings-volume-slider", &mut app.volume, 0.0, 1.0)
-            }) {
-                app.apply_volume();
-            }
-            let percent = (app.volume * 100.0).round() as u32;
-            frame.row().width(44.0).items_center().show(|frame| {
-                kit::fill(frame);
-                kit::text(
+    let compact = inner_width < COMPACT_SETTINGS_WIDTH;
+    let effects = app.audio_effects;
+    let eq = effects.equalizer;
+    let mut mutations = EffectsMutation::default();
+
+    // Card 1: 10-band Graphic Equalizer & Presets.
+    kit::card(frame, |frame| {
+        frame.row().gap(space::MD).items_center().show(|frame| {
+            icon_well(frame, app_icons, Glyph::Sliders);
+            frame.column().flex(1.0).gap(space::XXS).show(|frame| {
+                frame
+                    .text(text(language, Key::Equalizer))
+                    .size(type_scale::HEADLINE)
+                    .weight(650.0)
+                    .color(p.text)
+                    .show();
+                kit::text_clip(
                     frame,
-                    &format!("{percent}%"),
+                    text(language, Key::SfxEqualizerDesc),
                     type_scale::CAPTION,
                     p.text_secondary,
                 );
             });
-        },
-    );
+            if !compact {
+                equalizer::sfx_equalizer_actions(frame, app_icons, &effects, language, &mut mutations);
+            }
+        });
+        if compact {
+            equalizer::sfx_equalizer_actions(frame, app_icons, &effects, language, &mut mutations);
+        }
+        let rta_bars = equalizer::sample_console_spectrum(app);
+        equalizer::sfx_equalizer_body(
+            frame,
+            &effects,
+            &rta_bars,
+            inner_width,
+            language,
+            &mut mutations,
+        );
+    });
 
-    row(
+    // Card 2: Soundstage & Dynamics (Preamp, Stereo Width, Soft Limiter).
+    section(
         frame,
         app_icons,
-        Glyph::Repeat,
-        text(language, Key::PlaybackMode),
-        text(language, Key::PlaybackModeDesc),
+        Glyph::Waveform,
+        text(language, Key::SfxDynamicsTitle),
+        text(language, Key::SfxDynamicsDesc),
         |frame| {
-            let labels = [
-                text(language, Key::Sequential),
-                text(language, Key::RepeatOne),
-                text(language, Key::Shuffle),
-            ];
-            let mut index = match app.playback_mode {
-                PlaybackMode::Sequential => 0,
-                PlaybackMode::RepeatOne => 1,
-                PlaybackMode::Shuffle => 2,
-            };
-            if frame.segmented("settings-playback-mode", &mut index, &labels) {
-                app.set_playback_mode(match index {
-                    1 => PlaybackMode::RepeatOne,
-                    2 => PlaybackMode::Shuffle,
-                    _ => PlaybackMode::Sequential,
-                });
-            }
+            row(
+                frame,
+                app_icons,
+                Glyph::VolumeHigh,
+                text(language, Key::Preamp),
+                text(language, Key::PreampDesc),
+                compact,
+                |frame| {
+                    let mut preamp = eq.preamp_db;
+                    let preamp_dirty = preamp.abs() >= 0.05;
+                    if equalizer::sfx_slider_control(
+                        frame,
+                        "##settings-sfx-preamp",
+                        text(language, Key::Preamp),
+                        &format_gain_db(preamp),
+                        &mut preamp,
+                        EQ_MIN_GAIN_DB,
+                        EQ_MAX_GAIN_DB,
+                        GAIN_STEP_DB,
+                        preamp_dirty,
+                        effects.enabled,
+                        0.0,
+                        compact,
+                        language,
+                    ) {
+                        mutations.preamp = Some(preamp);
+                    }
+                },
+            );
+
+            row(
+                frame,
+                app_icons,
+                Glyph::Waveform,
+                text(language, Key::StereoWidth),
+                text(language, Key::StereoWidthDesc),
+                compact,
+                |frame| {
+                    let mut width = effects.stereo_width;
+                    let width_dirty = !effects.is_stereo_width_neutral();
+                    let width_label = format!("{:.0}%", f64::from(width) * 100.0);
+                    if equalizer::sfx_slider_control(
+                        frame,
+                        "##settings-sfx-stereo-width",
+                        text(language, Key::StereoWidth),
+                        &width_label,
+                        &mut width,
+                        MIN_STEREO_WIDTH,
+                        MAX_STEREO_WIDTH,
+                        STEREO_WIDTH_STEP,
+                        width_dirty,
+                        effects.enabled,
+                        DEFAULT_STEREO_WIDTH,
+                        compact,
+                        language,
+                    ) {
+                        mutations.stereo_width = Some(width);
+                    }
+                },
+            );
+
+            row(
+                frame,
+                app_icons,
+                Glyph::Check,
+                text(language, Key::SoftLimiter),
+                text(language, Key::SoftLimiterDesc),
+                compact,
+                |frame| {
+                    frame.row().gap(space::SM).items_center().show(|frame| {
+                        equalizer::console_status_led(frame, effects.enabled && effects.limiter);
+                        let labels = [
+                            text(language, Key::EffectsOff),
+                            text(language, Key::EffectsOn),
+                        ];
+                        let mut index = usize::from(effects.limiter);
+                        if kit::segmented(frame, "settings-sfx-limiter", &mut index, &labels) {
+                            mutations.limiter = Some(index == 1);
+                        }
+                    });
+                },
+            );
         },
     );
 
-    row(
+    // Card 3: Time-Stretch Engine (Playback Speed + Music / Speech / Tape).
+    section(
         frame,
         app_icons,
         Glyph::Speed,
-        text(language, Key::PlaybackSpeed),
-        text(language, Key::PlaybackSpeedDesc),
+        text(language, Key::SfxTimeStretchTitle),
+        text(language, Key::SfxTimeStretchDesc),
         |frame| {
-            let presets = [
-                (PlaybackSpeed::HALF, "0.5×"),
-                (PlaybackSpeed::THREE_QUARTERS, "0.75×"),
-                (PlaybackSpeed::NORMAL, "1×"),
-                (PlaybackSpeed::ONE_AND_QUARTER, "1.25×"),
-                (PlaybackSpeed::ONE_AND_HALF, "1.5×"),
-                (PlaybackSpeed::DOUBLE, "2×"),
-            ];
-            let mut index = presets
-                .iter()
-                .position(|(speed, _)| *speed == app.playback_speed)
-                .unwrap_or(2);
-            let labels: Vec<&str> = presets.iter().map(|(_, label)| *label).collect();
-            if frame.segmented("settings-playback-speed", &mut index, &labels)
-                && let Some((speed, _)) = presets.get(index)
-            {
-                app.set_playback_speed(*speed);
-            }
+            row(
+                frame,
+                app_icons,
+                Glyph::Clock,
+                text(language, Key::PlaybackSpeed),
+                text(language, Key::PlaybackSpeedDesc),
+                compact,
+                |frame| {
+                    let labels = ["0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×"];
+                    let mut index = PlaybackSpeed::ALL
+                        .iter()
+                        .position(|&s| s == app.playback_speed)
+                        .unwrap_or(2);
+                    if kit::segmented(frame, "settings-sfx-speed", &mut index, &labels)
+                        && let Some(&speed) = PlaybackSpeed::ALL.get(index)
+                    {
+                        app.set_playback_speed(speed);
+                    }
+                },
+            );
+            row(
+                frame,
+                app_icons,
+                Glyph::Speed,
+                text(language, Key::TimeStretchMode),
+                text(language, Key::TimeStretchModeDesc),
+                compact,
+                |frame| {
+                    let labels = [
+                        text(language, Key::StretchModeMusic),
+                        text(language, Key::StretchModeSpeech),
+                        text(language, Key::StretchModeTape),
+                    ];
+                    let mut index = match app.time_stretch_mode {
+                        TimeStretchMode::Music => 0,
+                        TimeStretchMode::Speech => 1,
+                        TimeStretchMode::Tape => 2,
+                    };
+                    if kit::segmented(frame, "settings-sfx-stretch-mode", &mut index, &labels) {
+                        app.set_time_stretch_mode(match index {
+                            1 => TimeStretchMode::Speech,
+                            2 => TimeStretchMode::Tape,
+                            _ => TimeStretchMode::Music,
+                        });
+                    }
+                },
+            );
         },
     );
+
+    mutations.apply(app);
 }
 
 fn interface_settings(
@@ -284,13 +437,14 @@ fn interface_settings(
     inner_width: f32,
     language: Language,
 ) {
-    let p = palette();
+    let compact = inner_width < COMPACT_SETTINGS_WIDTH;
     row(
         frame,
         app_icons,
         Glyph::Sun,
         text(language, Key::Appearance),
         text(language, Key::AppearanceDesc),
+        compact,
         |frame| {
             let labels = [
                 text(language, Key::FollowSystem),
@@ -302,7 +456,7 @@ fn interface_settings(
                 AppearancePreference::Light => 1,
                 AppearancePreference::Dark => 2,
             };
-            if frame.segmented("settings-appearance", &mut index, &labels) {
+            if kit::segmented(frame, "settings-appearance", &mut index, &labels) {
                 app.set_appearance(match index {
                     1 => AppearancePreference::Light,
                     2 => AppearancePreference::Dark,
@@ -318,6 +472,7 @@ fn interface_settings(
         Glyph::Globe,
         text(language, Key::Language),
         text(language, Key::LanguageDesc),
+        compact,
         |frame| {
             let labels = [
                 text(language, Key::FollowSystem),
@@ -329,7 +484,7 @@ fn interface_settings(
                 LanguagePreference::English => 1,
                 LanguagePreference::SimplifiedChinese => 2,
             };
-            if frame.segmented("settings-language", &mut index, &labels) {
+            if kit::segmented(frame, "settings-language", &mut index, &labels) {
                 app.set_language_preference(match index {
                     1 => LanguagePreference::English,
                     2 => LanguagePreference::SimplifiedChinese,
@@ -339,99 +494,13 @@ fn interface_settings(
         },
     );
 
-    // Accent: each visual theme lends the interface its accent colour.
-    frame
-        .column()
-        .gap(space::SM)
-        .cross(Align::Stretch)
-        .show(|frame| {
-            frame
-                .row()
-                .gap(space::MD)
-                .padding_xy(space::MD, 0.0)
-                .items_center()
-                .show(|frame| {
-                    kit::glyph(
-                        frame,
-                        app_icons.get(Glyph::Palette),
-                        icon_size::MD,
-                        p.text_secondary,
-                    );
-                    frame.column().flex(1.0).gap(space::XXS).show(|frame| {
-                        kit::text_strong(
-                            frame,
-                            text(language, Key::SubjectEffect),
-                            type_scale::LABEL,
-                            p.text,
-                        );
-                        kit::text_clip(
-                            frame,
-                            text(language, Key::VisualDescription),
-                            type_scale::CAPTION,
-                            p.text_secondary,
-                        );
-                    });
-                });
-            let themes = visual_themes();
-            let active = app.visual_stage.theme % themes.len();
-            let (columns, item_width) =
-                kit::columns_for(inner_width - space::LG * 2.0, 150.0, space::SM, 4);
-            let indices: Vec<usize> = (0..themes.len()).collect();
-            for chunk in indices.chunks(columns) {
-                frame.row().gap(space::SM).show(|frame| {
-                    for &index in chunk {
-                        let selected = index == active;
-                        let accent = themes[index].preset().accent;
-                        let copy = visual_theme_text(language, index);
-                        let id = format!("theme-card-{index}");
-                        let (response, ()) = frame
-                            .row()
-                            .id_label(&id, copy.name)
-                            .width(item_width)
-                            .height(control::MD)
-                            .padding_xy(space::MD, 0.0)
-                            .gap(space::SM)
-                            .items_center()
-                            .bg(if selected {
-                                p.surface_selected
-                            } else {
-                                p.surface_sunken
-                            })
-                            .corner_radii(radius::MD)
-                            .show(|frame| {
-                                frame
-                                    .row()
-                                    .width(14.0)
-                                    .height(14.0)
-                                    .bg(Color::rgba(accent[0], accent[1], accent[2], 255))
-                                    .corner_radii(radius::PILL)
-                                    .show(|_| {});
-                                frame
-                                    .text(copy.name)
-                                    .size(type_scale::CAPTION)
-                                    .weight(if selected { 650.0 } else { 500.0 })
-                                    .color(if selected { p.text } else { p.text_secondary })
-                                    .flex(1.0)
-                                    .ellipsis()
-                                    .show();
-                                if selected {
-                                    kit::glyph(frame, app_icons.get(Glyph::Check), 14.0, p.text);
-                                }
-                            });
-                        if response.clicked && !selected {
-                            app.apply_visual_theme(index);
-                        }
-                    }
-                });
-            }
-        });
-
     row(
         frame,
         app_icons,
         Glyph::Grid,
         text(language, Key::PlaylistDisplayStyle),
         text(language, Key::PlaylistDisplayStyleDesc),
+        compact,
         |frame| {
             let labels = [
                 text(language, Key::ListView),
@@ -441,7 +510,7 @@ fn interface_settings(
                 PlaylistDisplay::List => 0,
                 PlaylistDisplay::Covers => 1,
             };
-            if frame.segmented("settings-playlist-display", &mut index, &labels) {
+            if kit::segmented(frame, "settings-playlist-display", &mut index, &labels) {
                 app.set_playlist_display(if index == 1 {
                     PlaylistDisplay::Covers
                 } else {
@@ -450,114 +519,272 @@ fn interface_settings(
             }
         },
     );
-
-    row(
-        frame,
-        app_icons,
-        Glyph::Pause,
-        text(language, Key::LazyVisuals),
-        text(language, Key::LazyVisualsDesc),
-        |frame| {
-            let mut lazy = app.lazy_visuals();
-            frame.size_next(44.0, 24.0);
-            if frame.switch("##settings-lazy-visuals", &mut lazy) {
-                app.set_lazy_visuals(lazy);
-            }
-        },
-    );
-
-    row(
-        frame,
-        app_icons,
-        Glyph::Stage,
-        text(language, Key::OpenFineTune),
-        text(language, Key::OpenFineTuneDesc),
-        |frame| {
-            if kit::button(
-                frame,
-                "settings-open-stage",
-                text(language, Key::OpenVisualStage),
-                None,
-                Tone::Primary,
-            )
-            .clicked
-            {
-                app.view = View::Visuals;
-                app.visual_controls_open = true;
-            }
-        },
-    );
 }
 
-fn library_settings(app: &mut App, frame: &mut Frame, app_icons: &Icons, language: Language) {
-    let folders = format!(
-        "{} {}",
-        app.library_roots().len(),
-        text(language, Key::MusicFolders)
-    );
-    row(
-        frame,
-        app_icons,
-        Glyph::Folder,
-        text(language, Key::MonitoredFolders),
-        &folders,
-        |frame| {
-            if kit::button(
+fn format_count(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (idx, ch) in digits.chars().rev().enumerate() {
+        if idx > 0 && idx % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
+fn format_folders_summary(folder_count: usize, track_count: usize, language: Language) -> String {
+    let folders_num = format_count(folder_count);
+    let tracks_num = format_count(track_count);
+    match language {
+        Language::English => {
+            let folder_unit = if folder_count == 1 {
+                "folder"
+            } else {
+                "folders"
+            };
+            let track_unit = if track_count == 1 { "track" } else { "tracks" };
+            format!("{folders_num} {folder_unit}  ·  {tracks_num} {track_unit}")
+        }
+        Language::SimplifiedChinese => {
+            format!("{folders_num} 个文件夹  ·  {tracks_num} 首曲目")
+        }
+    }
+}
+
+fn format_lyrics_desc(coverage: Option<(usize, usize)>, language: Language) -> String {
+    let base = text(language, Key::TimedLyricsDesc);
+    let Some((matched, total)) = coverage else {
+        return base.to_string();
+    };
+    if total == 0 {
+        return base.to_string();
+    }
+    let matched_s = format_count(matched);
+    let total_s = format_count(total);
+    match language {
+        Language::English => format!("{base}  ·  {matched_s} / {total_s} matched"),
+        Language::SimplifiedChinese => format!("{base}  ·  已匹配 {matched_s} / {total_s} 首"),
+    }
+}
+
+fn library_settings(
+    app: &mut App,
+    frame: &mut Frame,
+    app_icons: &Icons,
+    inner_width: f32,
+    language: Language,
+) {
+    let compact = inner_width < COMPACT_SETTINGS_WIDTH;
+    library_folders_card(app, frame, app_icons, compact, language);
+    library_scanning_card(app, frame, app_icons, compact, language);
+    library_lyrics_and_formats_card(app, frame, app_icons, compact, language);
+}
+
+fn library_folders_card(
+    app: &mut App,
+    frame: &mut Frame,
+    app_icons: &Icons,
+    compact: bool,
+    language: Language,
+) {
+    let p = palette();
+    let folders_summary =
+        format_folders_summary(app.library_roots().len(), app.tracks().len(), language);
+    let mut add_folder = false;
+    let mut add_files = false;
+    let mut render_actions = |frame: &mut Frame| {
+        frame.row().gap(space::SM).items_center().show(|frame| {
+            if kit::button_sm(
                 frame,
-                "settings-open-folders",
-                text(language, Key::Folders),
-                Some(app_icons.get(Glyph::ChevronRight)),
+                "settings-add-files",
+                text(language, Key::AddFilesShort),
+                Some(app_icons.get(Glyph::Music)),
                 Tone::Filled,
             )
             .clicked
             {
-                app.view = View::Folders;
+                add_files = true;
             }
-        },
-    );
-    row(
+            if kit::button_sm(
+                frame,
+                "settings-add-folder",
+                text(language, Key::AddFolderShort),
+                Some(app_icons.get(Glyph::FolderPlus)),
+                Tone::Primary,
+            )
+            .clicked
+            {
+                add_folder = true;
+            }
+        });
+    };
+    kit::card(frame, |frame| {
+        frame.row().gap(space::MD).items_center().show(|frame| {
+            icon_well(frame, app_icons, Glyph::Folder);
+            frame.column().flex(1.0).gap(space::XXS).show(|frame| {
+                frame
+                    .text(text(language, Key::MonitoredFolders))
+                    .size(type_scale::HEADLINE)
+                    .weight(650.0)
+                    .color(p.text)
+                    .show();
+                kit::text_clip(
+                    frame,
+                    &folders_summary,
+                    type_scale::CAPTION,
+                    p.text_secondary,
+                );
+            });
+            if !compact {
+                render_actions(frame);
+            }
+        });
+        if compact {
+            render_actions(frame);
+        }
+        folders::monitored_folder_rows(app, frame, app_icons, language);
+    });
+    if add_folder
+        && let Some(uri) = optics_window::pick_folder(Some(text(language, Key::AddMusicFolder)))
+    {
+        app.add_music_folder_by_uri(&uri);
+    }
+    if add_files && let Ok(uris) = optics_window::pick_files(Some(text(language, Key::AddFile))) {
+        for uri in uris {
+            app.add_music_file_by_uri(&uri);
+        }
+    }
+}
+
+fn library_scanning_card(
+    app: &mut App,
+    frame: &mut Frame,
+    app_icons: &Icons,
+    compact: bool,
+    language: Language,
+) {
+    section(
         frame,
         app_icons,
         Glyph::Refresh,
         text(language, Key::ScanPolicy),
-        text(language, Key::RescanLibraryHint),
+        text(language, Key::ScanningSectionDesc),
         |frame| {
-            let labels = [
-                text(language, Key::ScanPolicyStartup),
-                text(language, Key::ScanPolicyManual),
-            ];
-            let mut index = match app.scan_policy() {
-                ScanPolicy::Startup => 0,
-                ScanPolicy::Manual => 1,
-            };
-            if frame.segmented("settings-scan-policy", &mut index, &labels) {
-                app.set_scan_policy(if index == 1 {
-                    ScanPolicy::Manual
-                } else {
-                    ScanPolicy::Startup
-                });
-            }
-            let label = if app.scanning {
-                text(language, Key::Scanning)
-            } else {
-                text(language, Key::RescanLibrary)
-            };
-            if kit::button(
+            row(
                 frame,
-                "settings-rescan",
-                label,
-                None,
-                if app.scanning {
-                    Tone::Active
-                } else {
-                    Tone::Filled
+                app_icons,
+                Glyph::Clock,
+                text(language, Key::ScanCadence),
+                text(language, Key::ScanCadenceDesc),
+                compact,
+                |frame| {
+                    let labels = [
+                        text(language, Key::ScanPolicyStartup),
+                        text(language, Key::ScanPolicyManual),
+                    ];
+                    let mut index = match app.scan_policy() {
+                        ScanPolicy::Startup => 0,
+                        ScanPolicy::Manual => 1,
+                    };
+                    if kit::segmented(frame, "settings-scan-policy", &mut index, &labels) {
+                        app.set_scan_policy(if index == 1 {
+                            ScanPolicy::Manual
+                        } else {
+                            ScanPolicy::Startup
+                        });
+                    }
                 },
-            )
-            .clicked
-                && !app.scanning
-            {
-                app.rescan_library();
-            }
+            );
+            row(
+                frame,
+                app_icons,
+                Glyph::Drive,
+                text(language, Key::ManualRescan),
+                text(language, Key::ManualRescanDesc),
+                compact,
+                |frame| {
+                    let label = if app.scanning {
+                        text(language, Key::Scanning)
+                    } else {
+                        text(language, Key::RescanLibrary)
+                    };
+                    if kit::button_sm(
+                        frame,
+                        "settings-rescan",
+                        label,
+                        Some(app_icons.get(Glyph::Refresh)),
+                        if app.scanning {
+                            Tone::Active
+                        } else {
+                            Tone::Filled
+                        },
+                    )
+                    .clicked
+                        && !app.scanning
+                    {
+                        app.rescan_library();
+                    }
+                },
+            );
+        },
+    );
+}
+
+fn library_lyrics_and_formats_card(
+    app: &mut App,
+    frame: &mut Frame,
+    app_icons: &Icons,
+    compact: bool,
+    language: Language,
+) {
+    let p = palette();
+    let lyrics_desc = format_lyrics_desc(app.lyrics_coverage(), language);
+    section(
+        frame,
+        app_icons,
+        Glyph::DiscPlay,
+        text(language, Key::LyricsAndFormats),
+        text(language, Key::LyricsAndFormatsDesc),
+        |frame| {
+            row(
+                frame,
+                app_icons,
+                Glyph::Lyrics,
+                text(language, Key::TimedLyricsTitle),
+                &lyrics_desc,
+                compact,
+                |frame| {
+                    frame.row().gap(space::XS).items_center().show(|frame| {
+                        kit::chip(frame, "W3C TTML", None, p.accent_ink, p.accent_soft);
+                        kit::chip(
+                            frame,
+                            text(language, Key::LyricsCapabilitySyllable),
+                            None,
+                            p.text_secondary,
+                            p.surface_control,
+                        );
+                        kit::chip(
+                            frame,
+                            text(language, Key::LyricsCapabilityTranslation),
+                            None,
+                            p.text_secondary,
+                            p.surface_control,
+                        );
+                    });
+                },
+            );
+            row(
+                frame,
+                app_icons,
+                Glyph::Waveform,
+                text(language, Key::AudioDecodersTitle),
+                text(language, Key::AudioDecodersDesc),
+                compact,
+                |frame| {
+                    folders::format_chip_pills(frame, compact);
+                },
+            );
         },
     );
 }
@@ -600,34 +827,50 @@ fn system_settings(
         (Key::CatalogFile, app.catalog_path().to_path_buf()),
     ];
     let mut copied = None;
-    for (key, path) in &paths {
-        let path_str = path.display().to_string();
-        let detail = format!("{}  ·  {}", format_file_size(path), path_str);
-        frame.push_id(text(language, *key));
-        row(
-            frame,
-            app_icons,
-            Glyph::Drive,
-            text(language, *key),
-            &detail,
-            |frame| {
-                if kit::icon_button(
-                    frame,
-                    "btn-copy-path",
-                    text(language, Key::CopyPath),
-                    app_icons.get(Glyph::Copy),
-                    control::SM,
-                    icon_size::SM,
-                    Tone::Ghost,
-                )
-                .clicked
-                {
-                    copied = Some(path_str.clone());
-                }
-            },
-        );
-        frame.pop_id();
-    }
+    frame
+        .column()
+        .gap(space::XXS)
+        .padding(space::XS)
+        .cross(Align::Stretch)
+        .bg(p.surface_sunken)
+        .corner_radii(radius::MD)
+        .show(|frame| {
+            for (key, path) in &paths {
+                let path_str = path.display().to_string();
+                let detail = format!("{}  ·  {}", format_file_size(path), path_str);
+                frame.push_id(text(language, *key));
+                frame
+                    .row()
+                    .gap(space::MD)
+                    .padding_xy(space::SM, space::SM)
+                    .items_center()
+                    .show(|frame| {
+                        frame.column().flex(1.0).gap(space::XXS).show(|frame| {
+                            kit::text_strong(
+                                frame,
+                                text(language, *key),
+                                type_scale::LABEL,
+                                p.text,
+                            );
+                            kit::text_clip(frame, &detail, type_scale::CAPTION, p.text_tertiary);
+                        });
+                        if kit::icon_button(
+                            frame,
+                            "btn-copy-path",
+                            text(language, Key::CopyPath),
+                            app_icons.get(Glyph::Copy),
+                            control::SM,
+                            icon_size::SM,
+                            Tone::Ghost,
+                        )
+                        .clicked
+                        {
+                            copied = Some(path_str.clone());
+                        }
+                    });
+                frame.pop_id();
+            }
+        });
     if let Some(path) = copied {
         frame.copy(&path);
         app.set_toast(text(language, Key::PathCopied).to_string(), false);
@@ -636,21 +879,22 @@ fn system_settings(
     let specs = [
         (
             text(language, Key::AudioEngine),
-            "Symphonia (FLAC, MP3, WAV, ALAC, OGG, AAC)",
+            text(language, Key::EngineAudioSpec),
         ),
         (
             text(language, Key::GraphicsStack),
-            "Optics (window · immediate UI · GFX canvas)",
+            text(language, Key::EngineGraphicsSpec),
         ),
         (
             text(language, Key::StorageBackend),
-            "SQLite catalogue · atomic JSON state",
+            text(language, Key::EngineStorageSpec),
         ),
         (
             text(language, Key::PrivacyModel),
             text(language, Key::PureLocal),
         ),
     ];
+    let compact = inner_width < COMPACT_SETTINGS_WIDTH;
     frame
         .column()
         .gap(space::SM)
@@ -659,32 +903,12 @@ fn system_settings(
         .bg(p.surface_sunken)
         .corner_radii(radius::MD)
         .show(|frame| {
-            frame.row().gap(space::SM).items_center().show(|frame| {
-                kit::text_strong(
-                    frame,
-                    text(language, Key::EngineSpecs),
-                    type_scale::LABEL,
-                    p.text,
-                );
-                kit::fill(frame);
-                if kit::button(
-                    frame,
-                    "btn-reset-defaults",
-                    text(language, Key::ResetDefaults),
-                    Some(app_icons.get(Glyph::Refresh)),
-                    Tone::Ghost,
-                )
-                .clicked
-                {
-                    app.volume = 0.72;
-                    app.apply_volume();
-                    app.set_playback_mode(PlaybackMode::Sequential);
-                    app.set_playback_speed(PlaybackSpeed::NORMAL);
-                    app.set_playlist_display(PlaylistDisplay::List);
-                    app.set_lazy_visuals(false);
-                    app.set_toast(text(language, Key::DefaultsRestored).to_string(), false);
-                }
-            });
+            kit::text_strong(
+                frame,
+                text(language, Key::EngineSpecs),
+                type_scale::LABEL,
+                p.text,
+            );
             for (title, value) in specs {
                 frame.row().gap(space::SM).items_center().show(|frame| {
                     frame
@@ -697,6 +921,39 @@ fn system_settings(
                 });
             }
         });
+
+    let mut reset_defaults = false;
+    row(
+        frame,
+        app_icons,
+        Glyph::RotateCcw,
+        text(language, Key::ResetDefaults),
+        text(language, Key::ResetDefaultsDesc),
+        compact,
+        |frame| {
+            if kit::button_sm(
+                frame,
+                "btn-reset-defaults",
+                text(language, Key::ResetDefaults),
+                Some(app_icons.get(Glyph::RotateCcw)),
+                Tone::Filled,
+            )
+            .clicked
+            {
+                reset_defaults = true;
+            }
+        },
+    );
+    if reset_defaults {
+        app.volume = 0.72;
+        app.apply_volume();
+        app.set_playback_mode(PlaybackMode::Sequential);
+        app.set_playback_speed(PlaybackSpeed::NORMAL);
+        app.set_time_stretch_mode(TimeStretchMode::Music);
+        app.reset_audio_effects();
+        app.set_playlist_display(PlaylistDisplay::List);
+        app.set_toast(text(language, Key::DefaultsRestored).to_string(), false);
+    }
 }
 
 fn format_file_size(path: &std::path::Path) -> String {
@@ -733,4 +990,45 @@ fn format_file_size(path: &std::path::Path) -> String {
         cache.insert(path.to_path_buf(), (now, formatted.clone()));
         formatted
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folders_summary_uses_proper_plurals_and_separators() {
+        assert_eq!(
+            format_folders_summary(1, 1, Language::English),
+            "1 folder  ·  1 track"
+        );
+        assert_eq!(
+            format_folders_summary(1, 1_977, Language::English),
+            "1 folder  ·  1,977 tracks"
+        );
+        assert_eq!(
+            format_folders_summary(3, 12_345, Language::English),
+            "3 folders  ·  12,345 tracks"
+        );
+        assert_eq!(
+            format_folders_summary(1, 1_977, Language::SimplifiedChinese),
+            "1 个文件夹  ·  1,977 首曲目"
+        );
+    }
+
+    #[test]
+    fn lyrics_desc_appends_coverage_when_library_is_non_empty() {
+        let base_en = text(Language::English, Key::TimedLyricsDesc);
+        assert_eq!(format_lyrics_desc(None, Language::English), base_en);
+        assert_eq!(format_lyrics_desc(Some((0, 0)), Language::English), base_en);
+        assert_eq!(
+            format_lyrics_desc(Some((12, 1_977)), Language::English),
+            format!("{base_en}  ·  12 / 1,977 matched")
+        );
+        let base_zh = text(Language::SimplifiedChinese, Key::TimedLyricsDesc);
+        assert_eq!(
+            format_lyrics_desc(Some((12, 1_977)), Language::SimplifiedChinese),
+            format!("{base_zh}  ·  已匹配 12 / 1,977 首")
+        );
+    }
 }

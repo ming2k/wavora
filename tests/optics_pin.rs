@@ -28,7 +28,7 @@ const OPTICS_PACKAGES: [&str; 9] = [
 const DECLARED_DEPENDENCIES: [&str; 4] = ["optics-app", "optics-gfx", "optics-ui", "optics-window"];
 
 /// Lowest Optics release this workspace's presentation path is written against.
-const ADOPTED_OPTICS_VERSION: (u32, u32, u32) = (0, 0, 95);
+const ADOPTED_OPTICS_VERSION: (u32, u32, u32) = (0, 0, 119);
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

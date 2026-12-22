@@ -1,20 +1,20 @@
 //! The shell: sidebar, compact navigation, the content card, and toasts.
 
-use super::kit::{self, Tone};
+use super::kit;
 use super::shared::metric_alpha;
 use super::*;
-use optics_ui::sys::optics_ui_icon_id;
+use optics_ui::IconId;
 use std::cell::Cell;
 use wavora_app::AppearancePreference;
 
-/// Brand row, destination tiles, library rows, playlists header, footer.
-const BRAND_HEIGHT: f32 = 40.0;
-const TILE_HEIGHT: f32 = 64.0;
-const FOOTER_HEIGHT: f32 = 40.0;
+/// Library status anchor, destination tiles, recent row, playlists header, footer.
+const STATUS_HEIGHT: f32 = 32.0;
+const TILE_HEIGHT: f32 = 56.0;
+const FOOTER_HEIGHT: f32 = 36.0;
 const SECTION_GAP: f32 = space::XL;
 
 /// The glyph a destination draws with, solid when it is the current page.
-pub(super) fn view_icon(app_icons: &Icons, view: View, selected: bool) -> optics_ui_icon_id {
+pub(super) fn view_icon(app_icons: &Icons, view: View, selected: bool) -> IconId {
     let glyph = match view {
         View::Home => Glyph::Home,
         View::Recent => Glyph::Clock,
@@ -37,7 +37,7 @@ pub(super) fn view_label(language: Language, view: View) -> &'static str {
             View::Home => Key::Home,
             View::Recent => Key::Recent,
             View::Library => Key::Songs,
-            View::Albums => Key::Albums,
+            View::Albums => Key::AlbumsTitle,
             View::Favorites => Key::Favorites,
             View::Playlists => Key::Playlists,
             View::Folders => Key::Folders,
@@ -82,23 +82,36 @@ pub(super) fn sidebar(
         .width(width)
         .height(height)
         .gap(0.0)
-        .padding_xy(space::XS, space::XS)
+        .padding_xy(space::SM, space::MD)
         .cross(Align::Stretch)
         .show(|frame| {
-            let inner = width - space::XS * 2.0;
-            brand_row(frame, app_icons);
-            frame.spacer(space::LG);
+            let inner = width - space::SM * 2.0;
 
-            // Primary destinations: a 2×2 grid of tiles.
+            // Top anchor: local library status (clicks through to Settings → Library).
+            sidebar_library_status(app, frame, app_icons, language);
+            frame.spacer(space::MD);
+
+            // Zone 1: Primary destinations (2×2 grid of tiles).
             let tile_width = (inner - space::SM) * 0.5;
-            for pair in [[View::Home, View::Library], [View::Albums, View::Visuals]] {
+            for (row_idx, pair) in [
+                [
+                    (View::Home, "nav-tile-Home"),
+                    (View::Library, "nav-tile-Library"),
+                ],
+                [
+                    (View::Albums, "nav-tile-Albums"),
+                    (View::Favorites, "nav-tile-Favorites"),
+                ],
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 frame.row().gap(space::SM).show(|frame| {
-                    for view in pair {
+                    for (view, id) in pair {
                         let selected = is_current(app, view);
-                        let id = format!("nav-tile-{view:?}");
                         if kit::nav_tile(
                             frame,
-                            &id,
+                            id,
                             view_label(language, view),
                             view_icon(app_icons, view, selected),
                             selected,
@@ -110,137 +123,107 @@ pub(super) fn sidebar(
                         }
                     }
                 });
-                frame.spacer(space::SM);
-            }
-            frame.spacer(SECTION_GAP - space::SM);
-
-            // Library rows.
-            for (view, trailing) in [
-                (View::Favorites, None),
-                (View::Recent, None),
-                (View::Folders, None),
-            ] {
-                let selected = is_current(app, view);
-                let id = format!("nav-row-{view:?}");
-                if kit::nav_row(
-                    frame,
-                    &id,
-                    view_label(language, view),
-                    view_icon(app_icons, view, selected),
-                    selected,
-                    trailing,
-                )
-                .clicked
-                {
-                    navigate(app, view);
+                if row_idx == 0 {
+                    frame.spacer(space::SM);
                 }
-                frame.spacer(space::XXS);
             }
             frame.spacer(SECTION_GAP);
 
-            // Playlists.
+            // Zone 2: Recent listening history.
+            let recent_selected = is_current(app, View::Recent);
+            if kit::nav_row(
+                frame,
+                "nav-row-Recent",
+                view_label(language, View::Recent),
+                view_icon(app_icons, View::Recent, recent_selected),
+                recent_selected,
+                None,
+            )
+            .clicked
+            {
+                navigate(app, View::Recent);
+            }
+            frame.spacer(SECTION_GAP);
+
+            // Zone 3: Playlists (non-clickable heading + frameless icon actions).
             let playlists_selected = is_current(app, View::Playlists);
             frame
                 .row()
                 .height(control::SM)
-                .gap(space::XS)
+                .gap(space::XXS)
                 .padding_xy(space::MD, 0.0)
                 .items_center()
                 .show(|frame| {
-                    let (header, ()) = frame
-                        .row()
-                        .id_label("sidebar-playlists-header", text(language, Key::Playlists))
-                        .flex(1.0)
-                        .height(28.0)
-                        .items_center()
-                        .corner_radii(radius::SM)
-                        .show(|frame| {
-                            frame
-                                .text(text(language, Key::Playlists))
-                                .size(type_scale::CAPTION)
-                                .weight(650.0)
-                                .color(if playlists_selected {
-                                    p.text
-                                } else {
-                                    p.text_tertiary
-                                })
-                                .show();
-                        });
-                    if header.clicked {
-                        navigate(app, View::Playlists);
-                    }
-                    if kit::icon_button(
+                    frame
+                        .text(text(language, Key::Playlists))
+                        .size(type_scale::CAPTION)
+                        .weight(650.0)
+                        .color(if playlists_selected {
+                            p.text
+                        } else {
+                            p.text_tertiary
+                        })
+                        .show();
+                    kit::fill(frame);
+                    if kit::frameless_icon_button(
                         frame,
                         "sidebar-new-playlist",
                         text(language, Key::NewPlaylist),
                         app_icons.get(Glyph::Plus),
                         28.0,
                         icon_size::SM,
-                        Tone::Ghost,
+                        false,
                     )
                     .clicked
                     {
                         app.create_playlist_quick();
                         app.view = View::Playlists;
                     }
+                    if kit::frameless_icon_button(
+                        frame,
+                        "sidebar-playlists-overview",
+                        text(language, Key::Playlists),
+                        app_icons.get(Glyph::ChevronRight),
+                        28.0,
+                        icon_size::SM,
+                        playlists_selected,
+                    )
+                    .clicked
+                    {
+                        navigate(app, View::Playlists);
+                    }
                 });
             frame.spacer(space::XS);
 
-            let fixed = BRAND_HEIGHT
-                + space::LG
+            let fixed = space::MD * 2.0
+                + STATUS_HEIGHT
+                + space::MD
                 + TILE_HEIGHT * 2.0
-                + space::SM * 2.0
+                + space::SM
                 + SECTION_GAP
-                + (control::MD + space::XXS) * 3.0
+                + control::MD
                 + SECTION_GAP
                 + control::SM
                 + space::XS
-                + FOOTER_HEIGHT
-                + space::SM
-                + space::XS * 2.0;
-            frame.size_next(0.0, (height - fixed).max(1.0));
-            frame.scroll("sidebar-playlists", |frame| {
+                + space::MD
+                + FOOTER_HEIGHT;
+            let playlists_height = (height - fixed).max(0.0);
+            if playlists_height >= 1.0 {
                 frame
-                    .column()
-                    .gap(space::XXS)
-                    .cross(Align::Stretch)
+                    .scroll_area("sidebar-playlists")
+                    .height(playlists_height)
                     .show(|frame| {
-                        sidebar_playlists(app, frame, app_icons, playlist_artwork);
+                        frame
+                            .column()
+                            .gap(space::XXS)
+                            .cross(Align::Stretch)
+                            .show(|frame| {
+                                sidebar_playlists(app, frame, app_icons, playlist_artwork, language);
+                            });
                     });
-            });
-            frame.spacer(space::SM);
+            }
+            frame.spacer(space::MD);
             sidebar_footer(app, frame, app_icons, language);
-        });
-}
-
-fn brand_row(frame: &mut Frame, app_icons: &Icons) {
-    let p = palette();
-    frame
-        .row()
-        .height(BRAND_HEIGHT)
-        .gap(space::SM + space::XXS)
-        .padding_xy(space::SM, 0.0)
-        .items_center()
-        .show(|frame| {
-            frame
-                .row()
-                .width(30.0)
-                .height(30.0)
-                .items_center()
-                .cross(Align::Center)
-                .bg(p.accent)
-                .corner_radii(9.0)
-                .show(|frame| {
-                    kit::fill(frame);
-                    kit::glyph(frame, app_icons.get(Glyph::Wavora), 20.0, p.on_accent);
-                    kit::fill(frame);
-                });
-            frame
-                .text("Wavora")
-                .size(type_scale::TITLE)
-                .weight(700.0)
-                .color(p.text)
-                .show();
         });
 }
 
@@ -249,27 +232,69 @@ fn sidebar_playlists(
     frame: &mut Frame,
     app_icons: &Icons,
     playlist_artwork: &ArtworkGallery<PlaylistId>,
+    language: Language,
 ) {
     let p = palette();
+    if app.playlists().is_empty() {
+        let label = text(language, Key::CreateFirstPlaylist);
+        let id = "sidebar-create-first-playlist";
+        let motion = frame.motion(id);
+        let fg = p
+            .text_tertiary
+            .lerp(p.text_secondary, motion.hover_t)
+            .lerp(p.text_tertiary, motion.active_t * 0.25);
+        let (response, ()) = frame
+            .row()
+            .id_label(id, label)
+            .height(control::MD)
+            .gap(space::SM)
+            .padding_xy(space::MD, 0.0)
+            .items_center()
+            .bg(Color::TRANSPARENT)
+            .show(|frame| {
+                kit::glyph(frame, app_icons.get(Glyph::Plus), icon_size::SM, fg);
+                frame
+                    .text(label)
+                    .size(type_scale::CAPTION)
+                    .color(fg)
+                    .flex(1.0)
+                    .ellipsis()
+                    .show();
+            });
+        if response.clicked {
+            app.create_playlist_quick();
+            app.view = View::Playlists;
+        }
+        return;
+    }
     let detail_open = app.view == View::Playlists && app.playlist_detail_open();
     let selected = app.selected_playlist_id();
     let mut clicked = None;
     for playlist in app.playlists() {
         let is_selected = detail_open && selected == Some(playlist.id);
         let row_id = format!("sidebar-pl-{}", playlist.id);
+        let motion = frame.motion(&row_id);
+        let row_bg = if is_selected {
+            p.surface_selected.lerp(p.pressed, motion.active_t * 0.45)
+        } else {
+            Color::TRANSPARENT
+                .lerp(p.hover, motion.hover_t)
+                .lerp(p.pressed, motion.active_t)
+        };
+        let label_color = if is_selected {
+            p.text
+        } else {
+            p.text_secondary.lerp(p.text, motion.hover_t)
+        };
         let texture = playlist_artwork.texture(playlist.id);
         let (response, ()) = frame
             .row()
             .id_label(&row_id, &playlist.name)
             .height(control::MD)
             .gap(space::MD)
-            .padding_xy(space::SM, 0.0)
+            .padding_xy(space::MD, 0.0)
             .items_center()
-            .bg(if is_selected {
-                p.surface_selected
-            } else {
-                Color::TRANSPARENT
-            })
+            .bg(row_bg)
             .corner_radii(radius::MD)
             .show(|frame| {
                 kit::artwork(frame, app_icons, texture, 28.0, radius::XS, Glyph::Playlist);
@@ -277,11 +302,7 @@ fn sidebar_playlists(
                     .text(&playlist.name)
                     .size(type_scale::LABEL)
                     .weight(if is_selected { 600.0 } else { 500.0 })
-                    .color(if is_selected {
-                        p.text
-                    } else {
-                        p.text_secondary
-                    })
+                    .color(label_color)
                     .flex(1.0)
                     .ellipsis()
                     .show();
@@ -296,10 +317,70 @@ fn sidebar_playlists(
     }
 }
 
-/// Library status (offline, track count or scan progress) and the
-/// appearance and settings buttons.
-fn sidebar_footer(app: &mut App, frame: &mut Frame, app_icons: &Icons, language: Language) {
+/// Top anchor showing local library track count or live scan state; clicks
+/// through to Settings → Library to manage watched folders.
+fn sidebar_library_status(app: &mut App, frame: &mut Frame, app_icons: &Icons, language: Language) {
     let p = palette();
+    let id = "sidebar-library-status";
+    let motion = frame.motion(id);
+    let (status_glyph, icon_color, text_color, bg, status) = if app.scanning {
+        (
+            Glyph::Refresh,
+            p.accent_ink,
+            p.accent_ink,
+            p.accent_soft.lerp(p.pressed, motion.active_t * 0.45),
+            text(language, Key::Scanning).to_owned(),
+        )
+    } else {
+        (
+            Glyph::Drive,
+            p.text_tertiary.lerp(p.text_secondary, motion.hover_t),
+            p.text_secondary.lerp(p.text, motion.hover_t),
+            Color::TRANSPARENT
+                .lerp(p.hover, motion.hover_t)
+                .lerp(p.pressed, motion.active_t),
+            format!(
+                "{} {}",
+                app.tracks().len(),
+                text(language, Key::TracksInFolder)
+            ),
+        )
+    };
+    let (response, ()) = frame
+        .row()
+        .id_label(id, text(language, Key::ManageFolders))
+        .height(STATUS_HEIGHT)
+        .gap(space::SM)
+        .padding_xy(space::MD, 0.0)
+        .items_center()
+        .bg(bg)
+        .corner_radii(radius::MD)
+        .show(|frame| {
+            kit::glyph(frame, app_icons.get(status_glyph), 14.0, icon_color);
+            frame
+                .text(&status)
+                .size(type_scale::CAPTION)
+                .weight(550.0)
+                .color(text_color)
+                .flex(1.0)
+                .ellipsis()
+                .show();
+        });
+    kit::track_tooltip(
+        id,
+        text(language, Key::ManageFolders),
+        response.rect,
+        response.hovered,
+        response.clicked,
+    );
+    if response.clicked {
+        app.set_settings_category(SettingsCategory::Library);
+        app.view = View::Settings;
+    }
+}
+
+/// Minimalist frameless icon-only footer: appearance cycle and settings.
+fn sidebar_footer(app: &mut App, frame: &mut Frame, app_icons: &Icons, language: Language) {
     let appearance = app.appearance();
     let (appearance_glyph, next) = match appearance {
         AppearancePreference::System => (Glyph::Monitor, AppearancePreference::Light),
@@ -311,64 +392,36 @@ fn sidebar_footer(app: &mut App, frame: &mut Frame, app_icons: &Icons, language:
         .row()
         .height(FOOTER_HEIGHT)
         .gap(space::XS)
-        .padding_xy(space::SM, 0.0)
+        .padding_xy(space::XS, 0.0)
         .items_center()
         .show(|frame| {
-            let (status_glyph, status_color, status) = if app.scanning {
-                (
-                    Glyph::Refresh,
-                    p.accent_ink,
-                    text(language, Key::Scanning).to_owned(),
-                )
-            } else {
-                (
-                    Glyph::Drive,
-                    p.text_tertiary,
-                    format!(
-                        "{} {}",
-                        app.tracks().len(),
-                        text(language, Key::TracksInFolder)
-                    ),
-                )
-            };
-            kit::glyph(frame, app_icons.get(status_glyph), 14.0, status_color);
-            frame
-                .text(&status)
-                .size(type_scale::CAPTION)
-                .color(status_color)
-                .flex(1.0)
-                .ellipsis()
-                .show();
-            if kit::icon_button(
+            if kit::frameless_icon_button(
                 frame,
                 "sidebar-appearance",
                 text(language, Key::Appearance),
                 app_icons.get(appearance_glyph),
                 control::SM,
                 icon_size::MD,
-                Tone::Ghost,
+                false,
             )
             .clicked
             {
                 app.set_appearance(next);
             }
-            if kit::icon_button(
+            if kit::frameless_icon_button(
                 frame,
                 "sidebar-settings",
                 text(language, Key::Settings),
                 app_icons.pick(Glyph::Settings, is_settings),
                 control::SM,
                 icon_size::MD,
-                if is_settings {
-                    Tone::Active
-                } else {
-                    Tone::Ghost
-                },
+                is_settings,
             )
             .clicked
             {
                 app.view = View::Settings;
             }
+            kit::fill(frame);
         });
 }
 
@@ -395,13 +448,11 @@ pub(super) fn sidebar_intrinsic_width(frame: &Frame, language: Language) -> f32 
             + 40.0
     };
     let widest = [
-        View::Favorites,
         View::Recent,
-        View::Folders,
         View::Home,
         View::Library,
         View::Albums,
-        View::Visuals,
+        View::Favorites,
     ]
     .into_iter()
     .map(row)
@@ -441,7 +492,19 @@ pub(super) fn compact_navigation(
             ] {
                 let selected = is_current(app, view);
                 let id = format!("compact-nav-{view:?}");
-                let fg = if selected { p.text } else { p.text_secondary };
+                let motion = frame.motion(&id);
+                let fg = if selected {
+                    p.text
+                } else {
+                    p.text_secondary.lerp(p.text, motion.hover_t)
+                };
+                let bg = if selected {
+                    p.surface_selected.lerp(p.pressed, motion.active_t * 0.45)
+                } else {
+                    Color::TRANSPARENT
+                        .lerp(p.hover, motion.hover_t)
+                        .lerp(p.pressed, motion.active_t)
+                };
                 let (response, ()) = frame
                     .row()
                     .id_label(&id, view_label(language, view))
@@ -450,11 +513,7 @@ pub(super) fn compact_navigation(
                     .gap(space::XS)
                     .items_center()
                     .cross(Align::Center)
-                    .bg(if selected {
-                        p.surface_selected
-                    } else {
-                        Color::TRANSPARENT
-                    })
+                    .bg(bg)
                     .corner_radii(radius::LG)
                     .show(|frame| {
                         kit::fill(frame);
@@ -515,25 +574,22 @@ pub(super) fn transient_toast(
         "transient-toast",
         &PlaceOpts {
             band: Band::Notify,
-            mode: PlaceMode::Exact,
-            rect: Rect {
-                x: toast_x,
-                y: toast_y,
-                w: toast_width,
-                h: 44.0,
-            },
-            transient: false,
             layout: LayoutOpts {
                 padding: Insets::all(space::MD),
                 gap: space::SM,
                 cross: Align::Center,
                 bg: fade(p.surface_raised),
                 corner_radii: radius::LG.into(),
-                shadow: Shadow::new(0.0, 8.0, 24.0, 0.0, fade(p.shadow)),
+                shadow: p.elevation_toast(opacity),
                 min_width: toast_width,
                 ..LayoutOpts::default()
             },
-            ..PlaceOpts::default()
+            ..PlaceOpts::exact(Rect {
+                x: toast_x,
+                y: toast_y,
+                w: toast_width,
+                h: 44.0,
+            })
         },
         |frame| {
             frame.row().gap(space::SM).items_center().show(|frame| {
@@ -562,34 +618,40 @@ pub(super) fn main_content(
     height: f32,
     language: Language,
     galleries: Galleries<'_>,
+    stage_host: Option<(
+        &mut VisualRenderer,
+        Option<&optics_gfx::Device>,
+        &SharedVisualState,
+    )>,
     search_buf: &mut TextBuf,
     playlist_name_buf: &mut TextBuf,
 ) {
     let p = palette();
-    let on_stage = app.view == View::Lyrics || app.view == View::Visuals;
-    let immersive = app.view == View::Lyrics && frame.theme().scrollbar_width() < 0.01;
-    let pad = if on_stage {
-        0.0
+    let on_stage = app.view == View::Visuals;
+    let is_home = app.view == View::Home;
+    let panel_insets = if on_stage || is_home {
+        Insets::ZERO
     } else {
-        space::XXL + space::XS
+        Insets {
+            top: CONTENT_PAD,
+            right: 0.0,
+            bottom: CONTENT_PAD,
+            left: CONTENT_PAD,
+        }
     };
-    let inner_width = (width - pad * 2.0).max(1.0);
-    let inner_height = (height - pad * 2.0).max(1.0);
+    let inner_width = (width - panel_insets.left - panel_insets.right).max(1.0);
+    let inner_height = (height - panel_insets.top - panel_insets.bottom).max(1.0);
     frame.size_next(width, height);
     frame
         .column()
         .flex(1.0)
         .gap(space::LG)
-        .padding(pad)
+        .padding(panel_insets)
         .cross(Align::Stretch)
-        .bg(match app.view {
-            View::Lyrics => Color::rgba(6, 8, 12, 226),
-            View::Visuals => Color::TRANSPARENT,
-            _ => p.surface,
-        })
-        .corner_radii(if immersive { 0.0 } else { radius::XL })
+        .bg(p.surface)
+        .corner_radii(radius::XL)
         .show(|frame| match app.view {
-            View::Home => home::home(
+            View::Home | View::Lyrics => home::home(
                 app,
                 frame,
                 app_icons,
@@ -655,7 +717,8 @@ pub(super) fn main_content(
             View::Folders => {
                 folders::folders(app, frame, app_icons, inner_width, inner_height, language);
             }
-            View::Lyrics => lyrics(
+
+            View::Visuals => visuals::visuals(
                 app,
                 frame,
                 app_icons,
@@ -663,8 +726,17 @@ pub(super) fn main_content(
                 height,
                 language,
                 galleries.current,
+                stage_host,
             ),
-            View::Visuals => visuals::visuals(app, frame, app_icons, width, height, language),
-            View::Settings => settings(app, frame, app_icons, inner_width, inner_height, language),
+            View::Settings => settings(
+                app,
+                frame,
+                app_icons,
+                inner_width,
+                inner_height,
+                language,
+                galleries.current,
+                stage_host,
+            ),
         });
 }

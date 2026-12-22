@@ -1,6 +1,5 @@
 use super::home::album_subtitle;
 use super::kit;
-use super::shared::ellipsize;
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -38,7 +37,8 @@ pub(super) fn recent(
     }
 
     // The albums behind the recent tracks, as a single shelf.
-    let (columns, card) = kit::columns_for(width - space::SM, 148.0, space::SM, 8);
+    let (columns, card) =
+        kit::columns_for((width - CONTENT_PAD).max(160.0), 148.0, space::SM, 8);
     let albums: Vec<(String, String, String, String)> = app
         .recent_albums(columns)
         .into_iter()
@@ -58,13 +58,12 @@ pub(super) fn recent(
         frame.row().gap(space::SM).show(|frame| {
             for (key, title, subtitle, cover) in &albums {
                 let token = album_token(key);
-                request_album_cover(token, cover);
                 let id = format!("recent-album-{token:x}");
                 if kit::cover_card(
                     frame,
                     &id,
                     app_icons,
-                    galleries.albums.texture(token),
+                    galleries.album_cover(token, cover),
                     Glyph::Album,
                     title,
                     subtitle,
@@ -112,6 +111,7 @@ pub(super) fn recent(
         TableOpts {
             row_height: 44.0,
             show_header: true,
+            viewport_width: Some(width),
             viewport_height: Some(table_height),
         },
         |row| recent.get(row).map(|t| t.id) == app.current_track().map(|t| t.id),
@@ -120,9 +120,9 @@ pub(super) fn recent(
                 return String::new();
             };
             match column {
-                0 => ellipsize(&track.title, 48),
-                1 => ellipsize(&track.artist, 26),
-                2 => ellipsize(&track.album, 26),
+                0 => track.title.clone(),
+                1 => track.artist.clone(),
+                2 => track.album.clone(),
                 _ => String::new(),
             }
         },

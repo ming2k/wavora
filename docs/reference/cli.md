@@ -1,55 +1,38 @@
-# CLI & Shortcuts Reference
+# CLI Reference
 
-The `wavora` command-line interface accepts startup view/preset flags and
-audio file or music directory paths.
+Use `wavora` to open the lyrics stage, queue files, scan directories or
+manage the local catalog from the command line.
 
 ## Synopsis
 
 ```bash
 wavora [OPTIONS] [AUDIO_FILE | MUSIC_DIRECTORY]...
+wavora library --help
+wavora playlist --help
 ```
 
 ## Options
 
 | Flag | Description |
-| :--- | :--- |
-| `-h`, `--help` | Print usage and exit (when passed as the first argument). |
-| `-V`, `--version` | Print `wavora <version>` and exit (when passed as the first argument). |
-| `--visuals` | Open the Visual Stage on startup. |
-| `--lyrics` | Open the Lyrics view on startup. |
-| `--preset=<N>` | Select subject effect preset `N` (wraps modulo 11) and activate its matching bundled visual theme on startup. |
+|---|---|
+| `-h`, `--help` | Show this help. |
+| `-V`, `--version` | Show the version. |
+| `--visuals` | Alias for `--lyrics`. |
+| `--lyrics` | Opens the lyrics stage on startup. |
 
 ## Positional Arguments
 
-- `AUDIO_FILE`: Path or `file://` URI to an existing audio file. Queued for
-  playback on startup.
-- `MUSIC_DIRECTORY`: Path or `file://` URI to an existing directory. Scanned
-  for supported music files on startup.
-
-## Keyboard Shortcuts
-
-Transport and stage shortcuts active in the Wavora window
-(`wavora_ui::runner::shortcut_action`):
-
-| Key | Action |
-| :--- | :--- |
-| `Space` | Play / pause |
-| `Left` | Previous track |
-| `Right` | Next track |
-| `Up` | Volume up |
-| `Down` | Volume down |
-| `m` | Toggle mute |
-| `f` | Toggle favorite on the current track |
-| `[` | Step playback speed down (`2×` → `1.5×` → `1.25×` → `1×` → `0.75×` → `0.5×`) |
-| `]` | Step playback speed up (`0.5×` → `0.75×` → `1×` → `1.25×` → `1.5×` → `2×`) |
-| `Esc` | Collapse the Visual Stage fine-tune panel, or leave the Visual Stage |
+- `AUDIO_FILE`: Path or `file://` URI to an audio file. Must exist on
+  disk. Queued for playback.
+- `MUSIC_DIRECTORY`: Path or `file://` URI to a directory. Must exist
+  on disk. Scanned for music.
 
 ## Examples
 
-Open the Visual Stage directly with effect preset `3`:
+Open the lyrics stage:
 
 ```bash
-wavora --visuals --preset=3
+wavora --visuals
 ```
 
 Queue an audio file for playback on startup:
@@ -58,8 +41,78 @@ Queue an audio file for playback on startup:
 wavora /path/to/music.flac
 ```
 
-Scan a music directory on startup:
+Scan a music directory:
 
 ```bash
 wavora ~/Music
 ```
+
+## Headless commands
+
+The first argument `library` or `playlist` selects command mode. Use
+`./library` or `./playlist` for a directory with the same name. Command mode
+opens the same local catalog as the player without starting a window, audio
+device, or scan. Index your music in Wavora first. A read or preflight against
+a missing database fails without initializing it.
+
+Commands return one JSON value on stdout unless exporting M3U8. A trailing
+`--json` is optional. On command failure the exit code is 1 and stderr carries
+a JSON object with an `error` string. Help and version are plain text.
+
+| Command after `wavora` | Result |
+| --- | --- |
+| `library list` | Available tracks with ID, title, artist, album, duration in ms, codec, availability and favorite flag |
+| `library search QUERY` | Same fields, case-insensitive substring in title, artist or album |
+| `playlist list` | Manual playlists, including UUID, name and timestamps |
+| `playlist show ID` | Playlist and ordered items with integer `entry_id`, zero-based `position` and track summary, including missing tracks |
+| `playlist create NAME` | New empty playlist with a fresh ID, even for an existing name |
+| `playlist rename ID NAME` | Trimmed nonempty name and ID |
+| `playlist add ID TRACK_ID` | Appends once. Returns `added` and a new entry ID or null for an existing membership |
+| `playlist move ID ENTRY_ID POSITION` | Moves one occurrence within the current bounds |
+| `playlist remove ID ENTRY_ID` | Removes one occurrence and compacts positions |
+| `playlist delete ID --yes` | Deletes a manual playlist and its entries. Audio files stay intact |
+| `playlist import FILE [--dry-run]` | Creates an ordered playlist from JSON or a UTF-8 file with the .m3u8 extension |
+| `playlist import --stdin [--dry-run]` | Reads JSON from standard input |
+| `playlist export ID [--m3u8]` | Writes JSON v1 or UTF-8 M3U8 with absolute local paths |
+
+### JSON v1
+
+```json
+{
+  "version": 1,
+  "name": "Evening",
+  "id": "813bce46-c454-4f1c-97b7-5d96d9a787da",
+  "tracks": [
+    {"id": "d450ca10-1375-452a-b2cb-cf6f4e569bbe"},
+    {"artist": "Example Artist", "title": "Night Walk", "album": "Live"}
+  ]
+}
+```
+
+Use real track IDs from the destination catalog. The optional top-level
+`id` identifies the playlist. Omitting it requests a fresh UUID on every
+invocation. Reuse a fixed ID to retry a request. An existing manual playlist
+with the same trimmed name and ordered IDs is returned unchanged. Any
+difference is a conflict. Deleting the playlist frees that ID for reuse.
+An export includes its ID. Remove it to create an independent copy.
+
+Each track is either a UUID reference or an exact, case-sensitive title
+and artist pair with optional album. Ambiguous or missing metadata, unknown
+fields, unknown versions and unavailable tracks for new playlists fail the
+entire import. Order and repeats are significant. Input is limited to 16 MiB.
+Names can repeat. System playlists are excluded from command operations.
+
+Preflight reports the candidate ID, name, count and resolved `track_ids`.
+It reserves nothing. Creation checks the resolved IDs again in the write
+transaction. On database contention, retry with a fixed ID. For reproducible
+results, pin the resolved track IDs before committing.
+
+### M3U8
+
+The file stem becomes the playlist name. Paths may be absolute, relative to
+the playlist file, or local file URIs. Comments and empty lines are ignored.
+Every file must resolve to indexed local music. Streams are unsupported.
+Import assigns a fresh playlist ID. Export reveals local file paths and does
+not preserve the playlist UUID. Use JSON for retries or exact identity.
+
+See [creating playlists with an agent](../how-to/playlists.md#creating-playlists-with-an-agent).

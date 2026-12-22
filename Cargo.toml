@@ -22,6 +22,11 @@ repository = "https://github.com/ming2k/wavora"
 [workspace.dependencies]
 crossbeam-channel = "0.5.15"
 blake3 = "1.8.5"
+cosmic-text = "0.19"
+directories = "6.0.0"
+naga = { version = "29.0", default-features = false, features = ["wgsl-in", "spv-out"] }
+toml = "1.2"
+zip = { version = "4.0", default-features = false, features = ["deflate"] }
 # Optics graphics stack (`optics-app` / `optics-window` / `optics-ui` / `optics-gfx`).
 # Canonical and production builds statically link the Optics archives by default
 # via the `static` Cargo feature so shipped binaries carry no runtime dependency
@@ -37,14 +42,15 @@ blake3 = "1.8.5"
 # through each wrapper's documented `sys` re-export (`optics_ui::sys`), so the
 # `-sys` crates and the `static` feature wiring stay owned by the wrapper the
 # code actually calls.
-optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.109", features = ["static"] }
-optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.109", features = ["static"] }
-optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.109", features = ["static"] }
-optics-window = { git = "https://github.com/ming2k/optics", tag = "v0.0.109", features = ["static"] }
+optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.119", features = ["static"] }
+optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.119", features = ["static"] }
+optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.119", features = ["static"] }
+optics-window = { git = "https://github.com/ming2k/optics", tag = "v0.0.119", features = ["static"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 roxmltree = "0.21"
 svgtypes = "0.16"
 quick-xml = "0.42.0"
+realfft = "3.5"
 rusqlite = { version = "0.40.1", default-features = false, features = ["bundled"] }
 rusty-chromaprint = "=0.3.0"
 serde = { version = "1.0.228", features = ["derive"] }
@@ -72,9 +78,40 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
+wavora-library.workspace = true
+wavora-media.workspace = true
+wavora-domain.workspace = true
 optics-app.workspace = true
 wavora-app.workspace = true
 wavora-ui.workspace = true
+
+# Keep image codecs fast even in unoptimized `cargo run` dev builds so local
+# cover decoding stays sub-millisecond without slowing workspace rebuilds.
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.zune-core]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.realfft]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
 
 [profile.release]
 lto = "thin"
@@ -92,3 +129,6 @@ module_name_repetitions = "allow"
 # their `mod.rs`; feature modules reach it via `use super::*`.
 wildcard_imports = "allow"
 too_many_lines = "allow"
+
+[dev-dependencies]
+tempfile = "3"

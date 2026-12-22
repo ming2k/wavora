@@ -20,8 +20,11 @@ pub fn inspector_section<R>(
         .bg(Color::rgba(255, 255, 255, SECTION_SURFACE))
         .corner_radii(radius::LG)
         .show_flat(|frame| {
-            frame.text(title).size(type_scale::CAPTION).show();
-            frame.separator();
+            frame
+                .text(title)
+                .size(type_scale::CAPTION)
+                .weight(600.0)
+                .show();
             body(frame)
         })
 }

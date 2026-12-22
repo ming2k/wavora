@@ -19,6 +19,53 @@ impl App {
         self.config.playlist_display
     }
 
+    // Sample the version before reading so a concurrent commit is retried
+    // on the next tick. Publish the rebuilt state only after all reads succeed.
+    pub(crate) fn reload_external_playlists(&mut self) -> Result<bool, CatalogError> {
+        let version = self.catalog.data_version()?;
+        if version == self.catalog_version {
+            return Ok(false);
+        }
+        let playlists = self.catalog.playlists()?;
+        let previews = load_playlist_previews(&self.catalog, &playlists)?;
+        let selected = self
+            .selected_playlist_id
+            .filter(|id| playlists.iter().any(|p| p.id == *id));
+        let (entries, tracks) = selected.map_or_else(
+            || Ok((Vec::new(), Vec::new())),
+            |id| self.catalog.playlist_detail(id),
+        )?;
+        let selected_entry = self
+            .selected_playlist_row
+            .and_then(|row| self.playlist_entries.get(row));
+        self.selected_playlist_row =
+            selected_entry.and_then(|entry| entries.iter().position(|e| e.id == entry.id));
+        if selected.is_none() {
+            self.playlist_level = PlaylistLevel::Collection;
+        }
+        self.selected_playlist_id = selected;
+        self.playlists = playlists;
+        self.playlist_previews = previews;
+        self.playlist_entries = entries;
+        self.playlist_tracks = tracks;
+        self.playlist_memberships = None;
+        self.pending_playlist_delete = None;
+        self.catalog_version = version;
+        self.refresh_playlist_queue_source();
+        Ok(true)
+    }
+
+    fn refresh_playlist_queue_source(&mut self) {
+        if let QueueSource::Playlist(id) = self.queue_source {
+            if self.playlists.iter().any(|p| p.id == id) {
+                self.sync_active_playlist_queue(id);
+            } else {
+                self.queue_source = QueueSource::Library;
+                self.sync_library_queue();
+            }
+        }
+    }
+
     pub fn select_playlist(&mut self, playlist_id: PlaylistId) {
         if self.selected_playlist_id == Some(playlist_id) {
             return;
@@ -31,7 +78,17 @@ impl App {
 
     pub fn create_playlist(&mut self) {
         let name = self.playlist_name.trim().to_owned();
-        match self.catalog.create_playlist(&name) {
+        self.create_named_playlist(&name);
+    }
+
+    pub fn create_playlist_quick(&mut self) {
+        let count = self.playlists.len() + 1;
+        let default_name = format!("{} {count}", text(self.language, Key::DefaultPlaylistName));
+        self.create_named_playlist(&default_name);
+    }
+
+    fn create_named_playlist(&mut self, name: &str) {
+        match self.catalog.create_playlist(name) {
             Ok(playlist) => {
                 self.selected_playlist_id = Some(playlist.id);
                 self.playlist_level = PlaylistLevel::Detail;
@@ -46,33 +103,13 @@ impl App {
                 self.selected_playlist_row = None;
                 self.refresh_selected_playlist();
             }
-            Err(error) => self.set_toast(format!("Could not create playlist: {error}"), true),
-        }
-    }
-
-    pub fn create_playlist_quick(&mut self) {
-        let count = self.playlists.len() + 1;
-        let default_name = match self.language {
-            Language::SimplifiedChinese => format!("新建歌单 {count}"),
-            Language::English => format!("New Playlist {count}"),
-        };
-        match self.catalog.create_playlist(&default_name) {
-            Ok(playlist) => {
-                let id = playlist.id;
-                self.selected_playlist_id = Some(id);
-                self.playlist_level = PlaylistLevel::Detail;
-                self.playlist_previews.push(PlaylistPreview {
-                    playlist_id: id,
-                    cover_candidates: Vec::new(),
-                });
-                self.playlists.push(playlist);
-                self.playlists
-                    .sort_by_key(|playlist| playlist.name.to_lowercase());
-                self.playlist_name.clear();
-                self.selected_playlist_row = None;
-                self.refresh_selected_playlist();
-            }
-            Err(error) => self.set_toast(format!("Could not create playlist: {error}"), true),
+            Err(error) => self.set_toast(
+                format!(
+                    "{}: {error}",
+                    text(self.language, Key::CreatePlaylistFailed)
+                ),
+                true,
+            ),
         }
     }
 
@@ -97,7 +134,9 @@ impl App {
         self.pending_playlist_delete = None;
         match self.catalog.delete_playlist(playlist_id) {
             Ok(()) => {
+                self.playlist_memberships = None;
                 self.playlists.retain(|playlist| playlist.id != playlist_id);
+                self.refresh_playlist_queue_source();
                 self.playlist_previews
                     .retain(|preview| preview.playlist_id != playlist_id);
                 self.selected_playlist_id = self.playlists.first().map(|playlist| playlist.id);
@@ -105,7 +144,13 @@ impl App {
                 self.selected_playlist_row = None;
                 self.refresh_selected_playlist();
             }
-            Err(error) => self.set_toast(format!("Could not delete playlist: {error}"), true),
+            Err(error) => self.set_toast(
+                format!(
+                    "{}: {error}",
+                    text(self.language, Key::DeletePlaylistFailed)
+                ),
+                true,
+            ),
         }
     }
 
@@ -126,12 +171,22 @@ impl App {
         };
         match self.catalog.remove_playlist_entry(entry.id) {
             Ok(()) => {
+                self.playlist_memberships = None;
                 self.refresh_selected_playlist();
+                if let Some(playlist_id) = self.selected_playlist_id {
+                    self.sync_active_playlist_queue(playlist_id);
+                }
                 self.selected_playlist_row = row
                     .checked_sub(1)
                     .or_else(|| (!self.playlist_entries.is_empty()).then_some(0));
             }
-            Err(error) => self.set_toast(format!("Could not update playlist: {error}"), true),
+            Err(error) => self.set_toast(
+                format!(
+                    "{}: {error}",
+                    text(self.language, Key::UpdatePlaylistFailed)
+                ),
+                true,
+            ),
         }
     }
 
@@ -151,9 +206,18 @@ impl App {
         match self.catalog.move_playlist_entry(entry.id, target) {
             Ok(()) => {
                 self.refresh_selected_playlist();
+                if let Some(playlist_id) = self.selected_playlist_id {
+                    self.sync_active_playlist_queue(playlist_id);
+                }
                 self.selected_playlist_row = Some(target);
             }
-            Err(error) => self.set_toast(format!("Could not reorder playlist: {error}"), true),
+            Err(error) => self.set_toast(
+                format!(
+                    "{}: {error}",
+                    text(self.language, Key::ReorderPlaylistFailed)
+                ),
+                true,
+            ),
         }
     }
 
@@ -164,7 +228,7 @@ impl App {
         self.selected_playlist_row = Some(row);
         if !track.available {
             self.set_toast(
-                "This playlist item is missing from the library".to_owned(),
+                text(self.language, Key::PlaylistItemMissing).to_owned(),
                 true,
             );
             return;
@@ -173,21 +237,13 @@ impl App {
         let Some(playlist_id) = self.selected_playlist_id else {
             return;
         };
-        let mut queue = Vec::new();
-        let mut queue_position = None;
-        for (playlist_row, candidate) in self.playlist_tracks.iter().enumerate() {
-            if candidate.available && self.track_index.contains_key(&candidate.id) {
-                if playlist_row == row {
-                    queue_position = Some(queue.len());
-                }
-                queue.push(candidate.id);
-            }
-        }
-        let Some(queue_position) = queue_position else {
+        let entry_id = self.playlist_entries[row].id;
+        let queue = self.playable_items(&self.playlist_entries, &self.playlist_tracks);
+        let Some(position) = queue.iter().position(|(id, _)| *id == entry_id) else {
             return;
         };
         self.queue_source = QueueSource::Playlist(playlist_id);
-        self.playback_queue = PlaybackQueue::new(queue, Some(queue_position));
+        self.playback_queue = PlaybackQueue::from_playlist(queue, position);
         self.derived.invalidate_queue();
         self.play_track(track_id);
     }
@@ -216,17 +272,13 @@ impl App {
         let result: Result<(Vec<PlaylistEntry>, Vec<Track>), CatalogError> =
             self.selected_playlist_id.map_or_else(
                 || Ok((Vec::new(), Vec::new())),
-                |playlist_id| {
-                    Ok((
-                        self.catalog.playlist_entries(playlist_id)?,
-                        self.catalog.playlist_tracks(playlist_id)?,
-                    ))
-                },
+                |playlist_id| self.catalog.playlist_detail(playlist_id),
             );
         match result {
             Ok((entries, tracks)) => {
                 if let Some(playlist_id) = self.selected_playlist_id {
-                    let preview = playlist_preview(playlist_id, &tracks);
+                    let preview =
+                        playlist_preview(playlist_id, &tracks).with_local_cover(&self.catalog);
                     if let Some(existing) = self
                         .playlist_previews
                         .iter_mut()
@@ -240,7 +292,57 @@ impl App {
                 self.playlist_entries = entries;
                 self.playlist_tracks = tracks;
             }
-            Err(error) => self.set_toast(format!("Could not read playlist: {error}"), true),
+            Err(error) => self.set_toast(
+                format!("{}: {error}", text(self.language, Key::ReadPlaylistFailed)),
+                true,
+            ),
+        }
+    }
+
+    pub(crate) fn refresh_playlist_preview(&mut self, playlist_id: PlaylistId) {
+        if let Ok(cover_candidates) = self
+            .catalog
+            .playlist_cover_candidates(playlist_id, COVER_CANDIDATE_LIMIT)
+        {
+            let preview = PlaylistPreview {
+                playlist_id,
+                cover_candidates,
+            }
+            .with_local_cover(&self.catalog);
+            if let Some(existing) = self
+                .playlist_previews
+                .iter_mut()
+                .find(|candidate| candidate.playlist_id == playlist_id)
+            {
+                *existing = preview;
+            } else {
+                self.playlist_previews.push(preview);
+            }
+        }
+    }
+
+    fn playable_items(&self, entries: &[PlaylistEntry], tracks: &[Track]) -> Vec<(i64, TrackId)> {
+        entries
+            .iter()
+            .zip(tracks)
+            .filter(|(_, track)| track.available && self.track_index.contains_key(&track.id))
+            .map(|(entry, track)| (entry.id, track.id))
+            .collect()
+    }
+
+    pub(crate) fn sync_active_playlist_queue(&mut self, playlist_id: PlaylistId) {
+        if self.queue_source != QueueSource::Playlist(playlist_id) {
+            return;
+        }
+        let items = if self.selected_playlist_id == Some(playlist_id) {
+            self.playable_items(&self.playlist_entries, &self.playlist_tracks)
+        } else if let Ok((entries, tracks)) = self.catalog.playlist_detail(playlist_id) {
+            self.playable_items(&entries, &tracks)
+        } else {
+            return;
+        };
+        if self.playback_queue.replace_playlist(items) {
+            self.derived.invalidate_queue();
         }
     }
 
@@ -248,7 +350,13 @@ impl App {
         match load_playlist_previews(&self.catalog, &self.playlists) {
             Ok(previews) => self.playlist_previews = previews,
             Err(error) => {
-                self.set_toast(format!("Could not read playlist covers: {error}"), true);
+                self.set_toast(
+                    format!(
+                        "{}: {error}",
+                        text(self.language, Key::ReadPlaylistCoversFailed)
+                    ),
+                    true,
+                );
             }
         }
     }

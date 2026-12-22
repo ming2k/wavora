@@ -15,9 +15,11 @@ gstreamer-app = "0.25.2"
 image.workspace = true
 notify = "8.2.0"
 quick-xml.workspace = true
+realfft.workspace = true
 rodio = { version = "0.22.2", default-features = false, features = ["symphonia-all"] }
 rusty-chromaprint.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 symphonia.workspace = true
 thiserror.workspace = true
 walkdir.workspace = true
@@ -36,3 +38,6 @@ too_many_lines = "allow"
 # Only used for the scan-worker priority demotion (nice + ioprio).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

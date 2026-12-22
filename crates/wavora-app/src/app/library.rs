@@ -42,6 +42,7 @@ impl App {
                 LibraryEvent::Track(scanned) => page.push_observation(*scanned),
                 LibraryEvent::TrackUnchanged { uri } => page.push_presence(uri),
                 LibraryEvent::TrackRemoved { uri } => page.push_absence(uri),
+                LibraryEvent::DirectoryRemoved { uri_prefix } => page.push_dir_absence(uri_prefix),
                 LibraryEvent::ScanFinished {
                     scope,
                     discovered,
@@ -49,6 +50,12 @@ impl App {
                 } => {
                     self.commit_page(&mut page);
                     self.finish_session(&scope, discovered, rejected);
+                }
+                LibraryEvent::WatchBatchFinished { updated } => {
+                    self.commit_page(&mut page);
+                    if updated > 0 {
+                        self.finish_watched_batch();
+                    }
                 }
                 LibraryEvent::Error(message) => {
                     self.commit_page(&mut page);
@@ -89,21 +96,28 @@ impl App {
         match self.catalog.finish_scan() {
             Ok(_) => self.reload_library(),
             Err(CatalogError::NoActiveScan) => {}
-            Err(error) => self.set_toast(format!("Catalog scan failed: {error}"), true),
+            Err(error) => self.set_toast(
+                format!("{}: {error}", text(self.language, Key::CatalogScanFailed)),
+                true,
+            ),
         }
         self.refresh_selected_playlist();
         self.refresh_playlist_previews();
         self.refresh_recent();
         if rejected > 0 {
-            self.set_toast(
-                format!("{rejected} {}", text(self.language, Key::ScanSummary)),
-                true,
-            );
+            let key = if rejected == 1 {
+                Key::ScanSummarySingular
+            } else {
+                Key::ScanSummary
+            };
+            self.set_toast(format!("{rejected} {}", text(self.language, key)), true);
         } else if discovered > 0 {
-            self.set_toast(
-                format!("{discovered} {}", text(self.language, Key::AddedTracks)),
-                false,
-            );
+            let key = if discovered == 1 {
+                Key::AddedTrack
+            } else {
+                Key::AddedTracks
+            };
+            self.set_toast(format!("{discovered} {}", text(self.language, key)), false);
         }
         if self.current_index.is_none()
             && let Ok(Some(id)) = self.catalog.last_track_id()
@@ -111,6 +125,34 @@ impl App {
             self.current_index = self.track_index.get(&id).copied();
         }
         self.watch_scope(scope);
+        if self.active_scans == 0
+            && let Ok(active_hashes) = self.catalog.active_artwork_hashes()
+        {
+            self.scanner.prune_artwork_cache(active_hashes);
+        }
+    }
+
+    /// Finalizes a background filesystem-watcher batch that added or updated
+    /// at least one track.
+    ///
+    /// Restores canonical library sort order and refreshes derived views
+    /// without opening a catalog scan session, re-registering watches, or
+    /// flashing scan-progress / error-toast notifications.
+    pub(crate) fn finish_watched_batch(&mut self) {
+        self.reload_library();
+        self.refresh_selected_playlist();
+        self.refresh_playlist_previews();
+        self.refresh_recent();
+        if self.current_index.is_none()
+            && let Ok(Some(id)) = self.catalog.last_track_id()
+        {
+            self.current_index = self.track_index.get(&id).copied();
+        }
+        if self.active_scans == 0
+            && let Ok(active_hashes) = self.catalog.active_artwork_hashes()
+        {
+            self.scanner.prune_artwork_cache(active_hashes);
+        }
     }
 
     /// Watches every location the session covered, so later external changes
@@ -198,10 +240,24 @@ impl App {
         {
             self.track_menu = None;
         }
+        if self
+            .playlist_picker
+            .is_some_and(|picker| !self.track_index.contains_key(&picker.track_id))
+        {
+            self.playlist_picker = None;
+        }
         // Removals shift every index above the holes, and the visible lists
         // hold *indices* into `tracks`; they cannot be patched cheaply, so they
         // are invalidated and re-derived on the next read.
         self.finish_projection_update(current_id, true);
+        self.refresh_selected_playlist();
+        self.refresh_playlist_previews();
+        self.refresh_recent();
+        if self.active_scans == 0
+            && let Ok(active_hashes) = self.catalog.active_artwork_hashes()
+        {
+            self.scanner.prune_artwork_cache(active_hashes);
+        }
     }
 
     /// Shared tail of a page's projection update: keep the playback cursor on
@@ -214,8 +270,6 @@ impl App {
         self.sync_library_queue();
         if indices_moved {
             self.derived.invalidate_tracks();
-        } else {
-            self.derived.invalidate_queue();
         }
     }
 
@@ -229,7 +283,13 @@ impl App {
     pub(crate) fn reload_library(&mut self) {
         match self.catalog.available_tracks() {
             Ok(tracks) => self.replace_tracks(tracks),
-            Err(error) => self.set_toast(format!("Catalog refresh failed: {error}"), true),
+            Err(error) => self.set_toast(
+                format!(
+                    "{}: {error}",
+                    text(self.language, Key::CatalogRefreshFailed)
+                ),
+                true,
+            ),
         }
     }
 
@@ -261,6 +321,7 @@ impl App {
             self.track_search_keys[index] = search_key;
             self.derived
                 .track_replaced(index, search_key_hit, search_key_hit && favorite);
+            self.lyrics_coverage.invalidate();
             return;
         }
         let index = self.tracks.len();
@@ -269,6 +330,7 @@ impl App {
         self.track_search_keys.push(search_key);
         self.tracks.push(track);
         self.derived.track_appended(index, search_key_hit, favorite);
+        self.lyrics_coverage.invalidate();
     }
 
     /// Whether a track's `artist\ttitle\talbum` key satisfies the active
@@ -293,6 +355,7 @@ impl App {
         // adjusted: the delta would require diffing two whole libraries.
         self.derived.stats = CatalogStatsIndex::default();
         self.derived.stats.rebuild(&self.tracks);
+        self.lyrics_coverage.invalidate();
         self.current_index = current_id.and_then(|id| self.track_index.get(&id).copied());
         // A rescan can drop the row whose menu is open. The menu names a
         // track id, so it must not survive into a catalog that no longer has
@@ -303,6 +366,12 @@ impl App {
             .is_some_and(|menu| !self.track_index.contains_key(&menu.track_id))
         {
             self.track_menu = None;
+        }
+        if self
+            .playlist_picker
+            .is_some_and(|picker| !self.track_index.contains_key(&picker.track_id))
+        {
+            self.playlist_picker = None;
         }
         self.sync_library_queue();
         self.derived.invalidate_tracks();
@@ -359,7 +428,11 @@ impl App {
             },
             Instant::now(),
         ) {
-            self.play_index(index);
+            if favorites_only {
+                self.play_favorite_track(track_id);
+            } else {
+                self.play_index(index);
+            }
         }
     }
 
@@ -404,10 +477,27 @@ impl App {
         let favorite = track.favorite;
         if let Err(error) = self.catalog.set_favorite(track_id, favorite) {
             track.favorite = !favorite;
-            self.set_toast(format!("Could not update favorites: {error}"), true);
+            self.set_toast(
+                format!(
+                    "{}: {error}",
+                    text(self.language, Key::UpdateFavoritesFailed)
+                ),
+                true,
+            );
             return;
         }
         self.derived.favorites_dirty = true;
+        self.derived.stats.set_favorite(favorite);
+        for item in &mut self.recent {
+            if item.id == track_id {
+                item.favorite = favorite;
+            }
+        }
+        for entry in &mut self.most_played {
+            if entry.track.id == track_id {
+                entry.track.favorite = favorite;
+            }
+        }
         let message = if favorite {
             format!("{} · {}", text(self.language, Key::Favorited), track.title)
         } else {
@@ -417,6 +507,7 @@ impl App {
                 track.title
             )
         };
+        self.sync_library_queue();
         self.set_toast(message, false);
     }
 
@@ -430,18 +521,163 @@ impl App {
             .map(|track| track.favorite)
     }
 
+    /// Appends one track to the specified playlist, skipping duplicates.
+    ///
+    /// Returns `true` when the track was newly added.
+    pub fn add_track_to_playlist(&mut self, playlist_id: PlaylistId, track_id: TrackId) -> bool {
+        let Some(playlist_name) = self
+            .playlists
+            .iter()
+            .find(|playlist| playlist.id == playlist_id)
+            .map(|playlist| playlist.name.clone())
+        else {
+            return false;
+        };
+        match self.catalog.add_unique(playlist_id, track_id) {
+            Ok(None) => {
+                self.set_toast(
+                    format!(
+                        "{} · {}",
+                        text(self.language, Key::AlreadyInPlaylist),
+                        playlist_name
+                    ),
+                    false,
+                );
+                false
+            }
+            Ok(Some(_)) => {
+                self.playlist_memberships = None;
+                if self.selected_playlist_id == Some(playlist_id) {
+                    self.refresh_selected_playlist();
+                    self.selected_playlist_row = self.playlist_tracks.len().checked_sub(1);
+                } else {
+                    self.refresh_playlist_preview(playlist_id);
+                }
+                self.sync_active_playlist_queue(playlist_id);
+                self.set_toast(
+                    format!(
+                        "{} · {}",
+                        text(self.language, Key::AddedToPlaylist),
+                        playlist_name
+                    ),
+                    false,
+                );
+                true
+            }
+            Err(error) => {
+                self.set_toast(
+                    format!(
+                        "{}: {error}",
+                        text(self.language, Key::UpdatePlaylistFailed)
+                    ),
+                    true,
+                );
+                false
+            }
+        }
+    }
+
+    /// Returns the cached set of user playlists that currently contain `track_id`.
+    pub fn playlists_containing_track(&mut self, track_id: TrackId) -> &HashSet<PlaylistId> {
+        let needs_load = self
+            .playlist_memberships
+            .as_ref()
+            .is_none_or(|(cached_id, _)| *cached_id != track_id);
+        if needs_load {
+            let set = self
+                .catalog
+                .playlists_containing_track(track_id)
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            return &self.playlist_memberships.insert((track_id, set)).1;
+        }
+        &self
+            .playlist_memberships
+            .get_or_insert_with(|| (track_id, HashSet::new()))
+            .1
+    }
+
+    /// Removes `track_id` from `playlist_id`.
+    ///
+    /// Returns `true` when at least one entry was removed.
+    pub fn remove_track_from_playlist(
+        &mut self,
+        playlist_id: PlaylistId,
+        track_id: TrackId,
+    ) -> bool {
+        let Some(playlist_name) = self
+            .playlists
+            .iter()
+            .find(|playlist| playlist.id == playlist_id)
+            .map(|playlist| playlist.name.clone())
+        else {
+            return false;
+        };
+        match self
+            .catalog
+            .remove_track_from_playlist(playlist_id, track_id)
+        {
+            Ok(removed) if removed > 0 => {
+                self.playlist_memberships = None;
+                if self.selected_playlist_id == Some(playlist_id) {
+                    self.refresh_selected_playlist();
+                    self.selected_playlist_row = self
+                        .selected_playlist_row
+                        .and_then(|row| {
+                            row.min(self.playlist_entries.len().saturating_sub(1))
+                                .into()
+                        })
+                        .filter(|_| !self.playlist_entries.is_empty());
+                } else {
+                    self.refresh_playlist_preview(playlist_id);
+                }
+                self.sync_active_playlist_queue(playlist_id);
+                self.set_toast(
+                    format!(
+                        "{} · {}",
+                        text(self.language, Key::RemovedFromPlaylist),
+                        playlist_name
+                    ),
+                    false,
+                );
+                true
+            }
+            Ok(_) => false,
+            Err(error) => {
+                self.set_toast(
+                    format!(
+                        "{}: {error}",
+                        text(self.language, Key::UpdatePlaylistFailed)
+                    ),
+                    true,
+                );
+                false
+            }
+        }
+    }
+
+    /// Toggles membership of `track_id` in `playlist_id`.
+    ///
+    /// Returns `true` if the track is in the playlist after the toggle, or `false` if removed.
+    pub fn toggle_track_in_playlist(&mut self, playlist_id: PlaylistId, track_id: TrackId) -> bool {
+        if self
+            .playlists_containing_track(track_id)
+            .contains(&playlist_id)
+        {
+            self.remove_track_from_playlist(playlist_id, track_id);
+            false
+        } else {
+            self.add_track_to_playlist(playlist_id, track_id)
+        }
+    }
+
     /// Appends one track to the currently selected playlist.
     pub fn add_track_to_selected_playlist(&mut self, track_id: TrackId) {
         let Some(playlist_id) = self.selected_playlist_id else {
             return;
         };
-        match self.catalog.add_to_playlist(playlist_id, track_id) {
-            Ok(_) => {
-                self.refresh_selected_playlist();
-                self.selected_playlist_row = self.playlist_tracks.len().checked_sub(1);
-            }
-            Err(error) => self.set_toast(format!("Could not update playlist: {error}"), true),
-        }
+        self.add_track_to_playlist(playlist_id, track_id);
     }
 
     pub fn set_playlist_display(&mut self, display: PlaylistDisplay) {
@@ -489,14 +725,35 @@ impl App {
         match self.catalog.recent_tracks(RECENT_TRACK_LIMIT) {
             Ok(recent) => self.recent = recent,
             Err(error) => {
-                self.set_toast(format!("Could not read playback history: {error}"), true);
+                self.set_toast(
+                    format!(
+                        "{}: {error}",
+                        text(self.language, Key::ReadPlaybackHistoryFailed)
+                    ),
+                    true,
+                );
+            }
+        }
+        match self
+            .catalog
+            .most_played_tracks(MOST_PLAYED_LIMIT, MOST_PLAYED_MIN_PLAYS)
+        {
+            Ok(most_played) => self.most_played = most_played,
+            Err(error) => {
+                self.set_toast(
+                    format!(
+                        "{}: {error}",
+                        text(self.language, Key::ReadPlaybackHistoryFailed)
+                    ),
+                    true,
+                );
             }
         }
     }
 
     #[must_use]
     pub fn favorite_count(&self) -> usize {
-        self.tracks.iter().filter(|track| track.favorite).count()
+        self.derived.stats.favorites
     }
 
     /// Cheap length probe that never materializes the filtered list when a
@@ -654,6 +911,7 @@ impl App {
         if roots.is_empty() {
             return;
         }
+        self.lyrics_coverage.invalidate();
         if let Ok(cache) = self.catalog.audio_evidence_cache() {
             self.scanner.set_audio_evidence_cache(cache);
         }
@@ -664,17 +922,209 @@ impl App {
     }
 
     pub(crate) fn sync_library_queue(&mut self) {
-        if self.queue_source != QueueSource::Library {
-            return;
-        }
+        let tracks = match self.queue_source.clone() {
+            QueueSource::Library => self.tracks.iter().map(|track| track.id).collect(),
+            QueueSource::Favorites => self
+                .tracks
+                .iter()
+                .filter(|track| track.favorite)
+                .map(|track| track.id)
+                .collect(),
+            QueueSource::Recent => self
+                .recent
+                .iter()
+                .filter(|track| self.track_index.contains_key(&track.id))
+                .map(|track| track.id)
+                .collect(),
+            QueueSource::DailyMix => self.daily_mix().to_vec(),
+            QueueSource::MostPlayed => self
+                .most_played
+                .iter()
+                .filter(|entry| self.track_index.contains_key(&entry.track.id))
+                .map(|entry| entry.track.id)
+                .collect(),
+            QueueSource::Album { key, .. } => {
+                self.albums();
+                self.album(&key)
+                    .map(|album| {
+                        album
+                            .tracks
+                            .iter()
+                            .copied()
+                            .filter(|id| self.track_index.contains_key(id))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+            QueueSource::Playlist(playlist_id) => {
+                self.sync_active_playlist_queue(playlist_id);
+                return;
+            }
+        };
         let preferred = self
             .playback_queue
             .current()
             .or_else(|| self.current_track().map(|track| track.id));
-        self.playback_queue.replace(
-            self.tracks.iter().map(|track| track.id).collect(),
-            preferred,
+        if self.playback_queue.replace(tracks, preferred) {
+            self.derived.invalidate_queue();
+        }
+    }
+}
+
+#[cfg(test)]
+mod watcher_event_tests {
+    use super::*;
+    use wavora_media::{AcousticFingerprint, FileIdentity, ScannedTrack};
+
+    fn test_app(dir: &Path) -> App {
+        let store = PersistenceStore::at(
+            dir.join("config.toml"),
+            dir.join("state.json"),
+            dir.join("user-data.json"),
         );
-        self.derived.invalidate_queue();
+        let mut config = AppConfig::default();
+        config.language = LanguagePreference::English;
+        App::new(
+            config,
+            AppState::default(),
+            UserData::default(),
+            store,
+            &[],
+            SharedVisualState::default(),
+        )
+        .expect("create app")
+    }
+
+    fn scanned_track(path: &str, title: &str, sig_byte: u8) -> ScannedTrack {
+        let mut track =
+            Track::from_path(TrackId::new(), format!("file://{path}"), Path::new(path));
+        track.title = title.to_owned();
+        track.artist = "Artist".to_owned();
+        track.album = "Album".to_owned();
+        track.duration_ms = 120_000;
+        ScannedTrack {
+            track,
+            path: PathBuf::from(path),
+            file: FileIdentity {
+                device: Some(1),
+                inode: Some(u64::from(sig_byte)),
+                size_bytes: 1024,
+                modified_ns: 100,
+            },
+            audio_signature: [sig_byte; 32],
+            acoustic_fingerprint: AcousticFingerprint::from_parts(1, Vec::new()),
+        }
+    }
+
+    #[test]
+    fn watched_batch_updates_library_silently_in_sorted_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(dir.path());
+
+        let zeta = scanned_track("/music/zeta.flac", "Zeta", 1);
+        let alpha = scanned_track("/music/alpha.flac", "Alpha", 2);
+        app.apply_library_events([
+            LibraryEvent::Track(Box::new(zeta)),
+            LibraryEvent::Track(Box::new(alpha)),
+            LibraryEvent::WatchBatchFinished { updated: 2 },
+        ]);
+
+        assert!(!app.scanning);
+        assert_eq!(app.active_scans, 0);
+        assert!(app.toast.is_none(), "watcher batch should not show a toast");
+        let titles: Vec<&str> = app.tracks().iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, vec!["Alpha", "Zeta"]);
+    }
+
+    #[test]
+    fn manual_scan_summary_uses_singular_and_plural_copy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(dir.path());
+        let scope = ScanScope::single(dir.path());
+
+        app.apply_library_events([
+            LibraryEvent::ScanStarted(scope.clone()),
+            LibraryEvent::ScanFinished {
+                scope: scope.clone(),
+                discovered: 0,
+                rejected: 1,
+            },
+        ]);
+        let toast = app.transient_toast().expect("singular rejected toast");
+        assert!(toast.is_error);
+        assert_eq!(toast.message, "1 file could not be decoded and was skipped");
+
+        app.apply_library_events([
+            LibraryEvent::ScanStarted(scope.clone()),
+            LibraryEvent::ScanFinished {
+                scope: scope.clone(),
+                discovered: 0,
+                rejected: 2,
+            },
+        ]);
+        let toast = app.transient_toast().expect("plural rejected toast");
+        assert!(toast.is_error);
+        assert_eq!(
+            toast.message,
+            "2 files could not be decoded and were skipped"
+        );
+
+        app.apply_library_events([
+            LibraryEvent::ScanStarted(scope.clone()),
+            LibraryEvent::ScanFinished {
+                scope,
+                discovered: 1,
+                rejected: 0,
+            },
+        ]);
+        let toast = app.transient_toast().expect("singular added toast");
+        assert!(!toast.is_error);
+        assert_eq!(toast.message, "1 track added");
+    }
+
+    #[test]
+    fn directory_removed_only_drops_tracks_under_matching_prefix() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(dir.path());
+
+        let t1 = scanned_track("/music/Album/01.flac", "One", 1);
+        let t2 = scanned_track("/music/Album/disc2/02.flac", "Two", 2);
+        let sibling = scanned_track("/music/Album2/03.flac", "Three", 3);
+        app.apply_library_events([
+            LibraryEvent::Track(Box::new(t1)),
+            LibraryEvent::Track(Box::new(t2)),
+            LibraryEvent::Track(Box::new(sibling)),
+            LibraryEvent::WatchBatchFinished { updated: 3 },
+        ]);
+        assert_eq!(app.tracks().len(), 3);
+
+        app.apply_library_events([LibraryEvent::DirectoryRemoved {
+            uri_prefix: "file:///music/Album/".to_owned(),
+        }]);
+
+        let titles: Vec<&str> = app.tracks().iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, vec!["Three"]);
+        assert!(app.transient_toast().is_none());
+    }
+
+    #[test]
+    fn track_unchanged_outside_scan_restores_unavailable_track() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(dir.path());
+
+        let t1 = scanned_track("/music/restored.flac", "Restored", 9);
+        let uri = t1.track.uri.clone();
+        app.apply_library_events([
+            LibraryEvent::Track(Box::new(t1)),
+            LibraryEvent::WatchBatchFinished { updated: 1 },
+        ]);
+        assert_eq!(app.tracks().len(), 1);
+
+        app.apply_library_events([LibraryEvent::TrackRemoved { uri: uri.clone() }]);
+        assert_eq!(app.tracks(), []);
+
+        app.apply_library_events([LibraryEvent::TrackUnchanged { uri }]);
+        assert_eq!(app.tracks().len(), 1);
+        assert_eq!(app.tracks()[0].title, "Restored");
     }
 }

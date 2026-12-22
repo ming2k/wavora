@@ -58,8 +58,15 @@ pub fn theme_accent(theme_index: usize) -> [u8; 3] {
 /// The palette `app` paints with this frame.
 #[must_use]
 pub fn palette_for(app: &App) -> Palette {
+    palette_for_accent(app, None)
+}
+
+/// The palette `app` paints with this frame, honoring an active VFX pack's
+/// signature accent color when declared.
+#[must_use]
+pub fn palette_for_accent(app: &App, vfx_accent: Option<[u8; 3]>) -> Palette {
     Palette::new(
         resolve_appearance(app.appearance()),
-        theme_accent(app.visual_stage.theme),
+        vfx_accent.unwrap_or_else(|| theme_accent(app.visual_stage.theme)),
     )
 }

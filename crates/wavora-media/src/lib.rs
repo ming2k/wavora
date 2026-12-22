@@ -8,6 +8,7 @@
 
 mod artwork;
 mod audio;
+mod dsp;
 mod library;
 mod lyrics;
 mod scan;
@@ -15,15 +16,20 @@ mod stretcher;
 mod uri;
 mod watcher;
 
-pub use artwork::{ArtworkData, artwork_hash, extract_thumbnail, load_artwork};
-pub use audio::{AudioController, AudioError, AudioEvent};
+pub use artwork::{ArtworkData, ArtworkDiskCache, THUMBNAIL_MAX_EDGE, artwork_hash, load_artwork};
+pub use audio::{
+    AudioController, AudioError, AudioEvent, OutputLatencySnapshot, OutputTransportProfile,
+};
+pub use dsp::DspChain;
 pub use library::{
     AcousticFingerprint, CachedAudioEvidence, FileIdentity, LibraryEvent, LibraryScanner,
     SUPPORTED_AUDIO_EXTENSIONS, SUPPORTED_AUDIO_MIME_TYPES, ScannedTrack,
     acoustic_fingerprints_match, is_supported_audio, mime_type_for_extension,
     mime_types_for_extension,
 };
-pub use lyrics::{LoadedLyrics, LyricsLoadError, load_sidecar_lyrics, lyric_sidecar_paths};
+pub use lyrics::{
+    LoadedLyrics, LyricsLoadError, has_sidecar_lyrics, load_sidecar_lyrics, lyric_sidecar_paths,
+};
 pub use scan::{ScanRoot, ScanScope};
 pub use stretcher::{MAX_SPEED, MIN_SPEED, TimeStretcher};
 pub use uri::{file_uri_to_path, path_to_file_uri};

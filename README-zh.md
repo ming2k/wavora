@@ -10,6 +10,8 @@
 [Optics](https://github.com/ming2k/optics) 图形栈渲染，本地解码音频，
 配合音频驱动的视觉舞台。
 
+脚本和 AI 可以用 `wavora library search` 查询本地曲库，通过 `wavora playlist import --stdin` 创建歌单。参见[操作示例](docs/how-to/playlists.md#creating-playlists-with-an-agent)和[命令参考](docs/reference/cli.md#headless-commands)。
+
 ## 演示
 
 <!-- 视频通过 GitHub issue 评论框上传，得到 user-attachments 链接，单独成行即可自动嵌入 -->
@@ -38,17 +40,12 @@ install -Dm644 share/metainfo/io.github.ming2k.Wavora.metainfo.xml \
 
 ## 构建
 
-需要 Rust ≥ 1.92、meson、Vulkan 1.3、Wayland 和 GStreamer 1.20+。
+需要 Rust ≥ 1.92、Meson ≥ 1.8、Ninja、libclang、Vulkan 1.3、Wayland 和 GStreamer 1.20+。
 
 ```bash
-# 1. 构建并安装 Optics（一次性）
-git clone https://github.com/ming2k/optics.git && cd optics
-meson setup build --prefix=/usr/local -Ddefault_library=static -Dexamples=false
-meson compile -C build && sudo meson install -C build
-
-# 2. 构建 Wavora
-cd .. && git clone https://github.com/ming2k/wavora.git && cd wavora
-PKG_CONFIG_ALL_STATIC=1 cargo build --release
+git clone https://github.com/ming2k/wavora.git
+cd wavora
+cargo build --release --locked
 ```
 
 从源码检出的贡献者：参见[开发环境配置](docs/dev/setup.md)了解 `cargo run` 迭代工作流。
@@ -57,7 +54,7 @@ PKG_CONFIG_ALL_STATIC=1 cargo build --release
 
 ```bash
 cargo run --release -- ~/Music
-cargo run --release -- --visuals --preset=0
+cargo run --release -- --visuals
 ```
 
 全部启动参数与命令行用法见 [CLI 参考](docs/reference/cli.md)。

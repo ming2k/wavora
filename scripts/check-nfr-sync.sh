@@ -25,7 +25,7 @@ doc="$repo_root/docs/reference/nonfunctional.md"
 
 # anchor format: file|CONSTANT|value-token
 anchors='
-crates/wavora-app/src/app/mod.rs|VISUAL_STAGE_MIN_INTERVAL|1.0 / 30.0
+crates/wavora-app/src/app/mod.rs|VISUAL_STAGE_MIN_INTERVAL|1.0 / 60.0
 crates/wavora-media/src/audio.rs|FRAMES_PER_BUFFER|1_024
 crates/wavora-audio-analysis/src/lib.rs|SPECTRUM_BANDS|32
 crates/wavora-media/src/library.rs|SIGNATURE_SECONDS|30
@@ -47,7 +47,8 @@ while IFS='|' read -r file constant value; do
     fi
 
     # Side 1: the source definition line still carries the value.
-    if ! grep -qE "^[[:space:]]*(pub )?const ${constant}.*=.*${value}" "$source_path"; then
+    actual=$(sed -nE "s/^[[:space:]]*(pub )?const ${constant}:[^=]+=[[:space:]]*([^;]+);.*/\2/p" "$source_path")
+    if [ "$actual" != "$value" ]; then
         echo "nfr sync: FAIL $constant - $file no longer defines it as ${value}" >&2
         errors=$((errors + 1))
         continue

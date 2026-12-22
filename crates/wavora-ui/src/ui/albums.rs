@@ -2,7 +2,6 @@
 
 use super::home::album_subtitle;
 use super::kit::{self, Tone};
-use super::shared::ellipsize;
 use super::*;
 
 const CARD_MIN: f32 = 168.0;
@@ -30,26 +29,32 @@ pub(super) fn albums(
     }
     let count = app.derived_albums().len();
     let subtitle = format!("{count} {}", text(language, Key::Albums));
-    kit::page_header(frame, text(language, Key::Albums), Some(&subtitle), |_| {});
+    kit::page_header(
+        frame,
+        text(language, Key::AlbumsTitle),
+        Some(&subtitle),
+        |_| {},
+    );
     if count == 0 {
         kit::empty_state(
             frame,
             app_icons,
             Glyph::Album,
-            text(language, Key::Albums),
+            text(language, Key::AlbumsTitle),
             text(language, Key::NoAlbums),
             (width - 80.0).clamp(240.0, 420.0),
         );
         return;
     }
 
-    let grid_width = width - space::SM;
+    let grid_width = (width - CONTENT_PAD).max(160.0);
     let (columns, card) = kit::columns_for(grid_width, CARD_MIN, space::SM, CARD_MAX_COLUMNS);
     let row_height = card + CARD_CHROME - space::SM * 2.0 + space::SM * 2.0;
     let row_step = row_height + space::SM;
     let rows = count.div_ceil(columns);
     let viewport = (height - 72.0).max(80.0);
-    let scroll_y = scroll_offset(frame, GRID_SCROLL_ID)
+    let scroll_y = frame
+        .scroll_offset(GRID_SCROLL_ID)
         .map_or(0.0, |(_, y)| y)
         .max(0.0);
     let first = (scroll_y / row_step).floor() as usize;
@@ -58,46 +63,54 @@ pub(super) fn albums(
     let end = (first + visible + 1).min(rows);
 
     let mut opened = None;
-    frame.size_next(width, viewport);
-    frame.scroll(GRID_SCROLL_ID, |frame| {
-        frame
-            .column()
-            .width(grid_width)
-            .gap(space::SM)
-            .cross(Align::Stretch)
-            .show(|frame| {
-                if start > 0 {
-                    frame.spacer(start as f32 * row_step - space::SM);
-                }
-                let albums = app.derived_albums();
-                for row in start..end {
-                    frame.row().height(row_height).gap(space::SM).show(|frame| {
-                        for album in albums.iter().skip(row * columns).take(columns) {
-                            let token = album_token(&album.key);
-                            request_album_cover(token, &album.cover_uri);
-                            let id = format!("albums-card-{token:x}");
-                            if kit::cover_card(
-                                frame,
-                                &id,
-                                app_icons,
-                                galleries.albums.texture(token),
-                                Glyph::Album,
-                                &album.title,
-                                &album_subtitle(album, language),
-                                card,
-                            )
-                            .clicked
-                            {
-                                opened = Some(album.key.clone());
+    frame
+        .scroll_area(GRID_SCROLL_ID)
+        .width(width)
+        .flex(1.0)
+        .padding_insets(Insets {
+            top: 0.0,
+            right: CONTENT_PAD,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .show(|frame| {
+            frame
+                .column()
+                .width(grid_width)
+                .gap(space::SM)
+                .cross(Align::Stretch)
+                .show(|frame| {
+                    if start > 0 {
+                        frame.spacer(start as f32 * row_step - space::SM);
+                    }
+                    let albums = app.derived_albums();
+                    for row in start..end {
+                        frame.row().height(row_height).gap(space::SM).show(|frame| {
+                            for album in albums.iter().skip(row * columns).take(columns) {
+                                let token = album_token(&album.key);
+                                let id = format!("albums-card-{token:x}");
+                                if kit::cover_card(
+                                    frame,
+                                    &id,
+                                    app_icons,
+                                    galleries.album_cover(token, &album.cover_uri),
+                                    Glyph::Album,
+                                    &album.title,
+                                    &album_subtitle(album, language),
+                                    card,
+                                )
+                                .clicked
+                                {
+                                    opened = Some(album.key.clone());
+                                }
                             }
-                        }
-                    });
-                }
-                if end < rows {
-                    frame.spacer((rows - end) as f32 * row_step - space::SM);
-                }
-            });
-    });
+                        });
+                    }
+                    if end < rows {
+                        frame.spacer((rows - end) as f32 * row_step - space::SM);
+                    }
+                });
+        });
     if let Some(key) = opened {
         app.open_album(&key);
     }
@@ -119,63 +132,72 @@ fn album_detail(
         return;
     };
     let token = album_token(&album.key);
-    request_album_cover(token, &album.cover_uri);
     let cover = if width >= 640.0 { 176.0 } else { 120.0 };
 
+    let header_width = (width - CONTENT_PAD).max(1.0);
     let mut back = false;
     let mut play = None;
-    frame.row().gap(space::XXL).items_center().show(|frame| {
-        kit::artwork(
-            frame,
-            app_icons,
-            galleries.albums.texture(token),
-            cover,
-            radius::LG,
-            Glyph::Album,
-        );
-        frame.column().flex(1.0).gap(space::SM).show(|frame| {
-            if kit::button(
+    frame
+        .row()
+        .width(header_width)
+        .gap(space::XXL)
+        .items_center()
+        .show(|frame| {
+            kit::artwork(
                 frame,
-                "album-back",
-                text(language, Key::Albums),
-                Some(app_icons.get(Glyph::ChevronLeft)),
-                Tone::Ghost,
-            )
-            .clicked
-            {
-                back = true;
-            }
-            frame
-                .text(&album.title)
-                .size(type_scale::DISPLAY)
-                .weight(700.0)
-                .color(p.text)
-                .ellipsis()
-                .show();
-            let minutes = album.duration_ms / 60_000;
-            let meta = format!(
-                "{}  ·  {} {}  ·  {} {}",
-                album_subtitle(&album, language),
-                album.track_count(),
-                text(language, Key::TracksInFolder),
-                minutes,
-                text(language, Key::Minutes),
+                app_icons,
+                galleries.album_cover(token, &album.cover_uri),
+                cover,
+                radius::LG,
+                Glyph::Album,
             );
-            kit::text_clip(frame, &meta, type_scale::LABEL, p.text_secondary);
-            frame.spacer(space::XS);
-            if kit::button(
-                frame,
-                "album-play",
-                text(language, Key::Play),
-                Some(app_icons.get(Glyph::Play)),
-                Tone::Primary,
-            )
-            .clicked
-            {
-                play = Some(0);
-            }
+            frame.column().flex(1.0).gap(space::SM).show(|frame| {
+                frame.row().items_center().show(|frame| {
+                    if kit::button(
+                        frame,
+                        "album-back",
+                        text(language, Key::AlbumsTitle),
+                        Some(app_icons.get(Glyph::ChevronLeft)),
+                        Tone::Ghost,
+                    )
+                    .clicked
+                    {
+                        back = true;
+                    }
+                });
+                frame
+                    .text(&album.title)
+                    .size(type_scale::DISPLAY)
+                    .weight(700.0)
+                    .color(p.text)
+                    .ellipsis()
+                    .show();
+                let minutes = album.duration_ms / 60_000;
+                let meta = format!(
+                    "{}  ·  {} {}  ·  {} {}",
+                    album_subtitle(&album, language),
+                    album.track_count(),
+                    text(language, Key::TracksInFolder),
+                    minutes,
+                    text(language, Key::Minutes),
+                );
+                kit::text_clip(frame, &meta, type_scale::LABEL, p.text_secondary);
+                frame.spacer(space::XS);
+                frame.row().gap(space::XS).items_center().show(|frame| {
+                    if kit::button(
+                        frame,
+                        "album-play",
+                        text(language, Key::Play),
+                        Some(app_icons.get(Glyph::Play)),
+                        Tone::Primary,
+                    )
+                    .clicked
+                    {
+                        play = Some(0);
+                    }
+                });
+            });
         });
-    });
     frame.spacer(space::SM);
 
     let columns = [
@@ -198,12 +220,7 @@ fn album_detail(
     ];
     let table_height = (height - cover - 64.0).max(80.0);
     frame.size_next(width, table_height);
-    let tracks = app.tracks();
-    let rows: Vec<Option<&Track>> = album
-        .tracks
-        .iter()
-        .map(|id| tracks.iter().find(|track| track.id == *id))
-        .collect();
+    let rows: Vec<Option<&Track>> = album.tracks.iter().map(|&id| app.track_by_id(id)).collect();
     let current = app.current_track().map(|track| track.id);
     let result = table(
         frame,
@@ -213,6 +230,7 @@ fn album_detail(
         TableOpts {
             row_height: 44.0,
             show_header: true,
+            viewport_width: Some(width),
             viewport_height: Some(table_height),
         },
         |row| rows.get(row).copied().flatten().map(|t| t.id) == current && current.is_some(),
@@ -222,8 +240,8 @@ fn album_detail(
             };
             match column {
                 0 => format!("{}", row + 1),
-                1 => ellipsize(&track.title, 60),
-                2 => ellipsize(&track.artist, 30),
+                1 => track.title.clone(),
+                2 => track.artist.clone(),
                 3 => format_duration(track.duration_ms),
                 _ => String::new(),
             }

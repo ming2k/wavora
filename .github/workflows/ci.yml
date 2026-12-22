@@ -3,7 +3,11 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ['v*']
+  workflow_call:
+    inputs:
+      source_ref:
+        type: string
+        required: true
   pull_request:
     branches: [main]
 
@@ -21,6 +25,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
 
       - name: Packaging MIME registration matches code
         run: bash scripts/check-packaging-sync.sh
@@ -33,6 +39,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -66,43 +74,16 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
 
-      - name: Resolve pinned Optics tag from Cargo.toml
-        id: optics_ref
+      - name: Check Optics tag and select the native compiler
         run: |
-          set -euo pipefail
-          TAG=$(grep -oP 'https://github\.com/ming2k/optics",\s*tag\s*=\s*"\K[^"]+' Cargo.toml | head -1)
-          if [ -z "$TAG" ]; then
-            echo "::error::Could not find optics tag in Cargo.toml"
-            exit 1
-          fi
-          echo "Resolved Optics tag: $TAG"
-          echo "ref=$TAG" >> "$GITHUB_OUTPUT"
-
-      - name: Build and install Optics (static)
-        env:
-          OPTICS_REF: ${{ steps.optics_ref.outputs.ref }}
-          CC: gcc-15
-        run: |
-          git clone --depth 1 --branch "$OPTICS_REF" https://github.com/ming2k/optics.git /tmp/optics
-          meson setup /tmp/optics/build /tmp/optics \
-            --prefix=/tmp/optics-prefix \
-            --libdir=lib \
-            -Ddefault_library=static \
-            -Dexamples=false \
-            -Dtests=false
-          meson compile -C /tmp/optics/build
-          meson install -C /tmp/optics/build
-
-      - name: Configure build environment
-        run: |
-          echo "PKG_CONFIG_PATH=/tmp/optics-prefix/lib/pkgconfig" >> "$GITHUB_ENV"
-          echo "OPTICS_STATIC=1" >> "$GITHUB_ENV"
+          scripts/optics-release-ref.sh
+          echo "CC=gcc-15" >> "$GITHUB_ENV"
 
       - name: cargo fmt
         run: cargo fmt --all --check
 
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Install nextest
         uses: taiki-e/install-action@v2
@@ -111,8 +92,8 @@ jobs:
 
       - name: cargo nextest
         run: |
-          cargo nextest run --profile ci --workspace --all-targets
-          cargo test --doc --workspace
+          cargo nextest run --locked --profile ci --workspace --all-targets
+          cargo test --doc --locked --workspace
 
       - name: cargo build (release, locked)
         run: cargo build --workspace --release --locked

@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Optics interface presentation, widgets, and frame rendering for Wavora"
 
 [dependencies]
+crossbeam-channel.workspace = true
 image.workspace = true
 optics-app.workspace = true
 optics-gfx.workspace = true
@@ -22,6 +23,9 @@ wavora-i18n.workspace = true
 wavora-library.workspace = true
 wavora-media.workspace = true
 wavora-visuals.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints.rust]
 unsafe_code = "deny"

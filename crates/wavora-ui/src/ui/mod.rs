@@ -1,7 +1,9 @@
 mod albums;
 mod chrome;
 pub(crate) mod compose;
+mod equalizer;
 mod folders;
+pub(crate) mod fonts;
 mod home;
 pub(crate) mod icons;
 pub(crate) mod kit;
@@ -14,7 +16,9 @@ mod queue;
 mod recent;
 mod settings;
 mod shared;
+pub(crate) mod stage_compositor;
 pub mod style;
+mod vfx_port;
 mod visuals;
 
 #[cfg(test)]
@@ -22,8 +26,9 @@ mod tests;
 
 use chrome::{compact_navigation, main_content, sidebar, sidebar_intrinsic_width, transient_toast};
 use library::library;
-use lyrics::lyrics;
-use menu_ui::track_row_menu;
+use lyrics::{floating_chrome_hits_pointer, lyrics_with_offset, render_stage_floating_chrome};
+pub use stage_compositor::StageCompositor;
+use menu_ui::{track_playlist_picker, track_row_menu};
 use player::{playback_mode_toast, playback_speed_toast, player_bar};
 use playlists::playlists as playlists_page;
 use queue::{queue, queue_layout, queue_panel_animation};
@@ -34,36 +39,32 @@ use settings::settings;
 // them with a plain `use` sibling import rather than a re-export here
 // (re-exports would force the items to crate-visible).
 
-use crate::artwork::ArtworkGallery;
+use crate::artwork::{ArtworkGallery, ArtworkTexture};
 use crate::ui_widgets::tokens::{control, icon as icon_size, radius, space, type_scale};
-use crate::ui_widgets::{inspector_group, inspector_note, inspector_section, inspector_slider};
-use compose::{
-    TableColumn, TableOpts, adjust_float_on_scroll, place_hovered, scroll_offset, scroll_to, table,
-    with_theme,
-};
+use compose::{TableColumn, TableOpts, adjust_float_on_scroll, place_hovered, table, with_theme};
 use icons::{Glyph, Icons};
 use optics_ui::{
-    Align, Band, Color, Frame, Insets, LayoutOpts, PlaceMode, PlaceOpts, Rect, Response, Shadow,
-    TextBuf, Theme,
+    Align, Band, Color, Frame, Insets, LayoutOpts, PlaceMode, PlaceOpts, Rect, Response, TextBuf,
+    Theme,
 };
 use std::cell::RefCell;
-use std::ffi::c_void;
 use style::palette;
 use wavora_app::{App, PlaylistDisplay, ScanPolicy, SettingsCategory, View};
-use wavora_domain::{PlaybackMode, PlaybackSpeed, PlaylistId, Track, TrackId, format_duration};
-use wavora_i18n::{Key, Language, LanguagePreference, text, visual_theme_text};
-use wavora_visuals::{
-    LightAudioResponse, LightFalloff, LightMaterialKind, LightPalette, LightSourceShape,
-    MAX_LIGHT_SOURCES, SUBJECT_EFFECTS, visual_themes,
+use wavora_domain::{
+    PlaybackMode, PlaybackSpeed, PlaylistId, TimeStretchMode, Track, TrackId, format_duration,
 };
+use wavora_i18n::{Key, Language, LanguagePreference, builtin_theme_text, text};
+use wavora_visuals::{SharedVisualState, VisualRenderer};
 
 /// Inset between the window edge and the shell panels.
 const ROOT_PAD: f32 = 12.0;
 /// Gutter between shell panels.
 const GAP: f32 = 12.0;
+/// Visual content margin inside the main surface card.
+pub(super) const CONTENT_PAD: f32 = space::XXL + space::XS;
 const COMPACT_NAV_HEIGHT: f32 = 48.0;
 /// The floating player card.
-const PLAYER_HEIGHT: f32 = 84.0;
+const PLAYER_HEIGHT: f32 = 72.0;
 const TIMELINE_TRACK_THICKNESS: f32 = 4.0;
 const TIMELINE_KNOB_SIZE: f32 = 12.0;
 const TIMELINE_TIME_WIDTH: f32 = 40.0;
@@ -72,14 +73,55 @@ pub(super) const SIDEBAR_MIN_WIDTH: f32 = 216.0;
 pub(super) const SIDEBAR_MAX_WIDTH: f32 = 260.0;
 pub(super) const SIDEBAR_WIDTH: f32 = 232.0;
 const QUEUE_PANEL_WIDTH: f32 = 300.0;
-const QUEUE_COMPACT_WIDTH: f32 = 100.0;
+/// Symmetric horizontal/vertical padding of the compact artwork-only queue rail.
+/// Must be at least [`crate::ui_widgets::SCROLLBAR_RESERVE`] so overflowing
+/// vertical scroll never clips the trailing edge of the square tiles.
+const QUEUE_COMPACT_PANEL_PAD: f32 = space::LG;
+const _: () = assert!(QUEUE_COMPACT_PANEL_PAD >= crate::ui_widgets::SCROLLBAR_RESERVE);
+const QUEUE_COMPACT_ROW_PAD: f32 = space::XS;
+const QUEUE_ARTWORK_SIZE: f32 = 48.0;
+const QUEUE_COMPACT_ITEM_SIZE: f32 = QUEUE_ARTWORK_SIZE + QUEUE_COMPACT_ROW_PAD * 2.0;
+const QUEUE_COMPACT_WIDTH: f32 = QUEUE_COMPACT_ITEM_SIZE + QUEUE_COMPACT_PANEL_PAD * 2.0;
 const QUEUE_FULL_MIN_CONTENT_WIDTH: f32 = 520.0;
 const QUEUE_ITEM_HEIGHT: f32 = 64.0;
-const QUEUE_ARTWORK_SIZE: f32 = 48.0;
 /// Width at which the sidebar mounts.
 const DESKTOP_MIN_WIDTH: f32 = 760.0;
-/// Width at which Lyrics becomes chrome-less.
-const IMMERSIVE_MIN_WIDTH: f32 = 720.0;
+
+/// Per-frame geometry and choreography for the bottom-up / top-down Lyrics
+/// curtain overlay (`Band::Chrome`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LyricsCurtainGeometry {
+    /// Top Y coordinate of the full-height curtain (`height` offscreen -> `0.0` docked).
+    pub(super) sheet_y: f32,
+    /// Leading top-left / top-right corner radius (`radius::XL` in flight -> `0.0` docked).
+    pub(super) top_radius: f32,
+    /// Subtle vertical parallax lag (`+20px` -> `0px`) for foreground lyrics content.
+    pub(super) content_parallax_y: f32,
+    /// Smooth foreground opacity (`0.0` -> `1.0`) while the solid curtain travels.
+    pub(super) content_opacity: f32,
+    /// Whether the curtain is actively mid-flight (suppresses drag-to-seek).
+    pub(super) mid_flight: bool,
+}
+
+/// Computes the curtain's vertical travel, top-edge corner docking, and
+/// foreground parallax/opacity choreography from spring `progress` (`0.0..=1.0`).
+pub(super) fn lyrics_curtain_geometry(height: f32, progress: f32) -> LyricsCurtainGeometry {
+    let t = progress.clamp(0.0, 1.0);
+    let sheet_y = (1.0 - t) * height;
+    let dock = ((t - 0.85) / 0.15).clamp(0.0, 1.0);
+    let dock_smooth = dock * dock * (3.0 - 2.0 * dock);
+    let top_radius = radius::XL * (1.0 - dock_smooth);
+    let content_parallax_y = (1.0 - t) * 20.0;
+    let content_opacity = ((t - 0.10) / 0.55).clamp(0.0, 1.0);
+    let mid_flight = t > f32::EPSILON && t < 0.99;
+    LyricsCurtainGeometry {
+        sheet_y,
+        top_radius,
+        content_parallax_y,
+        content_opacity,
+        mid_flight,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QueueLayout {
@@ -98,7 +140,7 @@ struct QueueItem<'a> {
     position: usize,
     title: &'a str,
     metadata: Option<&'a str>,
-    artwork: Option<*mut c_void>,
+    artwork: Option<ArtworkTexture>,
     active: bool,
 }
 
@@ -140,6 +182,21 @@ pub fn take_album_requests() -> Vec<(u64, String)> {
     ALBUM_REQUESTS.with_borrow_mut(std::mem::take)
 }
 
+/// Whether any UI-owned animation (segmented underline, RTA spectrum, console
+/// fader spring) needs another frame. Resets the latch for the next build.
+#[must_use]
+pub fn take_ui_animations_pending() -> bool {
+    kit::take_animations_pending()
+}
+
+/// Whether any UI-owned surface changed pixels during this build (including
+/// final settling frames or rebuilt vector viewports). Resets the latch for
+/// the next build.
+#[must_use]
+pub fn take_ui_frame_dirty() -> bool {
+    kit::take_frame_dirty()
+}
+
 /// The Optics theme for `theme_index` in the dark appearance (tests, tools).
 #[must_use]
 pub fn theme(theme_index: usize) -> Theme {
@@ -159,10 +216,30 @@ pub fn active_theme_accent(app: &App) -> [u8; 3] {
 /// Artwork sources the frame draws from.
 #[derive(Clone, Copy)]
 pub struct Galleries<'a> {
-    pub current: Option<*mut c_void>,
+    pub current: Option<ArtworkTexture>,
     pub playlists: &'a ArtworkGallery<PlaylistId>,
     pub queue: &'a ArtworkGallery<TrackId>,
-    pub albums: &'a ArtworkGallery<u64>,
+    pub albums: &'a RefCell<ArtworkGallery<u64>>,
+    pub device: Option<&'a optics_gfx::Device>,
+}
+
+impl Galleries<'_> {
+    /// Returns the album cover texture for `(token, cover_uri)` on the current
+    /// frame: hits the LRU GPU cache in O(1), otherwise attempts a bounded
+    /// synchronous CAS disk-cache decode+upload (`<= 4 ms` frame budget) so
+    /// cached local covers appear on Frame 1 with zero blank placeholder flash,
+    /// while registering the request for async fallback when uncached.
+    pub(super) fn album_cover(&self, token: u64, cover_uri: &str) -> Option<ArtworkTexture> {
+        request_album_cover(token, cover_uri);
+        let mut gallery = self.albums.borrow_mut();
+        if let Some(tex) = gallery.texture(token) {
+            return Some(tex);
+        }
+        if let Some(device) = self.device {
+            return gallery.try_load_cached_sync(token, cover_uri, device);
+        }
+        None
+    }
 }
 
 /// Shell geometry for one frame, derived from the window size and state.
@@ -190,11 +267,10 @@ fn shell_geometry(
     sidebar_width: f32,
     queue_progress: f32,
 ) -> Shell {
-    let immersive = view == View::Lyrics && width >= IMMERSIVE_MIN_WIDTH;
-    let pad = if immersive { 0.0 } else { ROOT_PAD };
-    let show_sidebar = width >= DESKTOP_MIN_WIDTH && !immersive;
+    let pad = ROOT_PAD;
+    let show_sidebar = width >= DESKTOP_MIN_WIDTH;
     let sidebar_width = if show_sidebar { sidebar_width } else { 0.0 };
-    let show_queue = queue_progress > f32::EPSILON && !immersive;
+    let show_queue = queue_progress > f32::EPSILON;
     let queue_layout = queue_layout(width, sidebar_width, show_sidebar);
     let queue_animation =
         queue_panel_animation(queue_layout, if show_queue { queue_progress } else { 0.0 });
@@ -203,8 +279,8 @@ fn shell_geometry(
     } else {
         0.0
     };
-    let show_player = !immersive;
-    let show_compact_nav = !show_sidebar && !immersive && view != View::Visuals;
+    let show_player = true;
+    let show_compact_nav = !show_sidebar && view != View::Visuals;
     let content_x = pad
         + if show_sidebar {
             sidebar_width + GAP
@@ -252,6 +328,17 @@ fn shell_geometry(
     }
 }
 
+/// Borrowed GPU visual stage handles passed from the platform runner into
+/// [`build`]. Grouping them in one struct keeps the call site clean and lets
+/// headless UI tests pass `None`.
+pub struct StageHost<'a> {
+    pub renderer: &'a mut wavora_visuals::VisualRenderer,
+    pub device: Option<&'a optics_gfx::Device>,
+    pub visuals: &'a wavora_visuals::SharedVisualState,
+    pub compositor: &'a mut Option<StageCompositor>,
+    pub input: &'a optics_ui::Input,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build(
     app: &mut App,
@@ -260,15 +347,32 @@ pub fn build(
     width: f32,
     height: f32,
     galleries: Galleries<'_>,
+    stage_host: Option<StageHost<'_>>,
     search_buf: &mut TextBuf,
     playlist_name_buf: &mut TextBuf,
 ) {
-    let palette = style::palette_for(app);
+    let vfx_accent = stage_host
+        .as_ref()
+        .and_then(|host| host.renderer.vfx().active_accent());
+    let palette = style::palette_for_accent(app, vfx_accent);
     style::install(palette);
+    kit::begin_tooltip_frame();
+    equalizer::begin_frame();
     let base_theme = palette.theme().with_bg(palette.canvas);
-    let active_theme = if app.view == View::Lyrics {
+    let lyrics_visible = app.lyrics_sheet_visible();
+    let lyrics_settled = app.lyrics_sheet_settled_open();
+    let lyrics_progress = app.lyrics_sheet_progress();
+    // Optics emits scrollbars at `optics_ui_end` using the frame's active
+    // `ui->theme` (after any scoped `with_theme` has already popped). Setting
+    // transparent scrollbar tokens and disabling scrollbar auto-hide animation
+    // on the frame theme while the immersive Lyrics curtain is visible
+    // guarantees zero scrollbar chrome and zero wasted fade-timer frames.
+    let frame_theme = if lyrics_visible {
         base_theme
             .with_scrollbar_width(0.0001)
+            .with_scrollbar_edge_inset(0.0)
+            .with_scrollbar_content_gap(0.0)
+            .with_scrollbar_auto_hide(false)
             .with_scrollbar_track_color(Color::TRANSPARENT)
             .with_scrollbar_thumb_color(Color::TRANSPARENT)
             .with_scrollbar_thumb_hover_color(Color::TRANSPARENT)
@@ -276,101 +380,611 @@ pub fn build(
     } else {
         base_theme
     };
-    frame.set_theme(active_theme);
+    frame.set_theme(frame_theme);
     let language = app.language();
     let sidebar_width = sidebar_intrinsic_width(frame, language);
     let queue_progress = app.queue_panel_progress();
     let shell = shell_geometry(width, height, app.view, sidebar_width, queue_progress);
-    if !shell.show_queue {
-        app.update_queue_hover(None);
-    }
 
-    // The Visual Stage paints under the content card. While its reveal runs
-    // the rect grows from the card's bottom edge upward, so the stage reads as
-    // unfolding out of the player card beneath it.
-    let visuals_reveal = app.visuals_reveal();
-    if (app.view == View::Lyrics || app.view == View::Visuals) && visuals_reveal > f32::EPSILON {
-        let stage_height = shell.content_height * visuals_reveal;
-        let stage_y = shell.content_y + shell.content_height - stage_height;
-        app.set_visual_viewport(Some((
-            shell.content_x,
-            stage_y,
-            shell.content_width,
-            stage_height,
-        )));
-    } else {
-        app.set_visual_viewport(None);
-    }
-
-    frame
-        .row()
-        .flex(1.0)
-        .gap(0.0)
-        .padding(shell.pad)
-        .cross(Align::Stretch)
-        .show(|frame| {
-            if shell.sidebar_width > 0.0 {
-                sidebar(
-                    app,
-                    frame,
-                    app_icons,
-                    shell.sidebar_width,
-                    height - shell.pad * 2.0,
-                    language,
-                    galleries.playlists,
-                );
-                frame.spacer(GAP);
+    let mut stage_host = stage_host;
+    if let Some(host) = stage_host.as_mut() {
+        if !host.renderer.vfx().has_active_overlay() {
+            // Free 100% of offscreen post-process resources when overlay is off.
+            if let Some(mut compositor) = host.compositor.take() {
+                compositor.release();
             }
-            frame
-                .column()
-                .flex(1.0)
-                .gap(GAP)
-                .cross(Align::Stretch)
-                .show(|frame| {
-                    if shell.show_compact_nav {
-                        compact_navigation(app, frame, app_icons, language);
-                    }
-                    main_content(
+        } else if !lyrics_visible
+            && let Some(compositor) = host.compositor.as_mut()
+        {
+            // Release full-screen offscreen VRAM while browsing non-Lyrics views.
+            compositor.release_targets();
+        }
+    }
+    if !lyrics_visible && !app.stage_port_visible() {
+        app.set_visual_viewport(None);
+        if let Some(host) = stage_host.as_mut() {
+            host.renderer.clear_stage();
+        }
+    }
+
+    // Keep the underlying application shell live beneath the rising/lowering
+    // Lyrics curtain so the sheet physically covers and uncovers the real page.
+    // Once the opaque curtain is settled flush at `1.0`, skip building the
+    // occluded shell to save layout and draw work.
+    if !lyrics_settled {
+        let shell_stage_host = if lyrics_visible {
+            None
+        } else {
+            stage_host
+                .take()
+                .map(|host| (host.renderer, host.device, host.visuals))
+        };
+        frame
+            .row()
+            .flex(1.0)
+            .gap(0.0)
+            .padding(shell.pad)
+            .cross(Align::Stretch)
+            .show(|frame| {
+                if shell.sidebar_width > 0.0 {
+                    sidebar(
                         app,
                         frame,
                         app_icons,
-                        shell.content_width,
-                        shell.content_height,
+                        shell.sidebar_width,
+                        height - shell.pad * 2.0,
                         language,
-                        galleries,
-                        search_buf,
-                        playlist_name_buf,
+                        galleries.playlists,
                     );
-                    if shell.show_player {
-                        player_bar(
+                    frame.spacer(GAP);
+                }
+                frame
+                    .column()
+                    .flex(1.0)
+                    .gap(GAP)
+                    .cross(Align::Stretch)
+                    .show(|frame| {
+                        if shell.show_compact_nav {
+                            compact_navigation(app, frame, app_icons, language);
+                        }
+                        main_content(
                             app,
                             frame,
                             app_icons,
                             shell.content_width,
+                            shell.content_height,
                             language,
-                            galleries.current,
+                            galleries,
+                            shell_stage_host,
+                            search_buf,
+                            playlist_name_buf,
                         );
-                    }
-                });
-            if shell.show_queue {
-                frame.spacer(shell.queue_gap);
-                queue(
-                    app,
-                    frame,
-                    app_icons,
-                    height - shell.pad * 2.0,
-                    language,
-                    galleries.queue,
-                    shell.queue_layout,
-                    shell.queue_animation,
-                );
-            }
+                        if shell.show_player {
+                            player_bar(
+                                app,
+                                frame,
+                                app_icons,
+                                shell.content_width,
+                                language,
+                                galleries.current,
+                            );
+                        }
+                    });
+                if shell.show_queue {
+                    frame.spacer(shell.queue_gap);
+                    queue(
+                        app,
+                        frame,
+                        app_icons,
+                        height - shell.pad * 2.0,
+                        language,
+                        galleries.queue,
+                        shell.queue_layout,
+                        shell.queue_animation,
+                    );
+                }
+            });
+    }
+
+    if lyrics_visible {
+        let curtain = lyrics_curtain_geometry(height, lyrics_progress);
+        let mut presentation = stage_host.as_ref().map_or_else(
+            wavora_visuals::vfx::ResolvedPresentation::default,
+            |host| host.renderer.vfx().resolved_presentation(),
+        );
+        let top_radii = [curtain.top_radius, curtain.top_radius, 0.0, 0.0];
+        let window_rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: width,
+            h: height,
+        };
+        let curtain_rect = Rect {
+            x: 0.0,
+            y: curtain.sheet_y,
+            w: width,
+            h: height,
+        };
+        let fg_offset_y = curtain.sheet_y + curtain.content_parallax_y;
+
+        app.set_visual_viewport(Some((0.0, curtain.sheet_y, width, height)));
+        let overlay_post_active = stage_host.as_ref().is_some_and(|host| {
+            host.device.is_some() && host.renderer.vfx().has_active_overlay()
         });
+
+        let mut vfx_lyric_frame = None;
+        let mut full_scene_post_composited = false;
+        let stage_display = if let Some(host) = stage_host.as_mut() {
+            if host.renderer.vfx().active_uses_lyrics() {
+                vfx_lyric_frame = build_vfx_lyric_frame(app);
+            }
+            let features = app.live_audio_features();
+            let track_pos_sec = (app.smooth_position_ms() as f32) * 0.001;
+            let is_playing = app.playback_state.is_playing();
+            let artwork_arg = galleries.current.map(|tex| (tex.raw, tex.revision));
+            let (px, py) = app.pointer_pos();
+            let pointer_occluded = curtain.mid_flight
+                || app.lyrics_drag_active()
+                || floating_chrome_hits_pointer(
+                    width,
+                    height,
+                    fg_offset_y,
+                    presentation,
+                    galleries.current.is_some(),
+                    app.fullscreen_chrome_opacity(),
+                    px,
+                    py,
+                );
+            {
+                let vfx = host.renderer.vfx_mut();
+                vfx.set_display_scale(frame.scale());
+                vfx.set_pointer_input(build_vfx_pointer_input(
+                    app,
+                    curtain_rect,
+                    pointer_occluded,
+                ));
+                vfx.set_track_meta(build_vfx_track_meta(app));
+            }
+
+            if overlay_post_active {
+                // Full-scene post-processing (ADR-0011):
+                // 1. Run Pass 1 (Backdrop) + Pass 2 (optional GPU Lyrics) only.
+                // 2. Render Pass 1+2 + veil + native UI Cover/Track/Lyrics into
+                //    an offscreen HiDPI capture target.
+                // 3. Run Pass 3 (Foreground Overlay) over the full capture so
+                //    raindrops / glass / atmosphere genuinely refract native UI.
+                let scene_ready = host
+                    .renderer
+                    .prepare_and_record_stage_scene_with_vfx(
+                        host.device,
+                        host.visuals,
+                        artwork_arg,
+                        &features,
+                        track_pos_sec,
+                        is_playing,
+                        vfx_lyric_frame.as_ref(),
+                    )
+                    .is_some();
+                // Only run the offscreen UI capture when both Pass 1+2 and the
+                // compiled Pass 3 overlay pipeline are ready; otherwise skip
+                // capture so `lyrics_with_offset` is never invoked twice.
+                if scene_ready && host.renderer.vfx().has_pending_overlay() {
+                    let scene_display = host.renderer.cached_stage_scene();
+                    let capture_vfx_takes_over = presentation.lyrics.style
+                        == wavora_visuals::vfx::LyricsStyle::Custom
+                        || presentation.deck.style == wavora_visuals::vfx::DeckStyle::Custom
+                        || presentation.layout != wavora_visuals::vfx::PresentationLayout::Split;
+
+                    let (px, py) = app.pointer_pos();
+                    let suppress_pointer = curtain.mid_flight
+                        || (!app.lyrics_drag_active()
+                            && floating_chrome_hits_pointer(
+                                width,
+                                height,
+                                fg_offset_y,
+                                presentation,
+                                galleries.current.is_some(),
+                                app.fullscreen_chrome_opacity(),
+                                px,
+                                py,
+                            ));
+
+                    let capture = host.device.and_then(|device| {
+                        if host.compositor.is_none() {
+                            *host.compositor = StageCompositor::new(device);
+                        }
+                        let compositor = host.compositor.as_mut()?;
+                        let display_scale = frame.scale();
+                        #[allow(unsafe_code)]
+                        let text_scale = unsafe {
+                            optics_ui::sys::optics_ui_text_scale(frame.as_raw().cast_const())
+                        };
+                        compositor.capture(
+                            device,
+                            host.input,
+                            width,
+                            height,
+                            display_scale,
+                            text_scale,
+                            Some(language.bcp47()),
+                            frame_theme,
+                            palette.curtain_base(),
+                            curtain.sheet_y,
+                            suppress_pointer,
+                            |stage_frame, stage_icons| {
+                                stage_frame.stack().width(width).height(height).show(
+                                    |stage_frame| {
+                                        if let Some((scene_list, scene_rev)) = scene_display {
+                                            stage_frame
+                                                .viewport(
+                                                    "visual-stage-scene",
+                                                    Some(scene_list),
+                                                    scene_rev,
+                                                )
+                                                .width(width)
+                                                .height(height)
+                                                .show();
+                                        }
+                                        if !capture_vfx_takes_over {
+                                            stage_frame
+                                                .row()
+                                                .width(width)
+                                                .height(height)
+                                                .bg(palette.curtain_veil())
+                                                .show(|_| {});
+                                        }
+                                        stage_frame.column().width(width).height(height).show(
+                                            |stage_frame| {
+                                                if curtain.content_parallax_y > 0.0 {
+                                                    stage_frame.spacer(curtain.content_parallax_y);
+                                                }
+                                                let prev_opacity = stage_frame.opacity();
+                                                stage_frame.set_opacity(
+                                                    prev_opacity * curtain.content_opacity,
+                                                );
+                                                lyrics_with_offset(
+                                                    app,
+                                                    stage_frame,
+                                                    stage_icons,
+                                                    width,
+                                                    height,
+                                                    fg_offset_y,
+                                                    language,
+                                                    galleries.current,
+                                                    presentation,
+                                                );
+                                                stage_frame.set_opacity(prev_opacity);
+                                            },
+                                        );
+                                    },
+                                );
+                            },
+                        )
+                    });
+
+                    if let Some(captured) = capture {
+                        if captured.cursor_hint != optics_ui::CursorHint::Default {
+                            frame.set_cursor_hint(captured.cursor_hint);
+                        }
+                        if captured.anim_pending {
+                            kit::mark_animation_pending();
+                        }
+                        if let Some(post_display) = host.renderer.apply_stage_overlay_to_capture(
+                            host.device,
+                            (width, height),
+                            captured.phys_size,
+                            captured.scale,
+                            captured.image,
+                            artwork_arg,
+                        ) {
+                            full_scene_post_composited = true;
+                            Some(post_display)
+                        } else {
+                            // Overlay dispatch failed: reuse already-rendered Pass 1+2
+                            // scene without re-dispatching GPU compute work.
+                            host.renderer.cached_stage_scene()
+                        }
+                    } else {
+                        host.renderer.cached_stage_scene()
+                    }
+                } else if scene_ready {
+                    host.renderer.cached_stage_scene()
+                } else {
+                    None
+                }
+            } else {
+                host.renderer.prepare_and_record_stage_with_vfx(
+                    host.device,
+                    host.visuals,
+                    artwork_arg,
+                    app.visual_frame_changed(),
+                    &features,
+                    track_pos_sec,
+                    is_playing,
+                    vfx_lyric_frame.as_ref(),
+                )
+            }
+        } else {
+            None
+        };
+
+        // If GPU VFX failed to render, never leave the Lyrics curtain blank:
+        // gracefully restore native scrolling lyrics and airy deck for any
+        // `custom` (pack-owned) slots while respecting explicit `hidden` slots.
+        if stage_display.is_none() {
+            if presentation.lyrics.style == wavora_visuals::vfx::LyricsStyle::Custom {
+                presentation.lyrics.style = wavora_visuals::vfx::LyricsStyle::Scroll;
+            }
+            if presentation.deck.style == wavora_visuals::vfx::DeckStyle::Custom {
+                presentation.deck.style =
+                    wavora_visuals::vfx::DeckStyle::Airy(wavora_visuals::vfx::AiryDeckConfig::default());
+            }
+        }
+        let vfx_takes_over_stage = stage_display.is_some()
+            && (presentation.lyrics.style == wavora_visuals::vfx::LyricsStyle::Custom
+                || presentation.deck.style == wavora_visuals::vfx::DeckStyle::Custom
+                || presentation.layout != wavora_visuals::vfx::PresentationLayout::Split);
+
+        frame.clip_begin(window_rect);
+
+        // Layer 1: Backdrop scrim dims the underlying shell, blocks stray
+        // clicks from leaking through, and lets clicking the exposed area
+        // above a rising curtain smoothly dismiss it.
+        if !lyrics_settled {
+            frame.place(
+                "lyrics-curtain-scrim",
+                &PlaceOpts {
+                    band: Band::Chrome,
+                    interactive: true,
+                    ..PlaceOpts::exact(window_rect)
+                },
+                |frame| {
+                    let resp = frame
+                        .row()
+                        .id("lyrics-curtain-scrim-hit")
+                        .width(width)
+                        .height(height)
+                        .bg(palette.curtain_scrim(lyrics_progress))
+                        .show(|_| {});
+                    if resp.0.clicked && app.lyrics_sheet_open() {
+                        app.close_lyrics_sheet();
+                    }
+                },
+            );
+        }
+
+        // Layer 2: Unified unclamped curtain composite surface (`Band::Chrome`).
+        // Ground, top-edge radius, flight shadow, live GPU VFX viewport,
+        // readability veil, and full-bleed lyrics content all live inside one
+        // atomic `width × height` surface at `(0, curtain.sheet_y)` so the
+        // entire curtain physically rises from the bottom edge to cover the
+        // shell and drops back down to uncover it.
+        frame.place(
+            "lyrics-curtain",
+            &PlaceOpts {
+                layout: LayoutOpts {
+                    bg: palette.curtain_base(),
+                    corner_radii: top_radii.into(),
+                    shadow: palette.elevation_curtain(lyrics_progress),
+                    ..LayoutOpts::default()
+                },
+                band: Band::Chrome,
+                interactive: true,
+                unclamped: true,
+                ..PlaceOpts::exact(curtain_rect)
+            },
+            |frame| {
+                frame
+                    .stack()
+                    .width(width)
+                    .height(height)
+                    .show(|frame| {
+                        if let Some((stage_list, stage_revision)) = stage_display {
+                            frame
+                                .viewport("visual-stage", Some(stage_list), stage_revision)
+                                .width(width)
+                                .height(height)
+                                .corner_radii(top_radii)
+                                .show();
+                        }
+                        if !full_scene_post_composited {
+                            if !vfx_takes_over_stage {
+                                frame
+                                    .row()
+                                    .width(width)
+                                    .height(height)
+                                    .bg(palette.curtain_veil())
+                                    .corner_radii(top_radii)
+                                    .show(|_| {});
+                            }
+                            frame
+                                .column()
+                                .width(width)
+                                .height(height)
+                                .show(|frame| {
+                                    if curtain.content_parallax_y > 0.0 {
+                                        frame.spacer(curtain.content_parallax_y);
+                                    }
+                                    let prev_opacity = frame.opacity();
+                                    frame.set_opacity(prev_opacity * curtain.content_opacity);
+                                    lyrics_with_offset(
+                                        app,
+                                        frame,
+                                        app_icons,
+                                        width,
+                                        height,
+                                        fg_offset_y,
+                                        language,
+                                        galleries.current,
+                                        presentation,
+                                    );
+                                    frame.set_opacity(prev_opacity);
+                                });
+                        }
+                    });
+            },
+        );
+
+        // Layer 3: Independent floating stage controls (collapse handle,
+        // fullscreen toggle, cohesive overlay group, and detached presentation
+        // slots) rendered above the curtain surface, moving unclamped with
+        // `fg_offset_y` and clipped strictly to the visible curtain bounds.
+        frame.clip_begin(curtain_rect);
+        render_stage_floating_chrome(
+            app,
+            frame,
+            app_icons,
+            width,
+            height,
+            fg_offset_y,
+            curtain.content_opacity,
+            language,
+            galleries.current,
+            presentation,
+        );
+        frame.clip_end();
+
+        if curtain.mid_flight {
+            kit::dismiss_tooltip();
+        }
+        frame.clip_end();
+        if stage_host
+            .as_ref()
+            .is_some_and(|host| host.renderer.vfx().needs_animation_frame())
+        {
+            app.request_animation_frame();
+        }
+    }
     // The row menu is a popup band: built last so it is anchored in the same
     // frame the row that opened it was laid out in (its anchor is that row's
-    // *last* frame rect), and so nothing after it can cover it.
-    track_row_menu(app, frame, app_icons, language);
+    // *last* frame rect), and so nothing after it can cover it. Dismiss any
+    // underlying table popups while the Lyrics curtain is visible.
+    if lyrics_visible {
+        if frame.place_is_open(compose::TRACK_MENU_ID) {
+            frame.place_close(compose::TRACK_MENU_ID);
+        }
+        if frame.place_is_open(compose::PLAYLIST_PICKER_ID) {
+            frame.place_close(compose::PLAYLIST_PICKER_ID);
+        }
+    } else {
+        track_row_menu(app, frame, app_icons, language);
+        track_playlist_picker(app, frame, app_icons, language);
+    }
     playback_mode_toast(app, frame, width, height, language);
     playback_speed_toast(app, frame, width, height, language);
     transient_toast(app, frame, app_icons, width, height);
+    kit::render_tooltip(frame, height);
+    equalizer::end_frame();
+}
+
+pub(super) fn build_vfx_track_meta(app: &App) -> Option<wavora_visuals::vfx::VfxTrackMeta> {
+    let track = app.current_track()?;
+    let album = (!track.album.trim().is_empty()).then(|| track.album.clone());
+    Some(wavora_visuals::vfx::VfxTrackMeta::new(
+        track.title.clone(),
+        track.artist.clone(),
+        album,
+    ))
+}
+
+pub(super) fn build_vfx_pointer_input(
+    app: &App,
+    rect: Rect,
+    occluded: bool,
+) -> wavora_visuals::vfx::VfxPointerInput {
+    let (px, py) = app.pointer_pos();
+    let local_x = px - rect.x;
+    let local_y = py - rect.y;
+    let inside = !occluded
+        && rect.w > 0.0
+        && rect.h > 0.0
+        && local_x >= 0.0
+        && local_x <= rect.w
+        && local_y >= 0.0
+        && local_y <= rect.h;
+    wavora_visuals::vfx::VfxPointerInput {
+        norm_x: if rect.w > 0.0 {
+            (local_x / rect.w).clamp(0.0, 1.0)
+        } else {
+            0.5
+        },
+        norm_y: if rect.h > 0.0 {
+            (local_y / rect.h).clamp(0.0, 1.0)
+        } else {
+            0.5
+        },
+        is_hover: inside,
+        is_down: app.pointer_left_down(),
+        pressed: app.pointer_left_pressed(),
+        released: app.pointer_left_released(),
+        local_px: (local_x, local_y),
+    }
+}
+
+pub(super) fn build_vfx_lyric_frame(app: &App) -> Option<wavora_visuals::vfx::VfxLyricFrame> {
+    let doc = app.lyrics()?;
+    let pos_ms = app.smooth_position_ms();
+    let window = doc.resolve_lyric_window(pos_ms)?;
+    let track_key = app.current_track().map_or(0_u64, |t| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        t.id.hash(&mut h);
+        h.finish()
+    });
+
+    let to_vfx_cue = |idx: usize| -> wavora_visuals::vfx::VfxLyricCue {
+        let cue = &doc.cues[idx];
+        let orig = cue.original_text();
+        let text = orig.map_or_else(String::new, |t| t.text.clone());
+        let translation = cue
+            .texts
+            .iter()
+            .find(|t| t.kind == "translation" && !t.text.trim().is_empty())
+            .map(|t| t.text.clone());
+        let eff_start = doc.effective_cue_start_ms(idx).unwrap_or(cue.start_ms);
+        let eff_end = doc
+            .effective_cue_end_ms(idx)
+            .unwrap_or_else(|| eff_start.saturating_add(4_000));
+        let span_ms = eff_end.saturating_sub(eff_start).max(1) as f32;
+        let segments = orig
+            .map(|t| {
+                t.segments
+                    .iter()
+                    .map(|seg| {
+                        let seg_start = seg.start_ms.saturating_add_signed(doc.offset_ms);
+                        let seg_end = seg.end_ms.saturating_add_signed(doc.offset_ms);
+                        wavora_visuals::vfx::VfxLyricSegment {
+                            text: seg.text.clone(),
+                            start_norm: (seg_start.saturating_sub(eff_start) as f32 / span_ms)
+                                .clamp(0.0, 1.0),
+                            end_norm: (seg_end.saturating_sub(eff_start) as f32 / span_ms)
+                                .clamp(0.0, 1.0),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let is_backing = doc
+            .tracks
+            .iter()
+            .find(|tr| tr.id == cue.track_id)
+            .is_some_and(|tr| tr.role == "background");
+        wavora_visuals::vfx::VfxLyricCue {
+            key: (track_key.wrapping_mul(1_000_003)) ^ (idx as u64 + 1),
+            text,
+            translation,
+            segments,
+            role: if is_backing { 1.0 } else { 0.0 },
+        }
+    };
+
+    Some(wavora_visuals::vfx::VfxLyricFrame {
+        prev: window.prev.map(to_vfx_cue),
+        current: window.current.map(to_vfx_cue),
+        next: window.next.map(to_vfx_cue),
+        current_progress: window.current_progress,
+        current_age_sec: window.current_age_sec,
+        prev_age_sec: window.prev_age_sec,
+        next_eta_sec: window.next_eta_sec,
+    })
 }

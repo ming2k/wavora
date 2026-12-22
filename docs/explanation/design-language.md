@@ -1,0 +1,89 @@
+# UI Design Language
+
+Wavora's desktop interface is built around **borderless tonal surfaces**,
+**Gestalt grouping**, and **Z-axis-only elevation shadows**. Every screen
+should feel calm, legible, and physically coherent so the music and album
+artwork remain the visual center of gravity.
+
+For the 3D audio-reactive stage, see [Visual Design](visual-design.md). For
+lookup tables of semantic roles, Z-bands, and component selection rules, see
+the [UI Design Reference](../reference/ui-design.md). For the durable decision
+record behind borderless surfaces and Z-axis elevation, see
+[ADR-0009](../adr/0009-borderless-tonal-ui-and-elevation.md).
+
+## Core Philosophy
+
+### 1. Tonal Surfaces Over Lines
+
+Wavora avoids structural borders, outlines, and hairline dividers. Boxes do
+not announce themselves with strokes; they separate themselves through
+**deliberate luminance steps** between surfaces:
+
+- The window ground (`canvas`) sits behind the application shell.
+- Primary shell cards (`surface`) — sidebar, main content, player bar, and
+  queue panel — rest directly on `canvas` as rounded tonal blocks.
+- Recessed wells (`surface_sunken`) sit inside cards for search/text inputs
+  and artwork placeholders, strictly deeper in luminance than `surface` in
+  both appearances so inputs stay unmistakably legible without borders.
+- Subtle control fills (`surface_control`) distinguish resting filled buttons,
+  format chips, and nested setting/folder rows inside `surface`.
+- Floating layers (`surface_raised`) lift above the shell for tooltips,
+  popovers, menus, toasts, and modals.
+
+When two adjacent regions belong to the same structural plane, a tonal shift
+and generous negative space are cleaner and less visually noisy than a 1 px
+border.
+
+### 2. Gestalt Grouping Over Hairline Separators
+
+Hierarchy inside a surface is communicated through Gestalt perception rather
+than drawn rules:
+
+- **Common Region**: Related controls share one rounded tonal container
+  (such as the player bar, queue card, or segmented control track).
+- **Proximity**: Tight spacing binds an item to its label or metadata; wider
+  spacing separates distinct sections. Section headers rely on vertical
+  rhythm and typography weight rather than horizontal `separator()` lines.
+- **Similarity**: Interactive controls of the same role share identical
+  corner radii, icon weight, and hover transitions so affordances are
+  predictable without extra chrome.
+- **Figure–Ground**: Album artwork, active playback tint (`accent_ink` /
+  `accent_soft`), and primary transport controls carry the strongest visual
+  contrast; secondary chrome recedes quietly.
+
+### 3. Flat in 2D, Soft Shadows Only Across Z-Axis
+
+Drop shadows are strictly forbidden on resting 2D flow panels (sidebar, main
+content, player bar, queue panel, album cards). Those panels sit on the same
+plane and are already separated from `canvas` by clear luminance contrast.
+
+Shadows are reserved exclusively for **floating Z-axis overlays**
+(`Band::Tooltip`, `Band::Popup`, `Band::Notify`, `Band::Modal`). When a
+floating surface overlaps a nearby tonal layer — especially in light mode
+where `surface` and `surface_raised` are close in brightness, or when a
+popover straddles the boundary between `surface` and `canvas` — a restrained,
+wide-blur, negative-spread shadow provides unmistakable depth separation
+**without reintroducing borders**.
+
+## Interaction Principles
+
+- **Quiet Resting State, Clear Interaction Feedback**: Icon-only toolbar
+  controls and frameless text triggers stay transparent across rest, hover, and
+  press — shifting foreground luminance (or accent tint) and subtle glyph scale
+  instead of flashing boxed backgrounds. List and queue rows use
+  a soft tonal wash (`hover`) on pointer-over without shifting layout or
+  spawning obtrusive side-cards over neighboring content.
+- **Discoverable Without Clutter**: Every icon-only control carries a
+  localized label exposed through a delayed hover tooltip (after a short
+  dwell, with a warm-switch window across neighboring buttons). Tooltips
+  dismiss immediately on click or when any popover overlay opens, and anchor
+  with automatic edge flipping so bottom-bar controls never clip off-screen.
+- **Icon Clarity at Small Sizes**: Every glyph is drawn on a 24×24 grid with
+  2-unit round strokes so silhouettes stay unmistakable at 16–20 px. Metaphors
+  are chosen for instant recognition without ambiguity (for example, a speech
+  bubble with solid quotation marks for lyrics rather than hollow outline
+  marks).
+- **Zero-Drift Single Source of Truth**: Exact RGB values, spacing scales,
+  radii, and shadow parameters live exclusively in code (`Palette` and
+  `tokens`). Design documentation defines semantic roles, invariants, and
+  decision rules so code and documentation never diverge.

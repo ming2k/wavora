@@ -8,19 +8,17 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use wavora_domain::{
-    LyricsDocument, PlaybackMode, PlaybackQueue, PlaybackSpeed, PlaybackState, Playlist,
-    PlaylistId, Track, TrackId,
+    AudioEffects, EqualizerPreset, LyricsDocument, PlaybackMode, PlaybackQueue, PlaybackSpeed,
+    PlaybackState, Playlist, PlaylistId, TimeStretchMode, Track, TrackId,
 };
 use wavora_i18n::{Key, Language, LanguagePreference, text};
-use wavora_library::{Catalog, CatalogError, PlaylistEntry};
+use wavora_library::{Catalog, CatalogError, MostPlayedTrack, PlaylistEntry};
 use wavora_media::{
     AudioController, AudioError, AudioEvent, AudioFeatures, LibraryEvent, LibraryScanner,
     ScanScope, ScannedTrack, file_uri_to_path, is_supported_audio, load_sidecar_lyrics,
     path_to_file_uri,
 };
-use wavora_visuals::{
-    AudioMetricSnapshot, SUBJECT_EFFECTS, SharedVisualState, VisualStage, visual_themes,
-};
+use wavora_visuals::{AudioMetricSnapshot, SharedVisualState, VisualStage, visual_themes};
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -52,9 +50,8 @@ pub enum View {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsCategory {
     #[default]
-    All,
-    Playback,
-    Visuals,
+    Vfx,
+    Sfx,
     Library,
     System,
 }
@@ -81,13 +78,22 @@ pub struct TransientToast<'a> {
     pub offset_y: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum QueueSource {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueueSource {
+    /// All songs in the library (`Songs` view).
     Library,
+    /// Favorited songs (`Favorites` view).
+    Favorites,
+    /// Recently played tracks (`Recent` view).
     Recent,
+    /// Fixed daily mix (`Home` view).
+    DailyMix,
+    /// Most played tracks (`Home` view).
+    MostPlayed,
+    /// A single album (`Albums` view).
+    Album { key: String, title: String },
+    /// A user-created custom playlist (`Playlists` view).
     Playlist(PlaylistId),
-    /// A fixed list (an album, the favourites) that a rescan leaves alone.
-    Collection,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -106,6 +112,10 @@ pub struct PlaylistPreview {
 
 const TABLE_ACTIVATION_INTERVAL: Duration = Duration::from_millis(400);
 const RECENT_TRACK_LIMIT: usize = 100;
+const MOST_PLAYED_LIMIT: usize = 24;
+const MOST_PLAYED_MIN_PLAYS: u64 = 2;
+pub const DAILY_MIX_LIMIT: usize = 20;
+const DAY_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 const MODE_TOAST_ENTER: Duration = Duration::from_millis(180);
 const MODE_TOAST_HOLD: Duration = Duration::from_millis(900);
 const MODE_TOAST_EXIT: Duration = Duration::from_millis(420);
@@ -116,16 +126,31 @@ const TOAST_EXIT: Duration = Duration::from_millis(260);
 const QUEUE_PANEL_TRANSITION_SECONDS: f32 = 0.28;
 /// Duration of the bottom-up Visual Stage reveal.
 const VISUALS_REVEAL_SECONDS: f32 = 0.45;
-const QUEUE_HOVER_DETAILS_DELAY: Duration = Duration::from_millis(500);
+/// Natural frequency (rad/s) for the critically-damped Lyrics curtain spring
+/// when rising from the bottom player bar (lush, unhurried deceleration).
+const LYRICS_SHEET_OPEN_OMEGA: f32 = 15.0;
+/// Natural frequency (rad/s) for the critically-damped Lyrics curtain spring
+/// when dismissing downward (snappier, decisive exit).
+const LYRICS_SHEET_CLOSE_OMEGA: f32 = 19.0;
+/// Settle position tolerance for the Lyrics curtain spring.
+const LYRICS_SHEET_SETTLE_EPSILON: f32 = 0.0015;
+/// Settle velocity tolerance for the Lyrics curtain spring.
+const LYRICS_SHEET_VELOCITY_EPSILON: f32 = 0.004;
+/// Idle delay before fullscreen stage chrome fades out to reveal an
+/// unobstructed rhythm/lyrics stage.
+const FULLSCREEN_CHROME_IDLE_DELAY: Duration = Duration::from_secs(3);
+/// Exponential fade rate (1/s) for fullscreen stage chrome reveal/hide.
+const FULLSCREEN_CHROME_FADE_RATE: f32 = 8.0;
+/// Epsilon for snapping fullscreen stage chrome opacity to 0.0 or 1.0.
+const FULLSCREEN_CHROME_OPACITY_EPSILON: f32 = 0.005;
 /// The elapsed-time text renders whole seconds, so it changes at this
 /// granularity; anything finer is invisible and must not cost a present
 /// (ADR-0007).
 const TRANSPORT_TEXT_QUANTUM_MS: u64 = 1_000;
-/// Minimum interval between visual-stage animation updates (~30 fps). The
-/// stage is the only surface that redraws the whole window continuously
-/// while audio plays; see `App::tick` for why it must not run at the
-/// display's full active rate.
-const VISUAL_STAGE_MIN_INTERVAL: f32 = 1.0 / 30.0;
+/// Minimum interval between Visual Stage ticks (~60 fps cap so both the
+/// minimal built-in default and GPU VFX packs animate smoothly on 60 Hz+
+/// displays while keeping high-refresh 120/144 Hz GPUs bounded).
+const VISUAL_STAGE_MIN_INTERVAL: f32 = 1.0 / 60.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TableActivationTarget {
@@ -159,27 +184,6 @@ impl TableActivationTracker {
     }
 }
 
-#[derive(Debug, Default)]
-struct QueueHoverTracker {
-    pending: Option<(usize, Instant)>,
-}
-
-impl QueueHoverTracker {
-    fn update(&mut self, hovered: Option<usize>, now: Instant) -> bool {
-        if self.pending.map(|(position, _)| position) != hovered {
-            self.pending = hovered.map(|position| (position, now));
-        }
-        hovered.is_some_and(|position| !self.details_visible(position, now))
-    }
-
-    fn details_visible(&self, position: usize, now: Instant) -> bool {
-        self.pending.is_some_and(|(pending, started_at)| {
-            pending == position
-                && now.saturating_duration_since(started_at) >= QUEUE_HOVER_DETAILS_DELAY
-        })
-    }
-}
-
 #[allow(clippy::struct_excessive_bools)]
 pub struct App {
     /// The catalogue. Private on purpose: three derived structures
@@ -202,6 +206,7 @@ pub struct App {
     /// each rebuild of the visible-indices cache.
     track_search_keys: Vec<String>,
     pub recent: Vec<Track>,
+    pub most_played: Vec<MostPlayedTrack>,
     pub current_index: Option<usize>,
     pub playback_state: PlaybackState,
     pub position_ms: u64,
@@ -210,6 +215,8 @@ pub struct App {
     pub volume: f32,
     pub playback_mode: PlaybackMode,
     pub playback_speed: PlaybackSpeed,
+    pub time_stretch_mode: TimeStretchMode,
+    pub audio_effects: AudioEffects,
     pub visual_stage: VisualStage,
     pub selected_light_source: usize,
     /// Whether the floating fine-tune panel is open on the Visual Stage.
@@ -220,6 +227,7 @@ pub struct App {
     pub selected_playlist_row: Option<usize>,
     pub scanning: bool,
     pub language: Language,
+    system_locale: Option<String>,
     pub settings_category: SettingsCategory,
     audio_features: AudioFeatures,
     active_scans: usize,
@@ -242,37 +250,68 @@ pub struct App {
     queue_source: QueueSource,
     queue_panel_open: bool,
     queue_panel_progress: f32,
+    queue_tab: usize,
     /// Progress of the bottom-up Visual Stage reveal (0 = hidden, 1 = fully
     /// tiled). Runs whenever `view` becomes [`View::Visuals`].
     visuals_reveal_progress: f32,
-    queue_hover: QueueHoverTracker,
+    /// Whether the full-window Lyrics curtain overlay is requested open.
+    lyrics_sheet_open: bool,
+    /// Critically-damped spring progress for the Lyrics curtain overlay
+    /// (`0.0` = offscreen below, `1.0` = docked flush at the top).
+    lyrics_sheet_progress: f32,
+    /// Normalized velocity (units/sec) of the Lyrics curtain spring so
+    /// mid-flight open/close reversals stay C1-continuous without jumping.
+    lyrics_sheet_velocity: f32,
+    /// Whether the window is in fullscreen stage mode (toggled by F11 or the
+    /// stage fullscreen control).
+    stage_fullscreen: bool,
+    /// Whether entering fullscreen automatically opened the Lyrics curtain,
+    /// so exiting fullscreen restores the previous page cleanly.
+    fullscreen_opened_lyrics: bool,
+    /// Last time pointer/wheel/toggle activity occurred while fullscreen.
+    fullscreen_last_activity: Instant,
+    /// Current smoothed opacity (`0.0..=1.0`) for auto-hiding fullscreen stage chrome.
+    fullscreen_chrome_opacity: f32,
+    /// Whether the pointer is currently hovering over an interactive fullscreen
+    /// chrome region (top bar or floating pill). Reset each tick and re-marked
+    /// during `ui::build` so hovered controls never fade out under the cursor.
+    fullscreen_chrome_hovered: bool,
     table_activation: TableActivationTracker,
     lyrics: Option<LyricsDocument>,
     lyrics_path: Option<PathBuf>,
     pub lyrics_scroll_current: f32,
     pub lyrics_scroll_target: f32,
-    pub lyrics_user_scroll_until: Option<Instant>,
+    lyrics_scroll_velocity: f32,
+    lyrics_scroll_initialized: bool,
+    lyrics_drag_active: bool,
+    lyrics_drag_start_y: f32,
+    lyrics_drag_start_scroll: f32,
+    lyrics_drag_moved: bool,
+    position_synced_at: Instant,
+    last_frame_dt: f32,
+    pointer_pos: (f32, f32),
+    pointer_left_down: bool,
+    pointer_left_pressed: bool,
+    pointer_left_released: bool,
     visuals: SharedVisualState,
     derived: DerivedCaches,
+    daily_mix: DailyMixCache,
     albums: albums::AlbumShelf,
     selected_album: Option<String>,
     loaded_uri: Option<String>,
     autoplay_uri: Option<String>,
-    preset_override: Option<usize>,
     dirty_persistence: bool,
     persistence_save_due: Instant,
     last_frame: Instant,
     /// Whether the current frame's visual stage actually changed content.
     /// The build callback consults this (via `animation_pending`) to decide
-    /// [`optics_window::record_mark_static`]: a 30 fps stage tick records; the
+    /// [`optics_window::record_mark_static`]: a stage tick records; the
     /// in-between frames the event loop still runs are declared static so
     /// Optics skips
     /// the present entirely instead of burning render-engine time on a
     /// pixel-identical frame.
     visual_frame_changed: bool,
-    /// Accumulator gating the visual stage to ~30 fps on high-refresh
-    /// displays; see `visual_frame_changed` for the why.
-    visual_accumulator: f32,
+    visual_clock: helpers::StageClock,
     /// Wheel-step delta of the current frame, captured from the input
     /// snapshot for scroll-adjust widgets (the optics-ui primitive that used
     /// to read it internally was removed with the compound-widget cull).
@@ -304,10 +343,22 @@ pub struct App {
     /// Cleared on view change, playback restart, and when the row it names
     /// leaves the catalog.
     track_menu: Option<TrackMenuTarget>,
+    /// The track whose "add to playlist" picker popover is open, or `None`.
+    playlist_picker: Option<TrackMenuTarget>,
+    /// Cached user-playlist memberships for the last inspected track so the
+    /// playlist picker renders checkmarks without querying SQLite every frame.
+    playlist_memberships: Option<(TrackId, HashSet<PlaylistId>)>,
+    catalog_version: i64,
+    catalog_checked: Instant,
+    playlists_changed: bool,
     /// A source path the UI must place on the system clipboard. The request
     /// travels through the app as data because only `wavora-ui` holds the
     /// frame that owns the clipboard interface.
     path_clipboard_request: Option<String>,
+    /// Lazy, background-computed count of library tracks with matched `.ttml`
+    /// sidecars, keyed by catalog mutation generation so reading it on every
+    /// painted frame is O(1) with zero main-thread filesystem I/O.
+    lyrics_coverage: lyrics::LyricsCoverageCache,
 }
 
 impl App {
@@ -325,6 +376,11 @@ impl App {
         self.display_size = (width, height);
     }
 
+    #[must_use]
+    pub const fn display_size(&self) -> (f32, f32) {
+        self.display_size
+    }
+
     pub fn set_search(&mut self, search: impl Into<String>) {
         self.search = search.into();
     }
@@ -334,7 +390,10 @@ impl App {
     }
 
     pub fn set_settings_category(&mut self, category: SettingsCategory) {
-        self.settings_category = category;
+        if self.settings_category != category {
+            self.settings_category = category;
+            self.sync_audio_analysis();
+        }
     }
 }
 
@@ -361,6 +420,7 @@ pub enum ShortcutAction {
     VolumeDown,
     ToggleMute,
     ToggleFavorite,
+    ToggleFullscreen,
     LeaveVisualStage,
     CyclePlaybackSpeed,
     CyclePlaybackSpeedReverse,
@@ -405,6 +465,8 @@ struct CatalogStatsIndex {
     albums: HashMap<String, usize>,
     /// Lowercased artist name → number of tracks crediting it.
     artists: HashMap<String, usize>,
+    /// Number of tracks currently marked as favorite.
+    favorites: usize,
     /// Test-only: how many full-library rebuilds have run. The point of the
     /// index is that *reading* the counters never walks the tracks; counting
     /// rebuilds is how a test pins that without measuring time.
@@ -452,6 +514,7 @@ impl CatalogStatsIndex {
         }
         self.albums.clear();
         self.artists.clear();
+        self.favorites = 0;
         for track in tracks {
             self.add(track);
         }
@@ -464,6 +527,9 @@ impl CatalogStatsIndex {
         for artist in stat_artists(track) {
             *self.artists.entry(artist).or_insert(0) += 1;
         }
+        if track.favorite {
+            self.favorites += 1;
+        }
     }
 
     fn remove(&mut self, track: &Track) {
@@ -472,6 +538,17 @@ impl CatalogStatsIndex {
         }
         for artist in stat_artists(track) {
             self.forget_artist(&artist);
+        }
+        if track.favorite {
+            self.favorites = self.favorites.saturating_sub(1);
+        }
+    }
+
+    fn set_favorite(&mut self, favorite: bool) {
+        if favorite {
+            self.favorites += 1;
+        } else {
+            self.favorites = self.favorites.saturating_sub(1);
         }
     }
 
@@ -521,8 +598,11 @@ struct DerivedCaches {
     favorites_visible: Vec<usize>,
     queue_dirty: bool,
     queue: Vec<(usize, usize)>,
+    queue_history: Vec<(usize, usize)>,
     /// The album shelf no longer matches the catalogue.
     albums_dirty: bool,
+    /// The daily mix no longer matches the catalogue or day seed.
+    daily_mix_dirty: bool,
     /// Raw search text the lowercase `search_key` was derived from, so the
     /// per-frame check is a String compare instead of a fresh allocation.
     search_source: String,
@@ -548,7 +628,9 @@ impl Default for DerivedCaches {
             favorites_visible: Vec::new(),
             queue_dirty: true,
             queue: Vec::new(),
+            queue_history: Vec::new(),
             albums_dirty: true,
+            daily_mix_dirty: true,
             search_source: String::new(),
             search_key: String::new(),
             stats: CatalogStatsIndex::default(),
@@ -561,6 +643,7 @@ impl Default for DerivedCaches {
 impl DerivedCaches {
     fn invalidate_tracks(&mut self) {
         self.albums_dirty = true;
+        self.daily_mix_dirty = true;
         self.library_dirty = true;
         self.favorites_dirty = true;
         self.queue_dirty = true;
@@ -581,6 +664,7 @@ impl DerivedCaches {
     /// appending to a stale one would double-count.
     fn track_appended(&mut self, index: usize, matches_search: bool, favorite: bool) {
         self.albums_dirty = true;
+        self.daily_mix_dirty = true;
         if !self.library_dirty && matches_search {
             self.library_visible.push(index);
         }
@@ -620,6 +704,14 @@ fn set_member(list: &mut Vec<usize>, index: usize, member: bool) {
         // Already in the desired state.
         _ => {}
     }
+}
+
+#[derive(Debug, Default)]
+struct DailyMixCache {
+    day: u64,
+    salt: u64,
+    checked_at: Option<Instant>,
+    tracks: Vec<TrackId>,
 }
 
 mod albums;
