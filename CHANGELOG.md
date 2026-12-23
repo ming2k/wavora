@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.15] - 2026-12-24
+
+### Fixed
+
+- Unified lyric cue end-time resolution in `LyricsDocument::effective_cue_end_ms`
+  (explicit `end_ms` → latest timed segment end capped by next same-track cue →
+  next same-track cue start → `DEFAULT_CUE_FALLBACK_DURATION_MS`) so open-ended
+  cues expire deterministically and multi-track cues do not truncate each other.
+- Fixed `LyricsDocument::resolve_lyric_window` so `current` prefers the active
+  main track, `prev` selects the most recently ended cue, and `next` never
+  returns an already-ended or already-active overlapping cue.
+
+### Changed
+
+- Updated Optics graphics stack pin and runtime minimum version floor to
+  `v0.0.122`.
+
 ## [0.0.14] - 2026-12-23
 
 ### Changed
@@ -254,7 +271,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.14...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.15...HEAD
+[0.0.15]: https://github.com/ming2k/wavora/releases/tag/v0.0.15
 [0.0.14]: https://github.com/ming2k/wavora/releases/tag/v0.0.14
 [0.0.13]: https://github.com/ming2k/wavora/releases/tag/v0.0.13
 [0.0.12]: https://github.com/ming2k/wavora/releases/tag/v0.0.12
