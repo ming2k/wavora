@@ -44,6 +44,7 @@ pub use lyrics_raster::{
     TRACK_INFO_TEX_HEIGHT, TRACK_INFO_TEX_WIDTH, VfxLyricRasterizer,
 };
 pub use manager::{
+    BUILTIN_DEFAULT_PARAMS, BUILTIN_PACK_PARAMS_KEY, BUILTIN_PARAM_MAX, BUILTIN_PARAM_MIN,
     VfxFailureStage, VfxInstallOutcome, VfxLoadFailure, VfxLoadState, VfxManager, VfxStartupNotice,
 };
 pub use manifest::{

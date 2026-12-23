@@ -877,7 +877,6 @@ fn button_style(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_icon_button(
     frame: &mut Frame,
     id: &str,
@@ -1076,7 +1075,6 @@ pub struct SearchFieldResult {
 
 /// Borderless recessed search pill with focus/hover tonal separation, optional
 /// match-count badge, and a discoverable clear button when non-empty.
-#[allow(clippy::too_many_arguments)]
 pub fn search_field(
     frame: &mut Frame,
     id: &str,
@@ -1205,7 +1203,6 @@ pub fn chip(frame: &mut Frame, label: &str, leading: Option<IconId>, fg: Color, 
 }
 
 /// Shared underline-indicator segmented control driven by dual inertial springs.
-#[allow(clippy::too_many_arguments)]
 fn underline_segmented(
     frame: &mut Frame,
     id: &str,
@@ -1365,7 +1362,6 @@ fn underline_segmented(
 /// unipolar or bipolar accent fill, and a tactile rounded-rectangular fader cap
 /// with an etched center indicator hairline. Never hijacks scroll wheel events.
 /// Returns `(changed, animating)`.
-#[allow(clippy::too_many_arguments)]
 pub fn slider(
     frame: &mut Frame,
     slider_label: &str,
@@ -1587,7 +1583,6 @@ pub fn slider(
 /// Default app-level vertical hardware-fader slider (e.g. Volume popover):
 /// tonal vertical groove, bottom-to-cap accent fill, and a tactile horizontal
 /// fader cap with an etched center indicator hairline.
-#[allow(clippy::too_many_arguments)]
 pub fn vertical_slider(
     frame: &mut Frame,
     slider_label: &str,
@@ -2188,7 +2183,6 @@ pub fn nav_tile(
 }
 
 /// An artwork card: square cover, title and subtitle under it.
-#[allow(clippy::too_many_arguments)]
 pub fn cover_card(
     frame: &mut Frame,
     id: &str,
@@ -2232,7 +2226,6 @@ pub fn cover_card(
 }
 
 /// A compact list row with a thumbnail, title and subtitle.
-#[allow(clippy::too_many_arguments)]
 pub fn media_row(
     frame: &mut Frame,
     id: &str,

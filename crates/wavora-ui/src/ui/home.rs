@@ -41,7 +41,6 @@ struct DailyMixSummary {
     tracks: Vec<HomeTrackItem>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn home(
     app: &mut App,
     frame: &mut Frame,
@@ -426,7 +425,6 @@ fn build_daily_mix_summary(
 
 /// Primary Daily Mix card: fixed for the user's local calendar day, with an
 /// explicit play button and an optional refresh action.
-#[allow(clippy::too_many_arguments)]
 fn daily_mix_hero(
     frame: &mut Frame,
     app_icons: &Icons,
@@ -562,7 +560,6 @@ fn daily_mix_hero(
 }
 
 /// Three stacked launch cards aligned with the Daily Mix hero.
-#[allow(clippy::too_many_arguments)]
 fn quick_actions_stack(
     frame: &mut Frame,
     app_icons: &Icons,

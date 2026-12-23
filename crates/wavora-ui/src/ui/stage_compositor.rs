@@ -45,7 +45,6 @@ pub(crate) struct StageCaptureResult {
 
 /// Computes clamped physical pixel dimensions for an offscreen stage capture.
 #[must_use]
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub(crate) fn compute_capture_phys_size(
     logical_width: f32,
     logical_height: f32,
@@ -183,7 +182,7 @@ impl StageCompositor {
 
     /// Builds the stage UI into the offscreen [`Ui`] context and rasterizes it
     /// into the `HiDPI` render-target [`Image`].
-    #[allow(clippy::too_many_arguments, unsafe_code)]
+    #[allow(unsafe_code)]
     pub(crate) fn capture(
         &mut self,
         device: &Device,

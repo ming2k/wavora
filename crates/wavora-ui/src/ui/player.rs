@@ -657,7 +657,6 @@ pub(super) fn stage_minimal_playback_controls(
 /// Formats `(elapsed, remaining)` timestamps for the engaged stage scrubber.
 pub(super) fn stage_timeline_readout(ratio: f32, duration_ms: u64) -> (String, String) {
     let clamped = ratio.clamp(0.0, 1.0);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let elapsed_ms = (f64::from(clamped) * duration_ms as f64).round() as u64;
     let remaining_ms = duration_ms.saturating_sub(elapsed_ms);
     (
@@ -734,7 +733,6 @@ pub(super) fn lyrics_card_playback_controls(
 
 fn render_stage_timeline_times(app: &App, frame: &mut Frame, width: f32, reveal: f32) {
     let fg = palette().on_artwork_scrim;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let alpha = (165.0 * reveal.clamp(0.0, 1.0)).round().clamp(0.0, 255.0) as u8;
     // Fixed-height slot prevents any vertical shift of the transport row when
     // timestamps fade in on hover/drag.
@@ -841,9 +839,7 @@ fn stage_hairline_timeline(
     // Knobless Zen hairline scrubber: smoothly animates thickness, track wash,
     // and fill luminance on hover/drag.
     let thickness = rest_thickness + (engaged_thickness - rest_thickness) * engage;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let track_alpha = (48.0 + 24.0 * engage).round().clamp(0.0, 255.0) as u8;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let fill_alpha = (220.0 + 35.0 * engage).round().clamp(0.0, 255.0) as u8;
     let timeline_theme = frame
         .theme()

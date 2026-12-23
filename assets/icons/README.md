@@ -52,13 +52,15 @@ the accent tint instead of a second glyph.
 | Player | `play` `pause` `skip-back` `skip-forward` `shuffle` `repeat` `repeat-one` `volume-high` `volume-low` `volume-mute` `lyrics` `queue` `speed` `waveform` `disc-play` |
 | Library | `artist` `drive` `folder-plus` `playlist-plus` `image` |
 | Actions | `search` `plus` `x` `check` `chevron-left` `chevron-right` `chevron-down` `chevron-up` `more` `trash` `edit` `refresh` `rotate-ccw` `sliders` `grid` `list` `arrow-up` `arrow-down` `external` `copy` |
-| Interface | `sun` `moon` `monitor` `sidebar` `info` `alert` `globe` `palette` |
+| Interface | `sun` `moon` `monitor` `sidebar` `info` `alert` `globe` `palette` `maximize` `minimize` |
 | Brand | `wavora` — the logo's waveform W on the glyph grid |
 
 The application logo,
-[`packaging/io.github.ming2k.Wavora.svg`](../../packaging/io.github.ming2k.Wavora.svg),
-uses the same mark at 1024 units: one continuous waveform that spells a W, on
-an accent tile.
+[`packaging/com.hihusky.wavora.svg`](../../packaging/com.hihusky.wavora.svg)
+(sourced from [`assets/brand/wavora-bounce.svg`](../brand/wavora-bounce.svg),
+with 16–32 px raster icons rendered from
+[`assets/brand/wavora-bounce-small.svg`](../brand/wavora-bounce-small.svg)),
+uses the Bounce brand mark on a warm cream tile.
 
 ## Checks
 

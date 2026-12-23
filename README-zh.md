@@ -27,12 +27,16 @@ https://github.com/user-attachments/assets/ef64b155-e253-45b8-aa9d-d9e8a723a622
 # 解压压缩包后，在其根目录内执行：
 PREFIX=${PREFIX:-$HOME/.local}
 install -Dm755 bin/wavora "$PREFIX/bin/wavora"
-install -Dm644 share/applications/io.github.ming2k.Wavora.desktop \
-    "$PREFIX/share/applications/io.github.ming2k.Wavora.desktop"
-install -Dm644 share/icons/hicolor/scalable/apps/io.github.ming2k.Wavora.svg \
-    "$PREFIX/share/icons/hicolor/scalable/apps/io.github.ming2k.Wavora.svg"
-install -Dm644 share/metainfo/io.github.ming2k.Wavora.metainfo.xml \
-    "$PREFIX/share/metainfo/io.github.ming2k.Wavora.metainfo.xml"
+install -Dm644 share/applications/com.hihusky.wavora.desktop \
+    "$PREFIX/share/applications/com.hihusky.wavora.desktop"
+install -Dm644 share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg \
+    "$PREFIX/share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg"
+for size in 16 24 32 48 64 128 256; do
+    install -Dm644 "share/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png" \
+        "$PREFIX/share/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png"
+done
+install -Dm644 share/metainfo/com.hihusky.wavora.metainfo.xml \
+    "$PREFIX/share/metainfo/com.hihusky.wavora.metainfo.xml"
 ```
 
 系统安装可覆盖 `PREFIX`（如 `PREFIX=/usr/local sudo -E`）。

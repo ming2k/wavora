@@ -1,7 +1,4 @@
-use crate::config::{
-    AppConfig, AppState, PersistenceError, PersistenceStore, PersistentApp, PlaylistDisplay,
-    ScanPolicy, UserData,
-};
+use crate::config::{AppConfig, PersistenceError, PersistenceStore, PlaylistDisplay, ScanPolicy};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,7 +15,7 @@ use wavora_media::{
     ScanScope, ScannedTrack, file_uri_to_path, is_supported_audio, load_sidecar_lyrics,
     path_to_file_uri,
 };
-use wavora_visuals::{SharedVisualState, VisualStage, visual_themes};
+use wavora_visuals::SharedVisualState;
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -40,10 +37,6 @@ pub enum View {
     Albums,
     Favorites,
     Playlists,
-    /// Watched library folders and scan state: where offline music lives.
-    Folders,
-    Lyrics,
-    Visuals,
     Settings,
 }
 
@@ -124,8 +117,6 @@ const TOAST_SUCCESS_HOLD: Duration = Duration::from_millis(2_600);
 const TOAST_ERROR_HOLD: Duration = Duration::from_millis(4_600);
 const TOAST_EXIT: Duration = Duration::from_millis(260);
 const QUEUE_PANEL_TRANSITION_SECONDS: f32 = 0.28;
-/// Duration of the bottom-up Visual Stage reveal.
-const VISUALS_REVEAL_SECONDS: f32 = 0.45;
 /// Natural frequency (rad/s) for the critically-damped Lyrics curtain spring
 /// when rising from the bottom player bar (lush, unhurried deceleration).
 const LYRICS_SHEET_OPEN_OMEGA: f32 = 15.0;
@@ -222,7 +213,6 @@ pub struct App {
     pub playback_speed: PlaybackSpeed,
     pub time_stretch_mode: TimeStretchMode,
     pub audio_effects: AudioEffects,
-    pub visual_stage: VisualStage,
     pub view: View,
     pub search: String,
     pub playlist_name: String,
@@ -234,8 +224,6 @@ pub struct App {
     audio_features: AudioFeatures,
     active_scans: usize,
     config: AppConfig,
-    state: AppState,
-    user_data: UserData,
     persistence_store: PersistenceStore,
     catalog: Catalog,
     playlists: Vec<Playlist>,
@@ -253,9 +241,6 @@ pub struct App {
     queue_panel_open: bool,
     queue_panel_progress: f32,
     queue_tab: usize,
-    /// Progress of the bottom-up Visual Stage reveal (0 = hidden, 1 = fully
-    /// tiled). Runs whenever `view` becomes [`View::Visuals`].
-    visuals_reveal_progress: f32,
     /// Whether the full-window Lyrics curtain overlay is requested open.
     lyrics_sheet_open: bool,
     /// Critically-damped spring progress for the Lyrics curtain overlay

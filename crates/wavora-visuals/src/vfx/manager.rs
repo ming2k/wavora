@@ -29,6 +29,15 @@ const HOT_RELOAD_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const BUILTIN_CHROMA_WAVE_ID: &str = "__builtin_chroma_wave";
 const BUILTIN_CHROMA_WAVE_WGSL: &str = include_str!("builtin_chroma_wave.wgsl");
 
+/// Built-in `Chroma Wave` parameter key inside [`VfxConfig::pack_params`].
+pub const BUILTIN_PACK_PARAMS_KEY: &str = "__builtin__";
+/// Default `[Audio Response, Glow]` parameters for built-in `Chroma Wave`.
+pub const BUILTIN_DEFAULT_PARAMS: [f32; 2] = [1.0, 0.85];
+/// Minimum slider bound for built-in `Chroma Wave` parameters.
+pub const BUILTIN_PARAM_MIN: f32 = 0.2;
+/// Maximum slider bound for built-in `Chroma Wave` parameters.
+pub const BUILTIN_PARAM_MAX: f32 = 1.6;
+
 /// Lifecycle stage at which a VFX pack failed to load or execute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VfxFailureStage {
@@ -152,6 +161,8 @@ impl VfxManager {
         if let Some(pack_id) = crashed_id {
             startup_notices.push(VfxStartupNotice::Quarantined { pack_id });
         }
+        let mut params = [0.0; MAX_VFX_PARAMS];
+        params[..BUILTIN_DEFAULT_PARAMS.len()].copy_from_slice(&BUILTIN_DEFAULT_PARAMS);
         Self {
             paths,
             packs,
@@ -162,7 +173,7 @@ impl VfxManager {
             active_stamp: None,
             failed_latch: FailedLatch::None,
             last_poll: Instant::now(),
-            params: [0.0; MAX_VFX_PARAMS],
+            params,
             saved_pack_params: BTreeMap::new(),
             render_scale: defaults.render_scale,
             display_scale: 1.0,
@@ -434,12 +445,17 @@ impl VfxManager {
     #[must_use]
     pub fn export_config(&self) -> VfxConfig {
         let mut pack_params = self.saved_pack_params.clone();
-        if let Some(pack) = self.active_pack()
-            && !pack.manifest.params.is_empty()
-        {
+        if let Some(pack) = self.active_pack() {
+            if !pack.manifest.params.is_empty() {
+                pack_params.insert(
+                    pack.manifest.id.clone(),
+                    self.params[..pack.manifest.params.len()].to_vec(),
+                );
+            }
+        } else {
             pack_params.insert(
-                pack.manifest.id.clone(),
-                self.params[..pack.manifest.params.len()].to_vec(),
+                BUILTIN_PACK_PARAMS_KEY.to_owned(),
+                self.params[..BUILTIN_DEFAULT_PARAMS.len()].to_vec(),
             );
         }
         VfxConfig {
@@ -453,22 +469,32 @@ impl VfxManager {
         }
     }
 
-    /// Updates a single parameter slider value for the active pack.
+    /// Updates a single parameter slider value for the active pack (or built-in
+    /// `Chroma Wave` when no external pack is selected).
     pub fn set_param(&mut self, index: usize, value: f32) {
-        if index < MAX_VFX_PARAMS
-            && value.is_finite()
-            && (self.params[index] - value).abs() > f32::EPSILON
-        {
-            self.params[index] = value;
-            if let Some(pack) = self.active_pack() {
-                let count = pack.manifest.params.len();
-                let id = pack.manifest.id.clone();
-                if count > 0 {
-                    self.saved_pack_params
-                        .insert(id, self.params[..count].to_vec());
+        if index < MAX_VFX_PARAMS && value.is_finite() {
+            let value = if self.active_pack_id.is_none() && index < BUILTIN_DEFAULT_PARAMS.len() {
+                value.clamp(BUILTIN_PARAM_MIN, BUILTIN_PARAM_MAX)
+            } else {
+                value
+            };
+            if (self.params[index] - value).abs() > f32::EPSILON {
+                self.params[index] = value;
+                if let Some(pack) = self.active_pack() {
+                    let count = pack.manifest.params.len();
+                    let id = pack.manifest.id.clone();
+                    if count > 0 {
+                        self.saved_pack_params
+                            .insert(id, self.params[..count].to_vec());
+                    }
+                } else if index < BUILTIN_DEFAULT_PARAMS.len() {
+                    self.saved_pack_params.insert(
+                        BUILTIN_PACK_PARAMS_KEY.to_owned(),
+                        self.params[..BUILTIN_DEFAULT_PARAMS.len()].to_vec(),
+                    );
                 }
+                self.bump_revision();
             }
-            self.bump_revision();
         }
     }
 
@@ -546,6 +572,16 @@ impl VfxManager {
             self.active_stamp = None;
             self.frame_index = 0;
             self.pack_start_elapsed = None;
+            self.params = [0.0; MAX_VFX_PARAMS];
+            let saved = self.saved_pack_params.get(BUILTIN_PACK_PARAMS_KEY);
+            for (idx, &default_val) in BUILTIN_DEFAULT_PARAMS.iter().enumerate() {
+                let val = saved
+                    .and_then(|v| v.get(idx).copied())
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(default_val)
+                    .clamp(BUILTIN_PARAM_MIN, BUILTIN_PARAM_MAX);
+                self.params[idx] = val;
+            }
             let defaults = VfxConfig::default();
             self.render_scale = defaults.render_scale;
             self.conditioning = defaults.conditioning();
@@ -1411,6 +1447,7 @@ impl VfxManager {
             None,
             None,
             None,
+            false,
         )
         .map_err(|err| (VfxFailureStage::GpuPipeline, err))
     }
@@ -1444,6 +1481,7 @@ impl VfxManager {
                 .particles
                 .as_ref()
                 .map(|(c, count)| (c.spirv.as_slice(), *count)),
+            compiled.per_pass_uniform_upload,
         )
         .map_err(|err| (VfxFailureStage::GpuPipeline, err))
     }
@@ -1455,29 +1493,42 @@ struct CompiledPackShaders {
     lyrics: Option<crate::vfx::compiler::CompiledVfxShader>,
     overlay: Option<crate::vfx::compiler::CompiledVfxShader>,
     particles: Option<(crate::vfx::compiler::CompiledVfxShader, u32)>,
+    per_pass_uniform_upload: bool,
 }
 
 fn compile_pack_shaders(
     pack: &VfxPack,
     cache_dir: Option<&Path>,
 ) -> Result<CompiledPackShaders, String> {
+    use crate::vfx::manifest::VfxShaderAsset;
+
     let entry_asset = pack.read_entry_asset()?;
     let main = prepare_vfx_shader(&entry_asset, cache_dir)?;
+    let mut per_pass_uniform_upload = false;
 
     let buffer_a = match pack.read_buffer_a_asset()? {
         Some(asset) => Some(prepare_vfx_shader(&asset, cache_dir)?),
         None => None,
     };
     let lyrics = match pack.read_lyrics_pass_asset()? {
-        Some(asset) => Some(prepare_vfx_shader(&asset, cache_dir)?),
+        Some(asset) => {
+            per_pass_uniform_upload |= matches!(asset, VfxShaderAsset::Spirv(_));
+            Some(prepare_vfx_shader(&asset, cache_dir)?)
+        }
         None => None,
     };
     let overlay = match pack.read_overlay_pass_asset()? {
-        Some(asset) => Some(prepare_vfx_shader(&asset, cache_dir)?),
+        Some(asset) => {
+            per_pass_uniform_upload |= matches!(asset, VfxShaderAsset::Spirv(_));
+            Some(prepare_vfx_shader(&asset, cache_dir)?)
+        }
         None => None,
     };
     let particles = match pack.read_particles_asset()? {
-        Some((asset, count)) => Some((prepare_vfx_particle_shader(&asset, cache_dir)?, count)),
+        Some((asset, count)) => {
+            per_pass_uniform_upload |= matches!(asset, VfxShaderAsset::Spirv(_));
+            Some((prepare_vfx_particle_shader(&asset, cache_dir)?, count))
+        }
         None => None,
     };
 
@@ -1487,6 +1538,7 @@ fn compile_pack_shaders(
         lyrics,
         overlay,
         particles,
+        per_pass_uniform_upload,
     })
 }
 

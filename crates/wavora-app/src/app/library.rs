@@ -1,7 +1,8 @@
 //! Library ingestion and browsing: scans, search, visible-track
+//! caching, table interactions, favorites, and recents.
+
 use super::helpers::*;
 use super::page::LibraryPage;
-/// caching, table interactions, favorites, and recents.
 use super::*;
 
 impl App {
@@ -453,7 +454,6 @@ impl App {
         }
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     pub fn add_music_file_by_uri(&mut self, uri: &str) {
         if let Some(path) = file_uri_to_path(uri) {
             if !is_supported_audio(&path) {
@@ -1122,22 +1122,12 @@ mod watcher_event_tests {
     use wavora_media::{AcousticFingerprint, FileIdentity, ScannedTrack};
 
     fn test_app(dir: &Path) -> App {
-        let store = PersistenceStore::at(
-            dir.join("config.toml"),
-            dir.join("state.json"),
-            dir.join("user-data.json"),
-        );
-        let mut config = AppConfig::default();
-        config.language = LanguagePreference::English;
-        App::new(
-            config,
-            AppState::default(),
-            UserData::default(),
-            store,
-            &[],
-            SharedVisualState::default(),
-        )
-        .expect("create app")
+        let store = PersistenceStore::in_dir(dir);
+        let config = AppConfig {
+            language: LanguagePreference::English,
+            ..AppConfig::default()
+        };
+        App::new(config, store, &[], SharedVisualState::default()).expect("create app")
     }
 
     fn scanned_track(path: &str, title: &str, sig_byte: u8) -> ScannedTrack {

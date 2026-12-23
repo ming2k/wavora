@@ -17,12 +17,16 @@ directory:
 ```bash
 PREFIX=${PREFIX:-$HOME/.local}
 install -Dm755 bin/wavora "$PREFIX/bin/wavora"
-install -Dm644 share/applications/io.github.ming2k.Wavora.desktop \
-    "$PREFIX/share/applications/io.github.ming2k.Wavora.desktop"
-install -Dm644 share/icons/hicolor/scalable/apps/io.github.ming2k.Wavora.svg \
-    "$PREFIX/share/icons/hicolor/scalable/apps/io.github.ming2k.Wavora.svg"
-install -Dm644 share/metainfo/io.github.ming2k.Wavora.metainfo.xml \
-    "$PREFIX/share/metainfo/io.github.ming2k.Wavora.metainfo.xml"
+install -Dm644 share/applications/com.hihusky.wavora.desktop \
+    "$PREFIX/share/applications/com.hihusky.wavora.desktop"
+install -Dm644 share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg \
+    "$PREFIX/share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg"
+for size in 16 24 32 48 64 128 256; do
+    install -Dm644 "share/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png" \
+        "$PREFIX/share/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png"
+done
+install -Dm644 share/metainfo/com.hihusky.wavora.metainfo.xml \
+    "$PREFIX/share/metainfo/com.hihusky.wavora.metainfo.xml"
 ```
 
 For a system-wide installation, override `PREFIX` (for example
@@ -35,7 +39,8 @@ For a system-wide installation, override `PREFIX` (for example
 | Dependency | Requirement |
 | :--- | :--- |
 | Rust | 1.92 or later (Edition 2024) |
-| C/C++ compiler | GCC 15+ (required by Optics `--embed-dir` build) |
+| C/C++ compiler | GCC 15+ or Clang 19+ (required by Optics `--embed-dir` build) |
+| `libclang` | Required by `bindgen` for Optics FFI generation |
 | Meson & Ninja | Meson 1.8.0 or later |
 | `pkg-config` | Required to locate Optics and system libraries |
 | Graphics & windowing | Vulkan 1.3 (`libvulkan`, `glslang-tools`), Wayland (`libwayland`, `wayland-protocols`, `libxkbcommon`) |
@@ -85,6 +90,7 @@ paths under `packaging/`:
 | Installed Path | Source in Repository | Purpose |
 | :--- | :--- | :--- |
 | `$PREFIX/bin/wavora` | `target/release/wavora` | Main application binary |
-| `$PREFIX/share/applications/io.github.ming2k.Wavora.desktop` | `packaging/io.github.ming2k.Wavora.desktop` | Freedesktop launcher entry and supported audio MIME registrations |
-| `$PREFIX/share/icons/hicolor/scalable/apps/io.github.ming2k.Wavora.svg` | `packaging/io.github.ming2k.Wavora.svg` | Scalable application icon |
-| `$PREFIX/share/metainfo/io.github.ming2k.Wavora.metainfo.xml` | `packaging/io.github.ming2k.Wavora.metainfo.xml` | AppStream metadata |
+| `$PREFIX/share/applications/com.hihusky.wavora.desktop` | `packaging/com.hihusky.wavora.desktop` | Freedesktop launcher entry and supported audio MIME registrations |
+| `$PREFIX/share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg` | `packaging/com.hihusky.wavora.svg` | Scalable application icon |
+| `$PREFIX/share/icons/hicolor/<size>/apps/com.hihusky.wavora.png` | `packaging/icons/hicolor/<size>/apps/com.hihusky.wavora.png` | Raster application icons (`16x16`–`256x256`) |
+| `$PREFIX/share/metainfo/com.hihusky.wavora.metainfo.xml` | `packaging/com.hihusky.wavora.metainfo.xml` | AppStream metadata |

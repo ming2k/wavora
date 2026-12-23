@@ -304,7 +304,6 @@ pub(super) fn stage_subtitle(track: &Track) -> Option<&str> {
     None
 }
 
-#[allow(clippy::too_many_arguments)]
 fn stage_text_line(
     frame: &mut Frame,
     value: &str,
@@ -708,7 +707,6 @@ impl StageFloatingChromeGeometry {
 }
 
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn lyrics(
     app: &mut App,
     frame: &mut Frame,
@@ -746,7 +744,6 @@ pub(super) fn lyrics(
 
 /// Returns `true` when `(px, py)` hits any visible floating stage chrome
 /// element (collapse, fullscreen, floating overlay controls, or detached slots).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn floating_chrome_hits_pointer(
     width: f32,
     height: f32,
@@ -762,7 +759,113 @@ pub(super) fn floating_chrome_hits_pointer(
         .hit_contains(px, py, chrome_opacity, reduced_motion)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Returns `true` when the active stage presentation renders any native UI
+/// content (readability veil, scrolling lyrics, or Split Airy deck) behind a
+/// Pass 3 foreground overlay, requiring offscreen [`StageCompositor`] capture.
+///
+/// Packs that own their full scene (e.g. `layout = "overlay"`, `deck = "dock"`,
+/// `lyrics = "custom"`) have zero behind-glass UI widgets and should run Pass 3
+/// directly on GPU VRAM without allocating or rasterizing an offscreen `HiDPI` UI
+/// surface every frame.
+pub(super) fn stage_has_behind_glass_ui(
+    app: &App,
+    width: f32,
+    presentation: ResolvedPresentation,
+    has_artwork: bool,
+) -> bool {
+    presentation_has_behind_glass_ui(
+        width,
+        presentation,
+        has_active_lyrics_content(app),
+        has_artwork,
+    )
+}
+
+fn presentation_has_behind_glass_ui(
+    width: f32,
+    presentation: ResolvedPresentation,
+    has_lyrics_content: bool,
+    has_artwork: bool,
+) -> bool {
+    let custom_lyrics = presentation.lyrics.style == LyricsStyle::Custom;
+    let has_ui_lyrics = presentation.lyrics.style == LyricsStyle::Scroll && has_lyrics_content;
+    let has_split_deck = matches!(
+        presentation.deck.style,
+        DeckStyle::Airy(cfg) if cfg.has_visible_content(has_artwork)
+    ) && presentation.layout == PresentationLayout::Split;
+    let has_veil = presentation.layout == PresentationLayout::Split
+        && !custom_lyrics
+        && presentation.deck.style != DeckStyle::Custom;
+
+    let has_lyrics_or_deck = match presentation.layout {
+        PresentationLayout::Cinema | PresentationLayout::Overlay => has_ui_lyrics,
+        PresentationLayout::Split => {
+            if has_split_deck {
+                width >= 720.0 || !custom_lyrics
+            } else {
+                has_ui_lyrics
+            }
+        }
+    };
+
+    has_veil || has_lyrics_or_deck
+}
+
+#[cfg(test)]
+mod behind_glass_tests {
+    use super::*;
+    use wavora_visuals::vfx::{AiryDeckConfig, DockDeckConfig, ResolvedSlot};
+
+    #[test]
+    fn nocturne_glass_overlay_custom_lyrics_dock_needs_no_behind_glass_capture() {
+        let pres = ResolvedPresentation {
+            layout: PresentationLayout::Overlay,
+            deck: ResolvedSlot {
+                style: DeckStyle::Dock(DockDeckConfig::default()),
+                placement: None,
+            },
+            lyrics: ResolvedSlot {
+                style: LyricsStyle::Custom,
+                placement: None,
+            },
+        };
+        assert!(!presentation_has_behind_glass_ui(1280.0, pres, true, true));
+    }
+
+    #[test]
+    fn overlay_with_scroll_lyrics_needs_behind_glass_capture_only_when_lyrics_present() {
+        let pres = ResolvedPresentation {
+            layout: PresentationLayout::Overlay,
+            deck: ResolvedSlot {
+                style: DeckStyle::Dock(DockDeckConfig::default()),
+                placement: None,
+            },
+            lyrics: ResolvedSlot {
+                style: LyricsStyle::Scroll,
+                placement: None,
+            },
+        };
+        assert!(presentation_has_behind_glass_ui(1280.0, pres, true, true));
+        assert!(!presentation_has_behind_glass_ui(1280.0, pres, false, true));
+    }
+
+    #[test]
+    fn split_airy_deck_needs_behind_glass_capture() {
+        let pres = ResolvedPresentation {
+            layout: PresentationLayout::Split,
+            deck: ResolvedSlot {
+                style: DeckStyle::Airy(AiryDeckConfig::default()),
+                placement: None,
+            },
+            lyrics: ResolvedSlot {
+                style: LyricsStyle::Scroll,
+                placement: None,
+            },
+        };
+        assert!(presentation_has_behind_glass_ui(1280.0, pres, false, true));
+    }
+}
+
 pub(super) fn lyrics_with_offset(
     app: &mut App,
     frame: &mut Frame,
@@ -868,7 +971,6 @@ pub(super) fn lyrics_with_offset(
 /// above the full-bleed stage content, occupying zero document-flow space.
 /// Emits exact hit-boxes for the centered collapse handle, top-right
 /// fullscreen toggle, cohesive overlay group, and any detached presentation slots.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_stage_floating_chrome(
     app: &mut App,
     frame: &mut Frame,
@@ -1115,7 +1217,6 @@ fn render_stage_dock_bar(
     let render_cover = cols.thumb_size > 0.0;
     let render_track = cols.text_w > 0.0;
     let render_controls = cols.controls_w > 0.0;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let bg_alpha = (cfg.clamped().opacity * 255.0).round().clamp(0.0, 255.0) as u8;
 
     frame
@@ -1375,7 +1476,6 @@ pub(super) fn resolve_detached_lyrics_rect(
 /// Full-bleed stage content for `Overlay`, `Cinema`, or detached-lyrics
 /// presentations: gives 100% of the vertical viewport (`0..height`) to the
 /// lyrics stream (or anchors it to `lyrics_placement` when detached).
-#[allow(clippy::too_many_arguments)]
 fn render_fullbleed_lyrics_layout(
     app: &mut App,
     frame: &mut Frame,
@@ -1441,7 +1541,6 @@ fn render_fullbleed_lyrics_layout(
 /// width across in-group artwork, metadata, and controls) paired with
 /// full-bleed synchronized lyrics. When no 2D lyrics are present, the card
 /// enters a Zen centered focal stage (unless overridden by explicit placement).
-#[allow(clippy::too_many_arguments)]
 fn render_wide_lyrics_layout(
     app: &mut App,
     frame: &mut Frame,
@@ -1618,7 +1717,6 @@ fn render_wide_lyrics_layout(
 }
 
 /// Anchored region hosting the elastic `airy` now-playing deck.
-#[allow(clippy::too_many_arguments)]
 fn render_lyrics_card_region(
     app: &mut App,
     frame: &mut Frame,
@@ -1666,7 +1764,6 @@ fn render_lyrics_card_region(
 /// Borderless, weightless `airy` deck: floating cover art (when enabled),
 /// editorial track metadata, hairline scrubber, and frameless transport glyphs
 /// all sharing one unified `content_w` with deliberate Gestalt spacing rhythm.
-#[allow(clippy::too_many_arguments)]
 fn render_airy_deck(
     app: &mut App,
     frame: &mut Frame,
@@ -1725,7 +1822,6 @@ fn render_airy_deck(
 /// Compact layout for narrow screens (< 720px width).
 /// When no lyrics are present, presents the same Zen centered elastic card
 /// rather than an empty void.
-#[allow(clippy::too_many_arguments)]
 fn render_compact_lyrics_layout(
     app: &mut App,
     frame: &mut Frame,
@@ -2088,7 +2184,6 @@ pub(super) fn cue_animation_weight(cue: &wavora_domain::LyricCue, position_ms: u
 fn cue_animation_weight_for_span(start_ms: u64, end_ms: u64, position_ms: u64) -> f32 {
     let attack_ms = App::LYRIC_CUE_ATTACK_MS;
     let release_ms = App::LYRIC_CUE_RELEASE_MS;
-    #[allow(clippy::cast_precision_loss)]
     let linear = if position_ms >= start_ms && position_ms < end_ms {
         let elapsed = position_ms - start_ms;
         if elapsed < attack_ms {
@@ -2134,7 +2229,6 @@ fn measure_wrapped_text_height(
             let word_w = frame.measure_text(word, size).width * weight_scale;
             if current_w <= 0.0 {
                 if word_w > safe_w {
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                     let extra = (word_w / safe_w).ceil().max(1.0) as usize - 1;
                     lines += extra;
                     current_w = word_w % safe_w;
@@ -2146,7 +2240,6 @@ fn measure_wrapped_text_height(
             } else {
                 lines += 1;
                 if word_w > safe_w {
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                     let extra = (word_w / safe_w).ceil().max(1.0) as usize - 1;
                     lines += extra;
                     current_w = word_w % safe_w;
@@ -2158,10 +2251,7 @@ fn measure_wrapped_text_height(
         total_lines += lines;
     }
 
-    #[allow(clippy::cast_precision_loss)]
-    {
-        (total_lines.max(1) as f32) * line_h
-    }
+    (total_lines.max(1) as f32) * line_h
 }
 
 /// Measures a stable, active-sized layout height for a lyric cue using the real

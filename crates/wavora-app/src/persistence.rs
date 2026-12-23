@@ -1,12 +1,12 @@
 //! Background persistence writer.
 //!
-//! `PersistenceStore::save` fsyncs three files plus their parent directory.
-//! Doing that on the UI thread (as the debounced `tick` follow-up used to)
-//! put hundreds of milliseconds of disk latency directly in the input path —
-//! a visible hitch after every slider drag. The saver moves serialization,
-//! writing, and fsync to a dedicated worker; the UI thread only produces a
-//! small serialized snapshot and posts it through a mutex + condvar hand-off
-//! that cannot block on a busy disk.
+//! `PersistenceStore::write_config_bytes` fsyncs `config.json` and its parent
+//! directory. Doing that on the UI thread (as the debounced `tick` follow-up
+//! used to) put disk latency directly in the input path — a visible hitch
+//! after every slider drag. The saver moves writing and fsync to a dedicated
+//! worker; the UI thread only produces a small serialized JSON snapshot and
+//! posts it through a mutex + condvar hand-off that cannot block on a busy
+//! disk.
 //!
 //! Ordering guarantees:
 //! * Newer snapshots win: the worker keeps only the latest pending snapshot,
@@ -21,7 +21,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use std::{io, thread};
 
-use crate::config::{PersistenceError, PersistenceStore, PersistentApp, snapshot_persistent};
+use crate::config::{AppConfig, PersistenceError, PersistenceStore, snapshot_config};
 
 struct Pending {
     payload: Vec<u8>,
@@ -183,7 +183,7 @@ fn writer_loop(shared: Arc<Shared>, store: &PersistenceStore) {
         let Some(job) = job else {
             return;
         };
-        let result = store.write_payload(&job.payload);
+        let result = store.write_config_bytes(&job.payload);
         let mut slot = shared.slot.lock().unwrap_or_else(PoisonError::into_inner);
         match result {
             Ok(()) => slot.last_error = None,
@@ -195,15 +195,15 @@ fn writer_loop(shared: Arc<Shared>, store: &PersistenceStore) {
     }
 }
 
-/// Serializes the persistent classes into the length-prefixed payload the
-/// writer thread consumes. Kept as a free function so the UI thread never
-/// hands live `&mut App` state to the writer.
+/// Serializes `config` into the JSON payload the writer thread consumes.
+/// Kept as a free function so the UI thread never hands live `&mut App` state
+/// to the writer.
 ///
 /// # Errors
 ///
 /// Returns a JSON serialization error.
-pub fn persistence_payload(persistent: &PersistentApp) -> Result<Vec<u8>, PersistenceError> {
-    snapshot_persistent(persistent)
+pub fn persistence_payload(config: &AppConfig) -> Result<Vec<u8>, PersistenceError> {
+    snapshot_config(config)
 }
 
 #[cfg(test)]
@@ -213,70 +213,45 @@ mod tests {
 
     #[test]
     fn saver_flushes_the_latest_snapshot_before_returning() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let root = std::env::temp_dir();
-        let store = PersistenceStore::at(
-            root.join(format!("wavora-saver-c-{unique}.json")),
-            root.join(format!("wavora-saver-s-{unique}.json")),
-            root.join(format!("wavora-saver-u-{unique}.json")),
-        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = PersistenceStore::in_dir(dir.path());
         let saver = PersistenceSaver::spawn(store.clone()).expect("spawn saver");
-        let persistent = PersistentApp {
-            config: crate::config::AppConfig::default(),
-            state: crate::config::AppState::default(),
-            user_data: crate::config::UserData::default(),
-        };
-        let payload = persistence_payload(&persistent).expect("serialize");
+        let config = AppConfig::default();
+        let payload = persistence_payload(&config).expect("serialize");
         saver.save(payload);
         saver.flush().expect("flush");
-        let reloaded = store.load_resilient().expect("reload");
+        let (reloaded, _) = store.load_resilient().expect("reload");
         #[allow(clippy::float_cmp)]
-        let volume_matches = reloaded.0.config.volume == persistent.config.volume;
+        let volume_matches = reloaded.volume == config.volume;
         assert!(volume_matches);
+        assert!(store.config_path().exists());
     }
 
     #[test]
     fn saver_coalesces_bursts_into_the_latest_snapshot() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let root = std::env::temp_dir();
-        let store = PersistenceStore::at(
-            root.join(format!("wavora-coalesce-c-{unique}.json")),
-            root.join(format!("wavora-coalesce-s-{unique}.json")),
-            root.join(format!("wavora-coalesce-u-{unique}.json")),
-        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = PersistenceStore::in_dir(dir.path());
         let saver = PersistenceSaver::spawn(store.clone()).expect("spawn saver");
         // Burst: three posts before the writer can drain must leave only the
         // final volume durable.
         for volume in [0.1_f32, 0.5, 0.9] {
-            let mut config = crate::config::AppConfig::default();
-            config.volume = volume;
-            let persistent = PersistentApp {
-                config,
-                state: crate::config::AppState::default(),
-                user_data: crate::config::UserData::default(),
+            let config = AppConfig {
+                volume,
+                ..AppConfig::default()
             };
-            saver.save(persistence_payload(&persistent).expect("serialize"));
+            saver.save(persistence_payload(&config).expect("serialize"));
         }
         saver.flush().expect("flush");
-        let reloaded = store.load_resilient().expect("reload");
+        let (reloaded, _) = store.load_resilient().expect("reload");
         #[allow(clippy::float_cmp)]
-        let latest_won = reloaded.0.config.volume == 0.9;
+        let latest_won = reloaded.volume == 0.9;
         assert!(latest_won, "coalescing must persist the newest snapshot");
     }
 
     #[test]
     fn saver_survives_an_empty_flush() {
-        let store = PersistenceStore::at(
-            std::env::temp_dir().join("wavora-saver-empty-c.json"),
-            std::env::temp_dir().join("wavora-saver-empty-s.json"),
-            std::env::temp_dir().join("wavora-saver-empty-u.json"),
-        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = PersistenceStore::in_dir(dir.path());
         let saver = PersistenceSaver::spawn(store).expect("spawn saver");
         saver.flush().expect("flush with nothing queued");
     }

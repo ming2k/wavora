@@ -89,14 +89,17 @@ audio files or bloating `library.sqlite3`.
 Wavora's host loop follows **presentation follows visible change**
 ([ADR-0007](../adr/0007-presentation-follows-visible-change.md)):
 
-- On content pages (Library, Albums, Playlists, Lyrics, Settings), the
-  background is a static night gradient. Active playback presents only when
-  transport state changes, elapsed-time text crosses a 1-second boundary, or
-  the playhead moves by at least one logical pixel; idle frames mark
-  themselves static or skip rendering.
-- On the Visual Stage, `App::tick` publishes a lightweight visual snapshot at
-  a 60 fps ceiling (`VISUAL_STAGE_MIN_INTERVAL`). The `optics-gfx` record
-  callback reads only that snapshot without locking `App`.
+- On content pages (Home, Recent, Library, Albums, Folders, Playlists,
+  Settings), surfaces use flat tonal `Palette::canvas` / `surface` roles
+  (supporting both Light and Dark appearances per
+  [ADR-0009](../adr/0009-borderless-tonal-ui-and-elevation.md)). Active
+  playback presents only when transport state changes, elapsed-time text
+  crosses a 1-second boundary, or the playhead moves by at least one logical
+  pixel; idle frames mark themselves static or skip rendering.
+- On the full-bleed Visual Stage (Lyrics Curtain), `App::tick` publishes a
+  lightweight visual snapshot at a 60 fps ceiling
+  (`VISUAL_STAGE_MIN_INTERVAL`). The `optics-gfx` record callback reads only
+  that snapshot without locking `App`.
 
 General-purpose UI mechanics belong to Optics (`optics-ui`, `optics-gfx`,
 `optics-window`). `wavora-ui` composes product pages (`ui/`) and design tokens

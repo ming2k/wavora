@@ -5,8 +5,8 @@ use super::queue::{queue_item, queue_layout, queue_panel, queue_panel_animation}
 use super::shared::{ellipsize, track_metadata};
 use super::*;
 use optics_ui::{Input, MouseButton, Ui};
-use wavora_app::{AppConfig, AppState, PersistenceStore, UserData};
-use wavora_visuals::{SharedVisualState, visual_themes};
+use wavora_app::{AppConfig, PersistenceStore};
+use wavora_visuals::SharedVisualState;
 
 #[test]
 fn ellipsis_is_unicode_safe() {
@@ -77,21 +77,19 @@ fn track_metadata_omits_the_local_music_placeholder() {
 }
 
 #[test]
-fn visual_theme_uses_each_theme_palette() {
-    for (index, theme) in visual_themes().iter().enumerate() {
-        let preset = theme.preset();
-        let themed = super::theme(index);
-        assert_eq!(
-            themed.accent(),
-            Color::rgba(preset.accent[0], preset.accent[1], preset.accent[2], 255)
-        );
-    }
+fn visual_theme_uses_default_stage_accent() {
+    let accent = wavora_visuals::DEFAULT_STAGE_ACCENT;
+    let themed = super::theme(0);
+    assert_eq!(
+        themed.accent(),
+        Color::rgba(accent[0], accent[1], accent[2], 255)
+    );
 }
 
 #[test]
 fn shell_geometry_matches_the_layout_reference() {
     // Desktop: sidebar, gutter, content card above the player card.
-    let shell = shell_geometry(1_280.0, 800.0, View::Home, SIDEBAR_WIDTH, 0.0);
+    let shell = shell_geometry(1_280.0, 800.0, SIDEBAR_WIDTH, 0.0);
     assert!((shell.content_x - (ROOT_PAD + SIDEBAR_WIDTH + GAP)).abs() < 1e-4);
     assert!((shell.content_y - ROOT_PAD).abs() < 1e-4);
     assert!((shell.content_width - (1_280.0 - ROOT_PAD * 2.0 - SIDEBAR_WIDTH - GAP)).abs() < 1e-4);
@@ -99,16 +97,16 @@ fn shell_geometry_matches_the_layout_reference() {
     assert!(shell.show_player && !shell.show_compact_nav);
 
     // Narrow: no sidebar, a compact nav strip above the card.
-    let narrow = shell_geometry(700.0, 800.0, View::Library, SIDEBAR_WIDTH, 0.0);
+    let narrow = shell_geometry(700.0, 800.0, SIDEBAR_WIDTH, 0.0);
     assert!(narrow.sidebar_width.abs() < f32::EPSILON && narrow.show_compact_nav);
 
     // Shell geometry keeps normal chrome for all base views because Lyrics
     // renders as a Band::Chrome overlay curtain on top of the shell.
-    let home = shell_geometry(1_280.0, 800.0, View::Home, SIDEBAR_WIDTH, 0.0);
+    let home = shell_geometry(1_280.0, 800.0, SIDEBAR_WIDTH, 0.0);
     assert!((home.pad - ROOT_PAD).abs() < 1e-4 && home.show_player);
 
     // The queue takes its width from the content card, never from the player.
-    let queued = shell_geometry(1_280.0, 800.0, View::Home, SIDEBAR_WIDTH, 1.0);
+    let queued = shell_geometry(1_280.0, 800.0, SIDEBAR_WIDTH, 1.0);
     assert!(queued.content_width < shell.content_width);
     assert!((queued.content_height - shell.content_height).abs() < 1e-4);
 }
@@ -181,15 +179,9 @@ fn player_controls_have_distinct_ids_and_render_all_buttons() {
     let app_icons = Icons::register(&mut ui);
     let input = Input::new((800.0, 100.0), 1.0 / 60.0);
     let root = std::env::temp_dir().join(format!("wavora-ui-test-{}", std::process::id()));
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(&root);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -231,15 +223,9 @@ fn playback_speed_popover_keeps_stable_trigger_width_and_renders_cleanly() {
     let mut ui = Ui::headless().expect("create headless ui");
     let dir = tempfile::tempdir().expect("create tempdir");
     let root = dir.path();
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(root);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -318,8 +304,6 @@ fn every_destination_has_an_outline_and_a_solid_glyph() {
         View::Albums,
         View::Favorites,
         View::Playlists,
-        View::Folders,
-        View::Visuals,
         View::Settings,
     ] {
         let outline = chrome::view_icon(&app_icons, view, false);
@@ -341,7 +325,7 @@ fn sidebar_width_stays_inside_its_clamp_in_both_languages() {
                 (SIDEBAR_MIN_WIDTH..=SIDEBAR_MAX_WIDTH).contains(&width),
                 "{language:?}: {width} escaped the documented clamp"
             );
-            for view in [View::Favorites, View::Recent, View::Folders] {
+            for view in [View::Favorites, View::Recent, View::Playlists] {
                 let label = chrome::view_label(language, view);
                 let row = 18.0 + 12.0 * 3.0 + frame.measure_text(label, 13.5).width;
                 assert!(width >= row, "{language:?}: {label} does not fit the rail");
@@ -357,15 +341,9 @@ fn sidebar_renders_cleanly_with_playlists() {
     let input = Input::new((1_280.0, 800.0), 1.0 / 60.0);
     let root = std::env::temp_dir().join(format!("wavora-ui-sidebar-test-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(&root);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -406,15 +384,9 @@ fn transient_toast_renders_in_top_right_without_overflow() {
     let input = Input::new((1_280.0, 800.0), 1.0 / 60.0);
     let root = std::env::temp_dir().join(format!("wavora-ui-toast-test-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(&root);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -440,15 +412,9 @@ fn library_and_sidebar_render_scanning_indicator_when_active() {
     let input = Input::new((1_280.0, 800.0), 1.0 / 60.0);
     let root = std::env::temp_dir().join(format!("wavora-ui-scan-test-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(&root);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -495,15 +461,9 @@ fn sidebar_and_library_scanning_indicators_do_not_leak_theme_fg() {
     let input = Input::new((1_280.0, 800.0), 1.0 / 60.0);
     let root = std::env::temp_dir().join(format!("wavora-ui-leak-test-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(&root);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -514,7 +474,7 @@ fn sidebar_and_library_scanning_indicators_do_not_leak_theme_fg() {
 
     let mut search_buf = TextBuf::new(64, "");
     ui.frame(&input, |frame| {
-        let base_theme = theme(app.visual_stage.theme);
+        let base_theme = theme(0);
         frame.set_theme(base_theme);
         let expected_fg = base_theme.fg();
 
@@ -554,9 +514,8 @@ fn sidebar_and_library_scanning_indicators_do_not_leak_theme_fg() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-fn active_theme_accent_of(theme: usize) -> [u8; 3] {
-    let themes = visual_themes();
-    themes[theme % themes.len()].preset().accent
+fn active_theme_accent_of(_theme: usize) -> [u8; 3] {
+    wavora_visuals::DEFAULT_STAGE_ACCENT
 }
 
 #[test]
@@ -605,15 +564,9 @@ fn visual_theme_rail_pops_all_ids() {
     let input = Input::new((800.0, 600.0), 1.0 / 60.0);
     let root = std::env::temp_dir().join(format!("wavora-ui-rail-test-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(&root);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -621,7 +574,7 @@ fn visual_theme_rail_pops_all_ids() {
     .expect("create test app");
 
     ui.frame(&input, |frame| {
-        visuals::visuals(
+        visuals::vfx_studio(
             &mut app,
             frame,
             &app_icons,
@@ -641,27 +594,22 @@ fn visual_theme_rail_pops_all_ids() {
 }
 
 #[test]
-fn main_content_routes_visuals_view() {
+fn main_content_routes_settings_vfx_view() {
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
     let input = Input::new((800.0, 600.0), 1.0 / 60.0);
     let root = std::env::temp_dir().join(format!("wavora-ui-visuals-test-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(&root);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
     )
     .expect("create test app");
-    app.view = View::Visuals;
+    app.view = View::Settings;
+    app.set_settings_category(SettingsCategory::Vfx);
 
     let mut search_buf = TextBuf::new(64, "");
     let mut pl_buf = TextBuf::new(64, "");
@@ -710,22 +658,13 @@ fn settings_shell_preserves_gutters_across_tabs_and_viewports() {
     let app_icons = Icons::register(&mut ui);
     let sandbox = tempfile::tempdir().expect("create settings sandbox");
     let root = sandbox.path();
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
-    let mut config = AppConfig::default();
-    config.library_roots = vec![root.join("music")];
-    let mut app = App::new(
-        config,
-        AppState::default(),
-        UserData::default(),
-        store,
-        &[],
-        SharedVisualState::default(),
-    )
-    .expect("create test app");
+    let store = PersistenceStore::in_dir(root);
+    let config = AppConfig {
+        library_roots: vec![root.join("music")],
+        ..AppConfig::default()
+    };
+    let mut app =
+        App::new(config, store, &[], SharedVisualState::default()).expect("create test app");
 
     app.view = View::Settings;
     let mut search = TextBuf::new(64, "");
@@ -810,29 +749,20 @@ fn settings_state_mutations_and_actions() {
         std::process::id()
     ));
     let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
-    let mut config = AppConfig::default();
-    config.library_roots = vec![
-        std::path::PathBuf::from("/music/rock"),
-        std::path::PathBuf::from("/music/jazz"),
-    ];
-    config.volume = 0.8;
-    config.playback_mode = PlaybackMode::Sequential;
-    config.playback_speed = PlaybackSpeed::NORMAL;
+    let store = PersistenceStore::in_dir(&root);
+    let config = AppConfig {
+        library_roots: vec![
+            std::path::PathBuf::from("/music/rock"),
+            std::path::PathBuf::from("/music/jazz"),
+        ],
+        volume: 0.8,
+        playback_mode: PlaybackMode::Sequential,
+        playback_speed: PlaybackSpeed::NORMAL,
+        ..AppConfig::default()
+    };
 
-    let mut app = App::new(
-        config,
-        AppState::default(),
-        UserData::default(),
-        store,
-        &[],
-        SharedVisualState::default(),
-    )
-    .expect("create test app");
+    let mut app =
+        App::new(config, store, &[], SharedVisualState::default()).expect("create test app");
 
     // Test volume mutation & mute logic
     app.volume = 0.0;
@@ -889,11 +819,7 @@ fn track_row_menu_opens_persists_and_stays_dismissed() {
     let app_icons = Icons::register(&mut ui);
     let root = std::env::temp_dir().join(format!("wavora-ui-menu-test-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(&root);
     // Put one track in the catalog the way the app does: a catalogue row plus
     // the scan observation that produced it. Seeding `App` with it through a
     // real `Catalog` keeps this test on the same path as a launch, which is
@@ -937,8 +863,6 @@ fn track_row_menu_opens_persists_and_stays_dismissed() {
     // the tracks the frames below render.
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -1089,15 +1013,9 @@ fn track_row_menu_refuses_a_track_outside_the_catalog() {
     let app_icons = Icons::register(&mut ui);
     let root = std::env::temp_dir().join(format!("wavora-ui-menu-unknown-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(&root);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -1148,11 +1066,7 @@ fn compact_queue_item_is_square_and_horizontally_symmetric_inside_panel() {
     for track_count in [1_usize, 12_usize] {
         let dir = tempfile::tempdir().expect("create tempdir");
         let root = dir.path();
-        let store = PersistenceStore::at(
-            root.join("config.json"),
-            root.join("state.json"),
-            root.join("data.json"),
-        );
+        let store = PersistenceStore::in_dir(root);
         {
             let mut catalog =
                 wavora_library::Catalog::open(store.catalog_path()).expect("open catalog");
@@ -1192,8 +1106,6 @@ fn compact_queue_item_is_square_and_horizontally_symmetric_inside_panel() {
         }
         let mut app = App::new(
             AppConfig::default(),
-            AppState::default(),
-            UserData::default(),
             store,
             &[],
             SharedVisualState::default(),
@@ -1419,11 +1331,7 @@ fn home_renders_daily_mix_quick_actions_and_track_grids() {
         TrackId::new()
     ));
     let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(&root);
     {
         let mut catalog =
             wavora_library::Catalog::open(store.catalog_path()).expect("open catalog");
@@ -1477,8 +1385,6 @@ fn home_renders_daily_mix_quick_actions_and_track_grids() {
 
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -1497,15 +1403,9 @@ fn home_renders_daily_mix_quick_actions_and_track_grids() {
     app.refresh_daily_mix();
     let refreshed_mix = app.daily_mix().to_vec();
     assert_ne!(initial_mix, refreshed_mix);
-    let store_reopen = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store_reopen = PersistenceStore::in_dir(&root);
     let mut reopened = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store_reopen,
         &[],
         SharedVisualState::default(),
@@ -1622,15 +1522,9 @@ fn lyrics_elastic_stage_renders_without_overflow_across_placements() {
     assert!(matches!(display_font, optics_ui::FontFamily::Custom(_)));
     let sandbox = tempfile::tempdir().expect("create UI sandbox");
     let root = sandbox.path().to_path_buf();
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(&root);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -1907,15 +1801,9 @@ fn lyrics_curtain_suppresses_frame_scrollbar_theme_and_restores_when_closed() {
     ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("create test dir");
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(&root);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         wavora_visuals::SharedVisualState::default(),
@@ -2026,15 +1914,9 @@ fn lyrics_stream_scrolls_optics_viewport_on_seek_and_supports_direct_pointer_dra
     let root = std::env::temp_dir().join(format!("wavora-lyrics-e2e-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("create test dir");
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(&root);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -2312,19 +2194,13 @@ fn lyrics_curtain_geometry_and_elevation_choreography() {
 
 #[test]
 fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open() {
-    use wavora_app::{AppConfig, AppState, PersistenceStore, UserData};
+    use wavora_app::{AppConfig, PersistenceStore};
 
     let sandbox = tempfile::tempdir().expect("create sandbox dir");
     let dir = sandbox.path();
-    let store = PersistenceStore::at(
-        dir.join("config.json"),
-        dir.join("state.json"),
-        dir.join("user-data.json"),
-    );
+    let store = PersistenceStore::in_dir(dir);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -2462,19 +2338,13 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
 #[test]
 fn mid_flight_lyrics_curtain_occludes_itself_dismisses_above_and_moves_chrome_unclamped() {
     use optics_ui::MouseButton;
-    use wavora_app::{AppConfig, AppState, PersistenceStore, UserData};
+    use wavora_app::{AppConfig, PersistenceStore};
 
     let sandbox = tempfile::tempdir().expect("create sandbox dir");
     let dir = sandbox.path();
-    let store = PersistenceStore::at(
-        dir.join("config.json"),
-        dir.join("state.json"),
-        dir.join("user-data.json"),
-    );
+    let store = PersistenceStore::in_dir(dir);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -2582,15 +2452,9 @@ fn volume_control_keeps_stable_anchor_across_icon_thresholds() {
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
     let tmp = tempfile::tempdir().expect("create isolated tempdir");
-    let store = PersistenceStore::at(
-        tmp.path().join("config.json"),
-        tmp.path().join("state.json"),
-        tmp.path().join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(tmp.path());
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -2684,15 +2548,9 @@ fn volume_slider_drag_does_not_oscillate_or_jump_to_origin() {
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
     let tmp = tempfile::tempdir().expect("create isolated tempdir");
-    let store = PersistenceStore::at(
-        tmp.path().join("config.json"),
-        tmp.path().join("state.json"),
-        tmp.path().join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(tmp.path());
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -2838,22 +2696,13 @@ fn play_pause_button_keeps_stable_identity_across_toggle() {
 fn sfx_test_app() -> (tempfile::TempDir, App) {
     let sandbox = tempfile::tempdir().expect("create UI sandbox");
     let root = sandbox.path().to_path_buf();
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
-    let mut config = AppConfig::default();
-    config.library_roots = vec![root.join("music")];
-    let mut app = App::new(
-        config,
-        AppState::default(),
-        UserData::default(),
-        store,
-        &[],
-        SharedVisualState::default(),
-    )
-    .expect("create test app");
+    let store = PersistenceStore::in_dir(&root);
+    let config = AppConfig {
+        library_roots: vec![root.join("music")],
+        ..AppConfig::default()
+    };
+    let mut app =
+        App::new(config, store, &[], SharedVisualState::default()).expect("create test app");
 
     app.set_settings_category(SettingsCategory::Sfx);
     (sandbox, app)
@@ -3291,15 +3140,9 @@ fn fullbleed_floating_lyrics_allows_top_edge_drag_while_excluding_floating_butto
     fonts::register_stage_fonts(&mut ui);
     let sandbox = tempfile::tempdir().expect("create UI sandbox");
     let root = sandbox.path().to_path_buf();
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(&root);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -3398,15 +3241,9 @@ fn hidden_lyrics_overlay_suppresses_scroll_stream_and_keeps_dock() {
     fonts::register_stage_fonts(&mut ui);
     let sandbox = tempfile::tempdir().expect("create UI sandbox");
     let root = sandbox.path().to_path_buf();
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(&root);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -3589,15 +3426,9 @@ fn volume_popover_wheel_adjusts_by_single_step_without_double_stepping() {
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
     let tmp = tempfile::tempdir().expect("create isolated tempdir");
-    let store = PersistenceStore::at(
-        tmp.path().join("config.json"),
-        tmp.path().join("state.json"),
-        tmp.path().join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(tmp.path());
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -3676,15 +3507,9 @@ fn settings_reset_controls_render_cleanly_across_languages_and_viewports() {
     let app_icons = Icons::register(&mut ui);
     let sandbox = tempfile::tempdir().expect("create UI sandbox");
     let root = sandbox.path().to_path_buf();
-    let store = PersistenceStore::at(
-        root.join("config.json"),
-        root.join("state.json"),
-        root.join("data.json"),
-    );
+    let store = PersistenceStore::in_dir(&root);
     let mut app = App::new(
         AppConfig::default(),
-        AppState::default(),
-        UserData::default(),
         store,
         &[],
         SharedVisualState::default(),
@@ -3707,9 +3532,8 @@ fn settings_reset_controls_render_cleanly_across_languages_and_viewports() {
         }
     }
 
-    // 2. Settings -> VFX: inline reset pill visible when conditioning deviates from default.
+    // 2. Settings -> VFX: renders cleanly in both languages.
     app.set_settings_category(SettingsCategory::Vfx);
-    app.visual_stage.subject.tuning.intensity = 1.45;
     let vis_input = Input::new((1_280.0, 800.0), 1.0 / 60.0);
     for language in [Language::English, Language::SimplifiedChinese] {
         ui.frame(&vis_input, |frame| {

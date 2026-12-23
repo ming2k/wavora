@@ -1,6 +1,7 @@
 //! Playlist collection state: selection, edits, previews, and row
+//! actions.
+
 use super::helpers::*;
-/// actions.
 use super::*;
 
 impl App {

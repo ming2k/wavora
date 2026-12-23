@@ -165,7 +165,6 @@ pub(super) fn track_playlist_picker(
 ///
 /// Stays open across clicks so the user can continuously add/remove a track
 /// across multiple playlists; closes on outside click, Escape, or trigger toggle.
-#[allow(clippy::cast_precision_loss, clippy::too_many_arguments)]
 pub(super) fn playlist_picker_popup(
     app: &mut App,
     frame: &mut Frame,

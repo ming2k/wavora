@@ -91,7 +91,7 @@ const fn default_render_scale() -> f32 {
 }
 
 const fn default_smoothing() -> f32 {
-    0.55
+    crate::vfx::conditioning::DEFAULT_SMOOTHING
 }
 
 /// Horizontal anchor alignment within the presentation safe area.
@@ -1579,7 +1579,11 @@ impl VfxPaths {
     /// Resolves default XDG directories and `WAVORA_VFX_DIR` from the environment.
     #[must_use]
     pub fn discover() -> Self {
-        let project = directories::ProjectDirs::from("", "", "wavora");
+        let project = directories::ProjectDirs::from(
+            wavora_domain::APP_QUALIFIER,
+            wavora_domain::APP_ORGANIZATION,
+            wavora_domain::APP_NAME,
+        );
         let data_dir = project.as_ref().map_or_else(
             || PathBuf::from(".wavora/vfx"),
             |dirs| dirs.data_dir().join("vfx"),

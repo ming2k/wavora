@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.ming2k.Wavora</id>
+  <id>com.hihusky.wavora</id>
   <name>Wavora</name>
   <summary>An immersive local music player</summary>
   <summary xml:lang="zh-CN">沉浸式本地多媒体音乐播放器</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
-  <developer id="io.github.ming2k">
+  <developer id="com.hihusky">
     <name>Wavora contributors</name>
   </developer>
   <description>
@@ -20,7 +20,7 @@
       媒体校验、收藏与本机偏好持久化，不需要在线账号。
     </p>
   </description>
-  <launchable type="desktop-id">io.github.ming2k.Wavora.desktop</launchable>
+  <launchable type="desktop-id">com.hihusky.wavora.desktop</launchable>
   <provides>
     <binary>wavora</binary>
   </provides>

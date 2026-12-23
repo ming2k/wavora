@@ -38,21 +38,6 @@ const fn from_octaves(anchors: [f32; 10]) -> [f32; EQ_BAND_COUNT] {
     gains
 }
 
-fn read_bands<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<[f32; EQ_BAND_COUNT], D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Bands {
-        Current([f32; EQ_BAND_COUNT]),
-        Octaves([f32; 10]),
-    }
-    Ok(match Bands::deserialize(deserializer)? {
-        Bands::Current(gains) => gains,
-        Bands::Octaves(gains) => from_octaves(gains.map(sanitize_gain)),
-    })
-}
-
 /// Minimum per-band and preamp gain in decibels.
 pub const EQ_MIN_GAIN_DB: f32 = -12.0;
 
@@ -160,7 +145,6 @@ pub struct EqualizerSettings {
     /// Input gain adjustment before the filter bank, in dB (`-12.0..=12.0`).
     pub preamp_db: f32,
     /// Per-band gain in dB (`-12.0..=12.0`), indexed by [`EQ_BAND_FREQUENCIES`].
-    #[serde(deserialize_with = "read_bands")]
     pub bands_db: [f32; EQ_BAND_COUNT],
 }
 

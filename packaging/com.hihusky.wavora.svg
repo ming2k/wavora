@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="256" height="256" viewBox="0 0 256 256">
+  <title>Wavora · Bounce</title>
+  <defs>
+    <linearGradient id="cream" x2=".35" y2="1">
+      <stop stop-color="#fff9ad"/>
+      <stop offset=".55" stop-color="#ffed70"/>
+      <stop offset="1" stop-color="#ffda56"/>
+    </linearGradient>
+    <linearGradient id="fruit" x1="0" y1=".65" x2="1" y2=".32">
+      <stop stop-color="#ff0061"/>
+      <stop offset=".44" stop-color="#ff1853"/>
+      <stop offset=".72" stop-color="#ff433b"/>
+      <stop offset="1" stop-color="#ff8608"/>
+    </linearGradient>
+    <linearGradient id="light" x2=".3" y2="1">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="blush">
+      <stop stop-color="#ffccdf" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#ffb3dc" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="drop" cx=".4" cy=".3" r=".73">
+      <stop stop-color="#ff8b84"/>
+      <stop offset=".6" stop-color="#ff2450"/>
+      <stop offset=".87" stop-color="#ff490d"/>
+      <stop offset="1" stop-color="#ff9f14"/>
+    </radialGradient>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <filter id="edge" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="2.4"/>
+    </filter>
+    <filter id="gloss" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation=".85"/>
+    </filter>
+    <!-- A single continuous contour with the right beat lifted. -->
+    <path id="wave" d="M 32,155
+      C 25,128 44,93 69,90
+      C 93,87 104,106 94,130
+      C 90,140 96,143 101,134
+      C 109,119 114,104 132,103
+      C 146,102 153,112 154,125
+      C 155,133 159,133 162,121
+      C 168,97 177,72 198,69
+      C 222,65 232,84 222,107
+      C 204,147 195,195 161,197
+      C 141,199 131,178 124,178
+      C 116,178 107,202 79,202
+      C 54,202 38,182 32,155 Z"/>
+    <clipPath id="inside"><use xlink:href="#wave"/></clipPath>
+    <clipPath id="tile"><rect x="14" y="14" width="228" height="228" rx="54"/></clipPath>
+  </defs>
+  <rect x="14" y="14" width="228" height="228" rx="54" fill="url(#cream)"/>
+  <g clip-path="url(#tile)">
+    <use xlink:href="#wave" y="12" fill="#ee510b" opacity=".56" filter="url(#soft)"/>
+    <use xlink:href="#wave" y="5" fill="#df2232" opacity=".53" filter="url(#edge)"/>
+  </g>
+  <use xlink:href="#wave" fill="url(#fruit)"/>
+  <g clip-path="url(#inside)">
+    <!-- Transmitted colour along the bottom and a soft upper rim. -->
+    <g fill="none">
+      <use xlink:href="#wave" y="-5" stroke="#cc0028" stroke-width="16" opacity=".85" filter="url(#soft)"/>
+      <use xlink:href="#wave" y="7" stroke="#ffe3ca" stroke-width="10" opacity=".42" filter="url(#soft)"/>
+      <use xlink:href="#wave" stroke="#ff8761" stroke-width="2.8" opacity=".62" filter="url(#edge)"/>
+    </g>
+    <ellipse cx="69" cy="109" rx="32" ry="22" fill="url(#blush)" transform="rotate(-32 69 109)"/>
+    <ellipse cx="132" cy="121" rx="24" ry="21" fill="url(#blush)"/>
+    <ellipse cx="198" cy="89" rx="28" ry="22" fill="url(#blush)"/>
+    <g fill="url(#light)" filter="url(#gloss)">
+      <path d="M48 128 C46 117 62 98 74 99 C88 100 79 108 68 114 Q60 119 54 129 Q49 136 48 128"/>
+      <path d="M115 128 C115 119 126 108 135 111 C144 115 133 119 128 123 Q116 136 115 128"/>
+      <path d="M179 98 C181 86 197 72 207 78 C217 84 202 86 191 96 Q177 110 179 98"/>
+    </g>
+    <g fill="none" stroke-linecap="round" filter="url(#edge)">
+      <path d="M87 145 Q94 150 101 143 M150 135 Q154 140 161 135" stroke="#ffe4ee" stroke-width="3.8" opacity=".88"/>
+      <path d="M38 148 Q45 194 78 195 M137 181 Q161 202 181 174" stroke="#ff8788" stroke-width="3" opacity=".44"/>
+    </g>
+  </g>
+  <g transform="translate(195 47) rotate(-32)">
+    <ellipse rx="17" ry="12" fill="url(#drop)"/>
+    <ellipse cx="-2" cy="-6" rx="8" ry="3" fill="url(#light)" filter="url(#gloss)"/>
+  </g>
+</svg>

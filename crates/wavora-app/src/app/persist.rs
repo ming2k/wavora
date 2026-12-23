@@ -1,21 +1,12 @@
 //! Persistence plumbing: dirty marking, path resolution, language,
-/// and the save cycle.
+//! and the save cycle.
+
 use super::*;
 
 impl App {
     #[must_use]
     pub fn config_path(&self) -> &Path {
         self.persistence_store.config_path()
-    }
-
-    #[must_use]
-    pub fn state_path(&self) -> &Path {
-        self.persistence_store.state_path()
-    }
-
-    #[must_use]
-    pub fn user_data_path(&self) -> &Path {
-        self.persistence_store.user_data_path()
     }
 
     #[must_use]
@@ -55,17 +46,13 @@ impl App {
     pub(crate) fn save_persistence(&mut self) {
         self.config.volume = self.volume;
         self.config.playback_mode = self.playback_mode;
-        self.config.visual_stage.clone_from(&self.visual_stage);
-        self.user_data.normalize();
-        let persistent = PersistentApp {
-            config: self.config.clone(),
-            state: self.state.clone(),
-            user_data: self.user_data.clone(),
-        };
-        // Serialization happens here (cheap, plain data), the triple fsync
-        // happens on the persistence writer thread. A still-queued older
+        self.config.playback_speed = self.playback_speed;
+        self.config.time_stretch_mode = self.time_stretch_mode;
+        self.config.audio_effects = self.audio_effects;
+        // Serialization happens here (cheap, plain data); the atomic write and
+        // fsync happen on the persistence writer thread. A still-queued older
         // snapshot is replaced, so bursts collapse into one durable write.
-        match crate::persistence::persistence_payload(&persistent) {
+        match crate::persistence::persistence_payload(&self.config) {
             Ok(payload) => {
                 self.persistence_saver.save(payload);
                 self.dirty_persistence = false;

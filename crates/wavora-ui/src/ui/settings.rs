@@ -672,8 +672,6 @@ fn system_settings(
     let p = palette();
     let paths = [
         (Key::ConfigFile, app.config_path().to_path_buf()),
-        (Key::StateFile, app.state_path().to_path_buf()),
-        (Key::FavoritesFile, app.user_data_path().to_path_buf()),
         (Key::CatalogFile, app.catalog_path().to_path_buf()),
     ];
     let mut copied = None;

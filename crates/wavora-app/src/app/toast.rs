@@ -1,6 +1,7 @@
 //! Transient feedback: error/success toasts and the playback-mode
+//! toast.
+
 use super::helpers::*;
-/// toast.
 use super::*;
 
 impl App {

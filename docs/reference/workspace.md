@@ -17,9 +17,12 @@ wavora (binary)
        │    │                  └─> wavora-media
        │    ├─> wavora-media ──> wavora-domain
        │    │                └─> wavora-audio-analysis
-       │    └─> wavora-visuals ──> wavora-audio-analysis
-       ├─> Optics host / UI / gfx
-       └─> wavora-visuals
+       │    └─> wavora-visuals ──> wavora-domain
+       │                       ├─> wavora-audio-analysis
+       │                       └─> optics-gfx
+       ├─> wavora-domain, wavora-i18n, wavora-library, wavora-media
+       ├─> wavora-visuals
+       └─> Optics host / UI / gfx (`optics-app`, `optics-window`, `optics-ui`, `optics-gfx`)
 ```
 
 Dependencies point from the binary launcher and interface layer toward headless
@@ -39,7 +42,7 @@ and pure domain aggregates live in `wavora-domain` rather than an ambiguous "cor
 | `wavora-i18n` | System-locale resolution, language preferences, keys, and localized copy tables |
 | `wavora-library` | SQLite catalog, media identity, fingerprint-based reconciliation, favorites, history, missing-file records, and playlists |
 | `wavora-media` | File URIs, asynchronous scanning, decoding, real-time DSP effects chain, acoustic fingerprint generation, bounded lyrics sidecar loading, analysis scheduling, and native output |
-| `wavora-visuals` | Built-in shader and fallback, VFX discovery, shader compilation, lyric textures, response envelopes and GPU composition |
+| `wavora-visuals` | Built-in `Chroma Wave` GPU shader, VFX pack discovery, shader compilation, lyric textures, audio conditioning, and Optics GFX composition |
 
 ## Headless and UI Separation
 
@@ -47,7 +50,7 @@ The workspace cleanly splits UI presentation and business logic:
 
 | Layer | Responsibility |
 |-------|----------------|
-| `wavora-app` (headless) | The `App` state type, split by concern (`lifecycle`, `frame`, `playback`, `library`, `albums`, `playlists`, `queue`, `lyrics`, `menu`, `page`, `visual`, `toast`, `persist`, `helpers`), configuration schema and migration (`config`), background debounced persistence writer (`persistence`), and abstract action dispatch |
+| `wavora-app` (headless) | The `App` state type, split by concern (`lifecycle`, `frame`, `playback`, `library`, `albums`, `playlists`, `queue`, `lyrics`, `menu`, `page`, `visual`, `toast`, `persist`, `helpers`), configuration schema (`config`), background debounced persistence writer (`persistence`), and abstract action dispatch |
 | `wavora-ui` (presentation) | Page composition and product widgets (`ui/`: `chrome`, `home`, `recent`, `library`, `albums`, `folders`, `playlists`, `lyrics`, `visuals`, `equalizer`, `settings`, `queue`, `player`, `kit`, `compose`, `menu_ui`, `icons`, `fonts`, `shared`, `stage_compositor`, `style`, `vfx_port`), palette and design tokens (`ui_widgets/`: `theme`, `tokens`), artwork image caches (`artwork`), and Optics window lifecycle runner (`runner`) |
 | `wavora` (launcher) | Minimal binary entry point parsing command-line flags and launching `wavora_ui::run()` |
 
@@ -82,8 +85,9 @@ GStreamer's `AsyncDone` settles.
 - Missing media remains in the catalog as unavailable records.
 - Acoustic fingerprints are used for track reconciliation when files move or
   tags change.
-- JSON state is retained for preferences and one-time migration of legacy URI
-  references.
+- `config.json` stores user preferences atomically; durable track state
+  (favorites, playlists, history, and session recovery) lives in
+  `library.sqlite3`.
 
 The exact identity and matching rules are listed in the
 [Track Identity Reference](track-identity.md).
@@ -100,8 +104,11 @@ The exact identity and matching rules are listed in the
 | Player visual orchestration and visual-stage state | Wavora |
 | Track-table content and product interaction state | Wavora |
 
-The visual callback receives a logical-pixel viewport for the stage. The
-viewport excludes the control rail and does not use the window device scale.
+The Visual Stage (Lyrics Curtain) renders full-bleed across the window. The
+stage compositor receives the window's HiDPI `display_scale`, scaling Pass 1
+(background/simulation) by `display_scale * render_scale` while keeping Pass 2
+(behind-glass UI) and Pass 3 (composited foreground / shader lyrics) at
+physical HiDPI resolution (ADR-0015 / ADR-0016).
 
 Optics remains the owner of reusable widget mechanics. `ui_widgets` defines
 the semantic palette and design tokens, and `ui/kit.rs` combines Optics

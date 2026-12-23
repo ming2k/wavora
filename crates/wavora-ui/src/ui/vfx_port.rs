@@ -53,7 +53,6 @@ pub(super) fn apply_vfx_recovery_action(
             }
         }
         VfxRecoveryAction::UseDefault => {
-            app.apply_visual_theme(0);
             let _ = vfx.select_pack(None);
             app.set_vfx_config(vfx.export_config());
         }

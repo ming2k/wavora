@@ -1,8 +1,9 @@
 # Visual Reference
 
-Wavora includes one GPU effect, **Chroma Wave** (流光渐变). Choose an
-external effect in **Settings → VFX**. The canvas fallback uses a night
-gradient, stars and a light that responds to audio energy.
+Wavora includes one built-in GPU effect, **Chroma Wave** (流光渐变). Choose an
+external effect in **Settings → VFX**. When GPU compute is unavailable or a
+pack fails to compile, the stage presents an explicit diagnostic state with
+in-app recovery actions rather than falling back to a 2D renderer.
 
 ## Installing packs
 
@@ -128,19 +129,9 @@ The following keys live under `vfx` in [config.json](configuration.md).
 | `spectrum_tilt` | 1/f spectral tilt compensation from 0.0 to 1.5, initially 0.65 |
 | `spectrum_spatial_smooth` | 3-tap spatial spectrum smoothing from 0.0 to 0.8, initially 0.44 |
 | `onset_sensitivity` | Transient onset impulse multiplier from 0.2 to 2.0, initially 1.0 |
-| `pack_params` | Saved slider values by pack ID |
+| `pack_params` | Saved slider values by pack ID (`__builtin__` stores Chroma Wave's `[Audio Response, Glow]` in `0.2..=1.6`, default `[1.0, 0.85]`) |
 
 Packs may also declare per-pack defaults under `[conditioning]` in `manifest.toml` (`smoothing`, `spectrum_tilt`, `spectrum_spatial_smooth`, `onset_sensitivity`).
-
-`visual_stage` holds the expanded built-in scene. The only current theme
-and subject effect index is 0. Tuning values are clamped on load.
-
-| Subject tuning | Minimum | Default | Maximum |
-|---|---:|---:|---:|
-| `intensity` | 0.45 | 1.0 | 1.75 |
-| `motion` | 0.35 | 1.0 | 1.65 |
-| `depth` | 0.50 | 1.0 | 1.50 |
-| `glow` | 0.25 | 1.0 | 1.50 |
 
 ## Recovery
 

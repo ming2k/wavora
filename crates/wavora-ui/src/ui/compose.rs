@@ -52,7 +52,6 @@ impl Default for TableOpts {
 /// Resolves exact pixel widths for every column so fixed and flex columns
 /// always fit within `row_width` without collapsing flex columns or
 /// overflowing the viewport.
-#[allow(clippy::cast_precision_loss)]
 pub(crate) fn resolve_column_widths(
     columns: &[TableColumn<'_>],
     row_width: f32,

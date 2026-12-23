@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use wavora_app::{
     App, AppError, PersistenceStore, PresentationDecision, ShortcutAction, View,
-    command_line_paths, command_line_view, discover_default_music_dir,
+    command_line_open_stage, command_line_paths, command_line_view, discover_default_music_dir,
 };
 use wavora_i18n::{Key, text};
 use wavora_visuals::{VisualRenderer, shared_state};
@@ -150,50 +150,34 @@ fn partition_cli_paths(
 pub fn run() -> Result<(), UiError> {
     require_supported_optics()?;
     let store = PersistenceStore::discover()?;
-    let (mut persistent, recovered_files) = store.load_resilient()?;
+    let (mut config, recovered_file) = store.load_resilient()?;
     let (paths, cli_vfx_paths) = partition_cli_paths(command_line_paths());
-    if persistent
-        .config
-        .seed_default_music_root(discover_default_music_dir().as_deref(), !paths.is_empty())
-    {
-        let _ = store.save(&persistent);
+    if config.seed_default_music_root(discover_default_music_dir().as_deref(), !paths.is_empty()) {
+        let _ = store.save(&config);
     }
+    let open_stage = command_line_open_stage();
     let requested_view = command_line_view();
-    let visuals = shared_state(&persistent.config.visual_stage);
+    let visuals = shared_state();
     let paint_visuals = visuals.clone();
-    let mut app = App::new(
-        persistent.config,
-        persistent.state,
-        persistent.user_data,
-        store,
-        &paths,
-        visuals,
-    )?;
+    let mut app = App::new(config, store, &paths, visuals)?;
     app.set_system_locale(optics_window::system_locale());
     app.set_animation_callback(Application::request_frame);
     let wake_ui = || {
         let _ = Application::post(|| {});
     };
     app.set_wakeup_callback(wake_ui);
-    wavora_visuals::set_material_wakeup_callback(wake_ui);
     if let Some(view) = requested_view {
-        if view == View::Lyrics {
-            app.open_lyrics_sheet_immediate();
-        } else {
-            app.view = view;
-        }
+        app.view = view;
     }
-    if !recovered_files.is_empty() {
-        let backups = recovered_files
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
+    if open_stage {
+        app.open_lyrics_sheet_immediate();
+    }
+    if let Some(backup) = recovered_file {
         app.set_toast(
             format!(
                 "{} {}",
                 text(app.language, Key::RestorePersistence),
-                backups
+                backup.display()
             ),
             true,
         );
@@ -204,7 +188,7 @@ pub fn run() -> Result<(), UiError> {
     let mut applied_language = app.language;
     let mut applied_fullscreen = false;
     let window = Config::new(text(applied_language, Key::WindowTitle))?
-        .app_id("io.github.ming2k.Wavora")?
+        .app_id(wavora_domain::APP_ID)?
         .size(1380, 860)
         .devtools(devtools_mode());
     configure_artwork_store(app.catalog_path(), app.artwork_cache_dir());

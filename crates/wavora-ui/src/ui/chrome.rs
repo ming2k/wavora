@@ -22,8 +22,6 @@ pub(super) fn view_icon(app_icons: &Icons, view: View, selected: bool) -> IconId
         View::Albums => Glyph::Album,
         View::Favorites => Glyph::Heart,
         View::Playlists => Glyph::Playlist,
-        View::Folders => Glyph::Folder,
-        View::Visuals | View::Lyrics => Glyph::Stage,
         View::Settings => Glyph::Settings,
     };
     app_icons.pick(glyph, selected)
@@ -40,8 +38,6 @@ pub(super) fn view_label(language: Language, view: View) -> &'static str {
             View::Albums => Key::AlbumsTitle,
             View::Favorites => Key::Favorites,
             View::Playlists => Key::Playlists,
-            View::Folders => Key::Folders,
-            View::Visuals | View::Lyrics => Key::Stage,
             View::Settings => Key::Settings,
         },
     )
@@ -50,7 +46,6 @@ pub(super) fn view_label(language: Language, view: View) -> &'static str {
 /// Whether `view` is the page on screen (detail pages count as their parent).
 fn is_current(app: &App, view: View) -> bool {
     match view {
-        View::Visuals => app.view == View::Visuals || app.view == View::Lyrics,
         View::Playlists => app.view == View::Playlists && !app.playlist_detail_open(),
         other => app.view == other,
     }
@@ -615,7 +610,6 @@ pub(super) fn transient_toast(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn main_content(
     app: &mut App,
     frame: &mut Frame,
@@ -633,9 +627,8 @@ pub(super) fn main_content(
     playlist_name_buf: &mut TextBuf,
 ) {
     let p = palette();
-    let on_stage = app.view == View::Visuals;
     let is_home = app.view == View::Home;
-    let panel_insets = if on_stage || is_home {
+    let panel_insets = if is_home {
         Insets::ZERO
     } else {
         // Each page reserves its trailing inset inside the scroll area.
@@ -663,7 +656,7 @@ pub(super) fn main_content(
         .bg(p.surface)
         .corner_radii(radius::XL)
         .show(|frame| match app.view {
-            View::Home | View::Lyrics => home::home(
+            View::Home => home::home(
                 app,
                 frame,
                 app_icons,
@@ -726,20 +719,6 @@ pub(super) fn main_content(
                     playlist_name_buf,
                 );
             }
-            View::Folders => {
-                folders::folders(app, frame, app_icons, inner_width, inner_height, language);
-            }
-
-            View::Visuals => visuals::visuals(
-                app,
-                frame,
-                app_icons,
-                width,
-                height,
-                language,
-                galleries.current,
-                stage_host,
-            ),
             View::Settings => settings(
                 app,
                 frame,

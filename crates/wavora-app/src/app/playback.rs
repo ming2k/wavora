@@ -1,9 +1,9 @@
 //! Transport and audio-event handling: play/seek/volume/mode, and
-/// the audio worker event stream.
+//! the audio worker event stream.
+
 use super::*;
 
 impl App {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     pub(crate) fn handle_audio_event(&mut self, event: AudioEvent) {
         match event {
             AudioEvent::Position {
@@ -555,7 +555,6 @@ impl App {
     }
 
     fn preview_eq_band_feedback(&self, band: usize, gain_db: f32) {
-        #[allow(clippy::cast_precision_loss)]
         let band_base = 240.0 * 2.0_f32.powf((band as f32) * 0.21);
         let freq = band_base * 2.0_f32.powf(gain_db / 36.0);
         self.preview_sfx_control_feedback(freq, gain_db.abs() < 0.05, gain_db.abs() / 12.0);

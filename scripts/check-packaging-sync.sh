@@ -11,7 +11,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-desktop_file="$repo_root/packaging/io.github.ming2k.Wavora.desktop"
+desktop_file="$repo_root/packaging/com.hihusky.wavora.desktop"
 constant_file="$repo_root/crates/wavora-media/src/library.rs"
 
 fail() {

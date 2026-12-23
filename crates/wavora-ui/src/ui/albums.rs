@@ -10,7 +10,6 @@ const GRID_SCROLL_ID: &str = "albums-grid";
 /// Card height beyond its square cover: padding, gap, two text lines.
 const CARD_CHROME: f32 = space::SM * 2.0 + space::SM + 40.0;
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn albums(
     app: &mut App,
     frame: &mut Frame,
@@ -116,7 +115,6 @@ pub(super) fn albums(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn album_detail(
     app: &mut App,
     frame: &mut Frame,

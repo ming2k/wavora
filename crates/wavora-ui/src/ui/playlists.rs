@@ -4,7 +4,6 @@ use super::kit::{self, Tone};
 use super::shared::ellipsize;
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn playlists(
     app: &mut App,
     frame: &mut Frame,
@@ -39,7 +38,6 @@ pub(super) fn playlists(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn playlist_collection(
     app: &mut App,
     frame: &mut Frame,
@@ -270,7 +268,6 @@ pub(super) fn playlist_list_collection(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn playlist_detail(
     app: &mut App,
     frame: &mut Frame,

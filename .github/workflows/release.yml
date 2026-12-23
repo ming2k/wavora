@@ -102,8 +102,8 @@ jobs:
           # source). The source file's <releases> stays as a placeholder;
           # the staged copy gets the real version + today's date.
           DATE=$(date +%F)
-          python3 - packaging/io.github.ming2k.Wavora.metainfo.xml \
-            "$STAGE_DIR/share/metainfo/io.github.ming2k.Wavora.metainfo.xml" \
+          python3 - packaging/com.hihusky.wavora.metainfo.xml \
+            "$STAGE_DIR/share/metainfo/com.hihusky.wavora.metainfo.xml" \
             "$VERSION" "$DATE" <<'PY'
           import re, sys
           src_path, out_path, version, date = sys.argv[1:5]
@@ -118,10 +118,14 @@ jobs:
           PY
 
           install -Dm755 target/release/wavora "$STAGE_DIR/bin/wavora"
-          install -Dm644 packaging/io.github.ming2k.Wavora.desktop \
-            "$STAGE_DIR/share/applications/io.github.ming2k.Wavora.desktop"
-          install -Dm644 packaging/io.github.ming2k.Wavora.svg \
-            "$STAGE_DIR/share/icons/hicolor/scalable/apps/io.github.ming2k.Wavora.svg"
+          install -Dm644 packaging/com.hihusky.wavora.desktop \
+            "$STAGE_DIR/share/applications/com.hihusky.wavora.desktop"
+          install -Dm644 packaging/com.hihusky.wavora.svg \
+            "$STAGE_DIR/share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg"
+          for size in 16 24 32 48 64 128 256; do
+            install -Dm644 "packaging/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png" \
+              "$STAGE_DIR/share/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png"
+          done
           install -Dm644 README.md "$STAGE_DIR/README.md"
           install -Dm644 LICENSE "$STAGE_DIR/LICENSE"
           install -Dm644 assets/fonts/cormorant-garamond/OFL.txt \

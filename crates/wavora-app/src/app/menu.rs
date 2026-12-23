@@ -166,11 +166,7 @@ mod tests {
     }
 
     fn seeded_app(sandbox: &TempSandbox) -> App {
-        let store = PersistenceStore::at(
-            sandbox.path().join("config.json"),
-            sandbox.path().join("state.json"),
-            sandbox.path().join("favorites.json"),
-        );
+        let store = PersistenceStore::in_dir(sandbox.path());
         let mut catalog = Catalog::open(store.catalog_path()).expect("open catalog");
         let album_dir = sandbox.path().join("music/album-a");
         fs::create_dir_all(&album_dir).expect("create album dir");
@@ -208,8 +204,6 @@ mod tests {
 
         App::new(
             AppConfig::default(),
-            AppState::default(),
-            UserData::default(),
             store,
             &[],
             SharedVisualState::default(),

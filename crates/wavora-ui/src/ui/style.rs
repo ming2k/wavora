@@ -9,7 +9,7 @@ use std::cell::Cell;
 
 use crate::ui_widgets::{Appearance, Palette};
 use wavora_app::{App, AppearancePreference};
-use wavora_visuals::visual_themes;
+use wavora_visuals::DEFAULT_STAGE_ACCENT;
 
 thread_local! {
     static PALETTE: Cell<Palette> = Cell::new(Palette::new(Appearance::Dark, [112, 246, 218]));
@@ -48,13 +48,6 @@ pub fn resolve_appearance(preference: AppearancePreference) -> Appearance {
     }
 }
 
-/// Accent RGB of the active bundled visual theme.
-#[must_use]
-pub fn theme_accent(theme_index: usize) -> [u8; 3] {
-    let themes = visual_themes();
-    themes[theme_index % themes.len()].preset().accent
-}
-
 /// The palette `app` paints with this frame.
 #[must_use]
 pub fn palette_for(app: &App) -> Palette {
@@ -67,6 +60,6 @@ pub fn palette_for(app: &App) -> Palette {
 pub fn palette_for_accent(app: &App, vfx_accent: Option<[u8; 3]>) -> Palette {
     Palette::new(
         resolve_appearance(app.appearance()),
-        vfx_accent.unwrap_or_else(|| theme_accent(app.visual_stage.theme)),
+        vfx_accent.unwrap_or(DEFAULT_STAGE_ACCENT),
     )
 }

@@ -68,7 +68,6 @@ impl App {
     /// VFX lyrics, and shader timelines stay locked to what reaches the
     /// listener's ears at any speed (ADR-0014 `INV-SYNC-06`).
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
     pub fn smooth_position_ms(&self) -> u64 {
         let raw = self.raw_smooth_position_ms();
         let offset = self.config.av_sync_offset_ms;
@@ -329,15 +328,9 @@ mod tests {
         }
 
         fn app(&self) -> App {
-            let store = PersistenceStore::at(
-                self.0.join("config.toml"),
-                self.0.join("state.toml"),
-                self.0.join("user-data.toml"),
-            );
+            let store = PersistenceStore::in_dir(&self.0);
             App::new(
                 AppConfig::default(),
-                AppState::default(),
-                UserData::default(),
                 store,
                 &[],
                 SharedVisualState::default(),

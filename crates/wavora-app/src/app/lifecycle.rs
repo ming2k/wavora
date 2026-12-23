@@ -6,16 +6,12 @@ use super::*;
 impl App {
     pub fn new(
         mut config: AppConfig,
-        mut state: AppState,
-        mut user_data: UserData,
         persistence_store: PersistenceStore,
         paths: &[PathBuf],
         visuals: SharedVisualState,
     ) -> Result<Self, AppError> {
         config.normalize();
-        state.normalize();
-        user_data.normalize();
-        let mut app = Self::new_inner(config, state, user_data, persistence_store, paths, visuals)?;
+        let mut app = Self::new_inner(config, persistence_store, paths, visuals)?;
         app.refresh_current_lyrics();
         app.refresh_recent();
         Ok(app)
@@ -23,8 +19,6 @@ impl App {
 
     pub(crate) fn new_inner(
         mut config: AppConfig,
-        state: AppState,
-        user_data: UserData,
         persistence_store: PersistenceStore,
         paths: &[PathBuf],
         visuals: SharedVisualState,
@@ -70,11 +64,6 @@ impl App {
         }
         for path in paths.iter().filter(|path| path.is_file()) {
             scheduled.insert(path.canonicalize().unwrap_or_else(|_| path.clone()));
-        }
-        for uri in &state.recent_uris {
-            if let Some(path) = file_uri_to_path(uri) {
-                scheduled.insert(path);
-            }
         }
         if config.scan_policy == ScanPolicy::Startup {
             let root_matchers: Vec<(PathBuf, Option<PathBuf>)> = config
@@ -122,7 +111,6 @@ impl App {
         }
         let volume = config.volume;
         let playback_mode = config.playback_mode;
-        let visual_stage = config.visual_stage.clone().normalized();
         let language = config.language.resolve();
         let view = if config.library_roots.is_empty() && tracks.is_empty() {
             View::Home
@@ -162,7 +150,6 @@ impl App {
             playback_speed: config.playback_speed,
             time_stretch_mode: config.time_stretch_mode,
             audio_effects,
-            visual_stage,
             view,
             search: String::new(),
             playlist_name: String::new(),
@@ -174,8 +161,6 @@ impl App {
             audio_features: AudioFeatures::default(),
             active_scans: 0,
             config,
-            state,
-            user_data,
             persistence_store,
             catalog,
             playlists,
@@ -193,7 +178,6 @@ impl App {
             queue_panel_open: false,
             queue_panel_progress: 0.0,
             queue_tab: 0,
-            visuals_reveal_progress: if view == View::Visuals { 1.0 } else { 0.0 },
             lyrics_sheet_open: false,
             lyrics_sheet_progress: 0.0,
             lyrics_sheet_velocity: 0.0,

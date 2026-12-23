@@ -20,7 +20,7 @@ use std::path::Path;
 
 /// Bump whenever the Host↔Shader WGSL prelude or Optics bindless ABI changes so
 /// cached SPIR-V artifacts automatically invalidate.
-pub const VFX_COMPILER_ABI_VERSION: u32 = 5;
+pub const VFX_COMPILER_ABI_VERSION: u32 = 7;
 
 /// Compute workgroup dimensions required for all 2D image VFX passes.
 pub const VFX_WORKGROUP_SIZE: [u16; 3] = [8, 8, 1];
@@ -59,6 +59,7 @@ struct VfxPushConstants {
     particle_count: u32,
     lyric_cue_gen: u32,
     track_info_handle: u32,
+    pass_scale: f32,
 };
 
 struct VfxStorageBuf {
@@ -93,7 +94,11 @@ fn vfx_u_vec4(row: i32) -> vec4<f32> {
     return vec4<f32>(vfx_u_f32(b), vfx_u_f32(b + 1), vfx_u_f32(b + 2), vfx_u_f32(b + 3));
 }
 
-fn i_resolution() -> vec4<f32> { return vfx_u_vec4(0); }
+fn i_resolution() -> vec4<f32> {
+    let w = f32(vfx_pc.width);
+    let h = f32(vfx_pc.height);
+    return vec4<f32>(w, h, w / max(h, 1.0), vfx_pc.pass_scale);
+}
 fn i_time() -> vec4<f32> { return vfx_u_vec4(1); }
 fn i_loudness() -> vec4<f32> { return vfx_u_vec4(2); }
 fn i_loudness_smooth() -> vec4<f32> { return vfx_u_vec4(3); }
@@ -234,10 +239,13 @@ fn sample_particles_and_decay(frag_coord: vec2<f32>, trail_decay: f32) -> vec3<f
     let r_u = atomicLoad(&optics_storage_buffers[slot].data[idx + 0u]);
     let g_u = atomicLoad(&optics_storage_buffers[slot].data[idx + 1u]);
     let b_u = atomicLoad(&optics_storage_buffers[slot].data[idx + 2u]);
+    if ((r_u | g_u | b_u) == 0u) {
+        return vec3<f32>(0.0);
+    }
     let decay = clamp(trail_decay, 0.0, 0.96);
-    atomicStore(&optics_storage_buffers[slot].data[idx + 0u], u32(f32(r_u) * decay));
-    atomicStore(&optics_storage_buffers[slot].data[idx + 1u], u32(f32(g_u) * decay));
-    atomicStore(&optics_storage_buffers[slot].data[idx + 2u], u32(f32(b_u) * decay));
+    if (r_u != 0u) { atomicStore(&optics_storage_buffers[slot].data[idx + 0u], u32(f32(r_u) * decay)); }
+    if (g_u != 0u) { atomicStore(&optics_storage_buffers[slot].data[idx + 1u], u32(f32(g_u) * decay)); }
+    if (b_u != 0u) { atomicStore(&optics_storage_buffers[slot].data[idx + 2u], u32(f32(b_u) * decay)); }
     return vec3<f32>(f32(r_u), f32(g_u), f32(b_u)) * (1.0 / 4096.0);
 }
 ";

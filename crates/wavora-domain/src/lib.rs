@@ -14,11 +14,33 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+pub const APP_QUALIFIER: &str = "com";
+pub const APP_ORGANIZATION: &str = "hihusky";
+pub const APP_NAME: &str = "wavora";
+pub const APP_ID: &str = "com.hihusky.wavora";
+
 pub const JSON_SAFE_INTEGER_MAX: u64 = 9_007_199_254_740_991;
 pub const MAX_LYRIC_TRACKS: usize = 64;
 pub const MAX_LYRIC_CUES: usize = 20_000;
 pub const MAX_LYRIC_TEXTS_PER_CUE: usize = 16;
 pub const MAX_LYRIC_SEGMENTS_PER_TEXT: usize = 2_000;
+
+/// Creates `path` and any missing parent directories with user-only (`0700`)
+/// permissions on Unix.
+///
+/// # Errors
+///
+/// Returns an I/O error if any directory component cannot be created.
+pub fn create_private_directory(path: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(transparent)]

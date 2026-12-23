@@ -43,7 +43,6 @@ pub(super) fn queue_panel_animation(layout: QueueLayout, progress: f32) -> Queue
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn queue(
     app: &mut App,
     frame: &mut Frame,

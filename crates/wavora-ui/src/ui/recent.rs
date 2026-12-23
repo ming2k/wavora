@@ -2,7 +2,6 @@ use super::home::album_subtitle;
 use super::kit;
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn recent(
     app: &mut App,
     frame: &mut Frame,

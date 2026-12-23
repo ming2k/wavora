@@ -439,7 +439,9 @@ impl PingPongTarget {
 /// texture, ping-pong compute outputs, lyric textures, and compiled pipelines).
 pub struct VfxGpuState {
     uniforms_image: RawGpuImage,
+    last_uniforms_bytes: Option<[u8; (VFX_UNIFORM_TEX_WIDTH * 4) as usize]>,
     audio_image: RawGpuImage,
+    last_audio_bytes: Option<[u8; (VFX_AUDIO_TEX_WIDTH * VFX_AUDIO_TEX_HEIGHT * 4) as usize]>,
     fallback_image: RawGpuImage,
     output: PingPongTarget,
     buffer_a: PingPongTarget,
@@ -453,6 +455,7 @@ pub struct VfxGpuState {
     lyrics_pipeline: Option<VfxComputePipeline>,
     lyrics_particles: Option<ParticlePassState>,
     overlay_pipeline: Option<VfxComputePipeline>,
+    per_pass_uniform_upload: bool,
     active_pack_id: Option<String>,
 }
 
@@ -486,7 +489,9 @@ impl VfxGpuState {
 
         Ok(Self {
             uniforms_image,
+            last_uniforms_bytes: None,
             audio_image,
+            last_audio_bytes: None,
             fallback_image,
             output: PingPongTarget::default(),
             buffer_a: PingPongTarget::default(),
@@ -500,6 +505,7 @@ impl VfxGpuState {
             lyrics_pipeline: None,
             lyrics_particles: None,
             overlay_pipeline: None,
+            per_pass_uniform_upload: false,
             active_pack_id: None,
         })
     }
@@ -521,6 +527,7 @@ impl VfxGpuState {
         lyrics_spirv: Option<&[u32]>,
         overlay_spirv: Option<&[u32]>,
         particles: Option<(&[u32], u32)>,
+        per_pass_uniform_upload: bool,
     ) -> Result<(), String> {
         let main = VfxComputePipeline::from_spirv(device, main_spirv)?;
         let buffer_a = match buffer_a_spirv {
@@ -550,6 +557,7 @@ impl VfxGpuState {
         self.overlay_pipeline = overlay;
         self.primary_particles = primary_particles;
         self.lyrics_particles = lyrics_particles;
+        self.per_pass_uniform_upload = per_pass_uniform_upload;
         self.active_pack_id = Some(pack_id.to_owned());
         if self.overlay_pipeline.is_none() {
             self.post = PingPongTarget::default();
@@ -566,6 +574,7 @@ impl VfxGpuState {
         self.overlay_pipeline = None;
         self.primary_particles = None;
         self.lyrics_particles = None;
+        self.per_pass_uniform_upload = false;
         self.active_pack_id = None;
         self.post = PingPongTarget::default();
         self.reset_targets();
@@ -760,6 +769,33 @@ impl VfxGpuState {
         Ok(scene_img)
     }
 
+    fn upload_uniforms_if_changed(&mut self, uniforms: &VfxUniforms) -> Result<(), String> {
+        let bytes = uniforms.to_rgba8_bytes();
+        if self.last_uniforms_bytes.as_ref() == Some(&bytes) {
+            return Ok(());
+        }
+        self.uniforms_image.upload_all(&bytes)?;
+        self.last_uniforms_bytes = Some(bytes);
+        Ok(())
+    }
+
+    fn upload_audio_if_changed(&mut self, audio_rgba: &[u8]) -> Result<(), String> {
+        let expected = (VFX_AUDIO_TEX_WIDTH * VFX_AUDIO_TEX_HEIGHT * 4) as usize;
+        if audio_rgba.len() == expected
+            && self
+                .last_audio_bytes
+                .as_ref()
+                .is_some_and(|prev| prev.as_slice() == audio_rgba)
+        {
+            return Ok(());
+        }
+        self.audio_image.upload_all(audio_rgba)?;
+        if let Ok(arr) = audio_rgba.try_into() {
+            self.last_audio_bytes = Some(arr);
+        }
+        Ok(())
+    }
+
     /// Executes Pass 1 (`Backdrop` / `Stage`) and optional Pass 2 (`Lyrics`)
     /// without running Pass 3 (`Overlay`). Pass 2 renders at full `lyrics_size`
     /// (decoupled from Pass 1's `render_scale`, ADR-0015) so typography and
@@ -785,9 +821,8 @@ impl VfxGpuState {
         let l_height = lyrics_size.1.clamp(16, 4096);
         self.ensure_scene_targets(device, width, height, l_width, l_height)?;
 
-        let uniform_bytes = uniforms.to_rgba8_bytes();
-        self.uniforms_image.upload_all(&uniform_bytes)?;
-        self.audio_image.upload_all(audio_rgba)?;
+        self.upload_uniforms_if_changed(uniforms)?;
+        self.upload_audio_if_changed(audio_rgba)?;
 
         let sampler_handle =
             unsafe { sys::optics_gfx_device_default_sampler_handle(device.as_raw()) };
@@ -841,6 +876,7 @@ impl VfxGpuState {
                     particle_count: 0,
                     lyric_cue_gen,
                     track_info_handle,
+                    pass_scale: uniforms.i_resolution[3],
                 };
                 buffer_a.dispatch(device, &buf_a_push)?;
                 main_prev_handle = curr_buf_a.sampled_handle();
@@ -868,6 +904,7 @@ impl VfxGpuState {
                     particle_count: pc,
                     lyric_cue_gen,
                     track_info_handle,
+                    pass_scale: uniforms.i_resolution[3],
                 };
                 particles.pipeline.dispatch_particles(device, &p_push)?;
                 (pb, ab, pc)
@@ -895,6 +932,7 @@ impl VfxGpuState {
                     particle_count: p_count,
                     lyric_cue_gen,
                     track_info_handle,
+                    pass_scale: uniforms.i_resolution[3],
                 };
                 main.dispatch(device, &push)?;
                 backdrop_handle = curr_target.sampled_handle();
@@ -904,10 +942,12 @@ impl VfxGpuState {
         }
 
         if self.lyrics_pipeline.is_some() {
-            // Upload Pass 2 uniforms whenever resolution or per-layer params differ from Pass 1.
-            if lyrics_uniforms != uniforms {
-                let lu_bytes = lyrics_uniforms.to_rgba8_bytes();
-                self.uniforms_image.upload_all(&lu_bytes)?;
+            // WGSL passes read `i_resolution()` directly from push constants
+            // (`width`, `height`, `pass_scale`), avoiding a second synchronous
+            // GPU uniform upload per frame. Only precompiled `.spv` passes
+            // that may read `i_resolution` from `uniforms_image` re-upload.
+            if self.per_pass_uniform_upload {
+                self.upload_uniforms_if_changed(lyrics_uniforms)?;
             }
             let (curr_ov, ov_prev_handle) =
                 self.overlay.current_and_prev(fallback, "lyrics overlay")?;
@@ -938,6 +978,7 @@ impl VfxGpuState {
                     particle_count: pc,
                     lyric_cue_gen,
                     track_info_handle,
+                    pass_scale: lyrics_uniforms.i_resolution[3],
                 };
                 particles.pipeline.dispatch_particles(device, &p_push)?;
                 (pb, ab, pc)
@@ -965,6 +1006,7 @@ impl VfxGpuState {
                     particle_count: p_count,
                     lyric_cue_gen,
                     track_info_handle,
+                    pass_scale: lyrics_uniforms.i_resolution[3],
                 };
                 lyrics_pipe.dispatch(device, &push)?;
                 final_image = Some(curr_ov.as_raw());
@@ -999,8 +1041,9 @@ impl VfxGpuState {
         let height = height.clamp(16, 4096);
         self.ensure_post_target(device, width, height)?;
 
-        let ov_bytes = overlay_uniforms.to_rgba8_bytes();
-        self.uniforms_image.upload_all(&ov_bytes)?;
+        if self.per_pass_uniform_upload || self.last_uniforms_bytes.is_none() {
+            self.upload_uniforms_if_changed(overlay_uniforms)?;
+        }
 
         let sampler_handle =
             unsafe { sys::optics_gfx_device_default_sampler_handle(device.as_raw()) };
@@ -1055,6 +1098,7 @@ impl VfxGpuState {
             particle_count: 0,
             lyric_cue_gen,
             track_info_handle,
+            pass_scale: overlay_uniforms.i_resolution[3],
         };
         let Some(overlay_pipe) = &self.overlay_pipeline else {
             return Err("no active VFX overlay compute pipeline".to_owned());

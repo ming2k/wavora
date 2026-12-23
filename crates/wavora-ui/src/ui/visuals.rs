@@ -9,83 +9,15 @@ use super::vfx_port::{
 };
 use super::*;
 use wavora_app::{DEFAULT_AV_SYNC_OFFSET_MS, MAX_AV_SYNC_OFFSET_MS, MIN_AV_SYNC_OFFSET_MS};
-use wavora_visuals::VisualTuning;
 use wavora_visuals::vfx::{AudioConditioningConfig, VfxDiagnostic, VfxFailureStage};
+use wavora_visuals::vfx::{BUILTIN_DEFAULT_PARAMS, BUILTIN_PARAM_MAX, BUILTIN_PARAM_MIN};
 
-const HEADER_HEIGHT: f32 = control::SM;
 const INSPECTOR_WIDTH: f32 = 320.0;
 const DROPDOWN_ROW_HEIGHT: f32 = 28.0;
 const DROPDOWN_MAX_HEIGHT: f32 = 220.0;
 
-pub(super) fn visuals(
-    app: &mut App,
-    frame: &mut Frame,
-    app_icons: &Icons,
-    width: f32,
-    height: f32,
-    language: Language,
-    artwork: Option<ArtworkTexture>,
-    stage_host: Option<(
-        &mut VisualRenderer,
-        Option<&optics_gfx::Device>,
-        &SharedVisualState,
-    )>,
-) {
-    let pad = space::LG;
-    let inner_w = (width - pad * 2.0).max(120.0);
-    let inner_h = (height - pad * 2.0).max(160.0);
-    let p = palette();
-    let active_pack_name = stage_host
-        .as_ref()
-        .and_then(|(r, _, _)| r.vfx().active_pack().map(|pk| pk.manifest.name.clone()));
-    let default_copy = builtin_theme_text(language);
-    let title = active_pack_name.as_deref().unwrap_or(default_copy.name);
-    let is_live = app.playback_state.is_playing();
-
-    frame.size_next(width, height);
-    frame
-        .column()
-        .width(width)
-        .height(height)
-        .padding(pad)
-        .gap(space::MD)
-        .cross(Align::Stretch)
-        .show(|frame| {
-            // Compact studio header: active effect name + live status.
-            frame
-                .row()
-                .width(inner_w)
-                .height(HEADER_HEIGHT)
-                .gap(space::MD)
-                .items_center()
-                .show(|frame| {
-                    frame
-                        .text(title)
-                        .size(type_scale::TITLE)
-                        .weight(700.0)
-                        .color(p.text)
-                        .show();
-                    frame
-                        .text(if is_live {
-                            text(language, Key::Live)
-                        } else {
-                            text(language, Key::WaitingForAudio)
-                        })
-                        .size(type_scale::CAPTION)
-                        .color(p.text_secondary)
-                        .show();
-                });
-
-            let studio_h = (inner_h - HEADER_HEIGHT - space::MD).max(160.0);
-            vfx_studio(
-                app, frame, app_icons, inner_w, studio_h, language, artwork, stage_host,
-            );
-        });
-}
-
 /// Embedded live VFX Studio: dedicated rounded VFX Viewport Port on the left
 /// and always-visible tonal Controls Inspector on the right.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn vfx_studio(
     app: &mut App,
     frame: &mut Frame,
@@ -556,7 +488,6 @@ fn vfx_inspector(
                             inner_w,
                             language,
                         );
-                        #[allow(clippy::cast_possible_truncation)]
                         let snapped_offset = ((offset_f / 10.0).round() as i32) * 10;
                         if snapped_offset != current_offset_ms {
                             app.set_av_sync_offset_ms(snapped_offset);
@@ -709,11 +640,9 @@ fn vfx_inspector(
                                     pack_param_changed = true;
                                 }
                             }
-                        } else {
-                            let default_tuning = VisualTuning::default();
-                            let mut tuning = app.visual_stage.subject.tuning;
-                            let mut changed = false;
-                            let before_int = tuning.intensity;
+                        } else if let Some(mgr) = vfx.as_deref_mut() {
+                            let mut intensity = mgr.params()[0];
+                            let before_int = intensity;
                             explained_slider(
                                 frame,
                                 "vfx-builtin-intensity",
@@ -723,17 +652,21 @@ fn vfx_inspector(
                                 } else {
                                     "How strongly loudness and bass expand the chroma wave."
                                 },
-                                &format!("{:.2}", tuning.intensity),
-                                &mut tuning.intensity,
-                                0.2,
-                                1.6,
-                                Some(default_tuning.intensity),
+                                &format!("{intensity:.2}"),
+                                &mut intensity,
+                                BUILTIN_PARAM_MIN,
+                                BUILTIN_PARAM_MAX,
+                                Some(BUILTIN_DEFAULT_PARAMS[0]),
                                 inner_w,
                                 language,
                             );
-                            changed |= (tuning.intensity - before_int).abs() > f32::EPSILON;
+                            if (intensity - before_int).abs() > f32::EPSILON {
+                                mgr.set_param(0, intensity);
+                                pack_param_changed = true;
+                            }
 
-                            let before_glow = tuning.glow;
+                            let mut glow = mgr.params()[1];
+                            let before_glow = glow;
                             explained_slider(
                                 frame,
                                 "vfx-builtin-glow",
@@ -743,18 +676,17 @@ fn vfx_inspector(
                                 } else {
                                     "Overall luminous intensity of the background glow."
                                 },
-                                &format!("{:.2}", tuning.glow),
-                                &mut tuning.glow,
-                                0.2,
-                                1.6,
-                                Some(default_tuning.glow),
+                                &format!("{glow:.2}"),
+                                &mut glow,
+                                BUILTIN_PARAM_MIN,
+                                BUILTIN_PARAM_MAX,
+                                Some(BUILTIN_DEFAULT_PARAMS[1]),
                                 inner_w,
                                 language,
                             );
-                            changed |= (tuning.glow - before_glow).abs() > f32::EPSILON;
-                            if changed {
-                                app.visual_stage.subject.tuning = tuning;
-                                app.apply_subject_layer();
+                            if (glow - before_glow).abs() > f32::EPSILON {
+                                mgr.set_param(1, glow);
+                                pack_param_changed = true;
                             }
                         }
                     });
@@ -800,7 +732,6 @@ fn vfx_inspector(
             let removed_name = active_effect_label.clone();
             match mgr.uninstall_pack(id) {
                 Ok(()) => {
-                    app.apply_visual_theme(0);
                     app.set_toast(
                         format!(
                             "{}: {removed_name}",
@@ -837,9 +768,6 @@ fn vfx_inspector(
         if let Some(index) = select_req {
             let req = &effect_items[index].0;
             if req.as_deref() != active_vfx_id.as_deref() {
-                if req.is_none() {
-                    app.apply_visual_theme(0);
-                }
                 if let Err(err) = mgr.select_pack(req.as_deref()) {
                     app.set_toast(err, true);
                 } else {
@@ -992,7 +920,6 @@ fn detached_dropdown_anchor(trigger: Rect, gap: f32) -> Rect {
 
 /// Borderless tonal dropdown with a width-matched, detached floating
 /// `Band::Popup` menu (ADR-0009).
-#[allow(clippy::too_many_arguments)]
 fn vfx_dropdown(
     frame: &mut Frame,
     app_icons: &Icons,
@@ -1181,7 +1108,6 @@ fn effect_row(
     response.clicked
 }
 
-#[allow(clippy::too_many_arguments)]
 fn explained_slider(
     frame: &mut Frame,
     id: &str,

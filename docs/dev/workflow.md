@@ -12,9 +12,10 @@ commit:
 
 | Code / System Change | Required Documentation Surface |
 | :--- | :--- |
-| **CLI flag or keyboard shortcut** | `docs/reference/cli.md` |
+| **CLI flag or subcommand** | `docs/reference/cli.md` |
+| **Keyboard shortcut** | `docs/tutorials/01-getting-started.md` |
 | **Persisted `AppConfig` key or default** | `docs/reference/configuration.md` |
-| **Supported audio format or MIME type** | `packaging/io.github.ming2k.Wavora.desktop`, `docs/reference/nonfunctional.md` (guarded by `check-packaging-sync.sh`) |
+| **Supported audio format or MIME type** | `packaging/com.hihusky.wavora.desktop`, `docs/reference/nonfunctional.md` (guarded by `check-packaging-sync.sh`) |
 | **Anchored NFR constant** | `docs/reference/nonfunctional.md` (guarded by `check-nfr-sync.sh`) |
 | **Visual theme, subject effect, or tuning range** | `docs/reference/visuals.md` (+ `docs/explanation/visual-design.md` if principles change) |
 | **TTML lyrics parsing or validation rule** | `docs/reference/lyrics-format.md` |

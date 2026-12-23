@@ -2,7 +2,8 @@
 
 Contributor-only documentation for Wavora. User-facing material lives under
 the public `docs/` sections; see the [documentation index](../index.md).
-Public documentation must never link into this directory.
+User-facing documentation under `docs/{tutorials,how-to,reference,explanation}/`
+must never link into this directory.
 
 ## Pages
 

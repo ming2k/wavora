@@ -27,7 +27,10 @@ mod tests;
 
 use chrome::{compact_navigation, main_content, sidebar, sidebar_intrinsic_width, transient_toast};
 use library::library;
-use lyrics::{floating_chrome_hits_pointer, lyrics_with_offset, render_stage_floating_chrome};
+use lyrics::{
+    floating_chrome_hits_pointer, lyrics_with_offset, render_stage_floating_chrome,
+    stage_has_behind_glass_ui,
+};
 use menu_ui::{track_playlist_picker, track_row_menu};
 use player::{playback_mode_toast, playback_speed_toast, player_bar};
 use playlists::playlists as playlists_page;
@@ -200,18 +203,18 @@ pub fn take_ui_frame_dirty() -> bool {
 
 /// The Optics theme for `theme_index` in the dark appearance (tests, tools).
 #[must_use]
-pub fn theme(theme_index: usize) -> Theme {
+pub fn theme(_theme_index: usize) -> Theme {
     crate::ui_widgets::Palette::new(
         crate::ui_widgets::Appearance::Dark,
-        style::theme_accent(theme_index),
+        wavora_visuals::DEFAULT_STAGE_ACCENT,
     )
     .theme()
 }
 
-/// Accent RGB of the active bundled theme.
+/// Default accent RGB used when no external VFX pack overrides it.
 #[must_use]
-pub fn active_theme_accent(app: &App) -> [u8; 3] {
-    style::theme_accent(app.visual_stage.theme)
+pub fn active_theme_accent(_app: &App) -> [u8; 3] {
+    wavora_visuals::DEFAULT_STAGE_ACCENT
 }
 
 /// Artwork sources the frame draws from.
@@ -260,14 +263,7 @@ struct Shell {
     content_height: f32,
 }
 
-#[allow(clippy::fn_params_excessive_bools)]
-fn shell_geometry(
-    width: f32,
-    height: f32,
-    view: View,
-    sidebar_width: f32,
-    queue_progress: f32,
-) -> Shell {
+fn shell_geometry(width: f32, height: f32, sidebar_width: f32, queue_progress: f32) -> Shell {
     let pad = ROOT_PAD;
     let show_sidebar = width >= DESKTOP_MIN_WIDTH;
     let sidebar_width = if show_sidebar { sidebar_width } else { 0.0 };
@@ -281,7 +277,7 @@ fn shell_geometry(
         0.0
     };
     let show_player = true;
-    let show_compact_nav = !show_sidebar && view != View::Visuals;
+    let show_compact_nav = !show_sidebar;
     let content_x = pad
         + if show_sidebar {
             sidebar_width + GAP
@@ -340,7 +336,6 @@ pub struct StageHost<'a> {
     pub input: &'a optics_ui::Input,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn build(
     app: &mut App,
     frame: &mut Frame,
@@ -385,7 +380,7 @@ pub fn build(
     let language = app.language();
     let sidebar_width = sidebar_intrinsic_width(frame, language);
     let queue_progress = app.queue_panel_progress();
-    let shell = shell_geometry(width, height, app.view, sidebar_width, queue_progress);
+    let shell = shell_geometry(width, height, sidebar_width, queue_progress);
 
     let mut stage_host = stage_host;
     if let Some(host) = stage_host.as_mut() {
@@ -508,9 +503,17 @@ pub fn build(
         let fg_offset_y = curtain.sheet_y + curtain.content_parallax_y;
 
         app.set_visual_viewport(Some((0.0, curtain.sheet_y, width, height)));
-        let overlay_post_active = stage_host
-            .as_ref()
-            .is_some_and(|host| host.device.is_some() && host.renderer.vfx().has_active_overlay());
+        let overlay_post_active = stage_host.as_ref().is_some_and(|host| {
+            host.device.is_some()
+                && host.renderer.vfx().has_active_overlay()
+                && stage_has_behind_glass_ui(app, width, presentation, galleries.current.is_some())
+        });
+        if !overlay_post_active
+            && let Some(host) = stage_host.as_mut()
+            && let Some(compositor) = host.compositor.as_mut()
+        {
+            compositor.release_targets();
+        }
 
         let mut vfx_lyric_frame = None;
         let mut full_scene_post_composited = false;

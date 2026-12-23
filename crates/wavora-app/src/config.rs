@@ -1,7 +1,6 @@
 use directories::{ProjectDirs, UserDirs};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -9,11 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 use wavora_domain::{AudioEffects, PlaybackMode, PlaybackSpeed, TimeStretchMode};
 use wavora_i18n::LanguagePreference;
-use wavora_visuals::{AmbientLayer, VisualStage};
 
 const CONFIG_VERSION: u32 = 11;
-const STATE_VERSION: u32 = 1;
-const USER_DATA_VERSION: u32 = 1;
 /// Default manual trim on top of automatic output compensation.
 pub const DEFAULT_AV_SYNC_OFFSET_MS: i32 = 0;
 /// Minimum user-configurable VFX timing offset in milliseconds (ADR-0014 `INV-SYNC-06`).
@@ -70,7 +66,6 @@ pub struct AppConfig {
     /// Positive values compensate for delayed audio output (e.g. Bluetooth
     /// earbuds) by delaying visuals & lyrics; negative values advance visuals.
     pub av_sync_offset_ms: i32,
-    pub visual_stage: VisualStage,
     #[serde(default)]
     pub vfx: wavora_visuals::vfx::VfxConfig,
     pub language: LanguagePreference,
@@ -89,24 +84,6 @@ pub struct AppConfig {
     pub scan_policy: ScanPolicy,
     /// Light, dark, or follow the desktop.
     pub appearance: AppearancePreference,
-    #[serde(rename = "visual_preset", skip_serializing)]
-    legacy_visual_preset: Option<usize>,
-    #[serde(rename = "visual_intensity", skip_serializing)]
-    legacy_visual_intensity: Option<f32>,
-    #[serde(rename = "visual_motion", skip_serializing)]
-    legacy_visual_motion: Option<f32>,
-    #[serde(rename = "visual_depth", skip_serializing)]
-    legacy_visual_depth: Option<f32>,
-    #[serde(rename = "visual_glow", skip_serializing)]
-    legacy_visual_glow: Option<f32>,
-    #[serde(rename = "atmosphere", skip_serializing)]
-    legacy_atmosphere: Option<AmbientLayer>,
-    #[serde(rename = "recent_uris", skip_serializing)]
-    legacy_recent_uris: Vec<String>,
-    #[serde(rename = "favorite_uris", skip_serializing)]
-    legacy_favorite_uris: Vec<String>,
-    #[serde(rename = "last_track_uri", skip_serializing)]
-    legacy_last_track_uri: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -121,25 +98,11 @@ impl Default for AppConfig {
             time_stretch_mode: TimeStretchMode::Music,
             audio_effects: AudioEffects::default(),
             av_sync_offset_ms: DEFAULT_AV_SYNC_OFFSET_MS,
-            visual_stage: {
-                let mut stage = VisualStage::default();
-                stage.apply_theme(wavora_visuals::DEFAULT_VISUAL_THEME);
-                stage
-            },
             vfx: wavora_visuals::vfx::VfxConfig::default(),
             language: LanguagePreference::System,
             playlist_display: PlaylistDisplay::List,
             scan_policy: ScanPolicy::Startup,
             appearance: AppearancePreference::System,
-            legacy_visual_preset: None,
-            legacy_visual_intensity: None,
-            legacy_visual_motion: None,
-            legacy_visual_depth: None,
-            legacy_visual_glow: None,
-            legacy_atmosphere: None,
-            legacy_recent_uris: Vec::new(),
-            legacy_favorite_uris: Vec::new(),
-            legacy_last_track_uri: None,
         }
     }
 }
@@ -155,36 +118,13 @@ pub enum PlaylistDisplay {
 
 impl AppConfig {
     pub fn normalize(&mut self) {
-        let pre_theme = self.version < 9;
         self.version = CONFIG_VERSION;
         self.volume = self.volume.clamp(0.0, 1.0);
         self.audio_effects = self.audio_effects.normalized();
         self.av_sync_offset_ms = self
             .av_sync_offset_ms
             .clamp(MIN_AV_SYNC_OFFSET_MS, MAX_AV_SYNC_OFFSET_MS);
-        if let Some(effect) = self.legacy_visual_preset.take() {
-            self.visual_stage.subject.effect = effect;
-        }
-        if let Some(intensity) = self.legacy_visual_intensity.take() {
-            self.visual_stage.subject.tuning.intensity = intensity;
-        }
-        if let Some(motion) = self.legacy_visual_motion.take() {
-            self.visual_stage.subject.tuning.motion = motion;
-        }
-        if let Some(depth) = self.legacy_visual_depth.take() {
-            self.visual_stage.subject.tuning.depth = depth;
-        }
-        if let Some(glow) = self.legacy_visual_glow.take() {
-            self.visual_stage.subject.tuning.glow = glow;
-        }
-        if let Some(light) = self.legacy_atmosphere.take() {
-            self.visual_stage.ambient = light;
-        }
-        self.visual_stage = std::mem::take(&mut self.visual_stage).normalized();
         self.vfx = std::mem::take(&mut self.vfx).normalized();
-        if pre_theme {
-            self.migrate_visual_theme();
-        }
         self.library_roots.sort();
         self.library_roots.dedup();
         if !self.library_roots.is_empty() {
@@ -216,118 +156,6 @@ impl AppConfig {
         }
         true
     }
-
-    /// Migrates a pre-theme persisted scene onto the bundled theme rail.
-    ///
-    /// An active subject adopts the matching theme (and its authored
-    /// ambience) so the look stays coherent. A subject-less scene keeps
-    /// whatever ambience it carried — the drifting starfield reads through
-    /// either way, so nothing needs rewriting.
-    fn migrate_visual_theme(&mut self) {
-        if self.visual_stage.theme != 0 || !self.visual_stage.subject.enabled {
-            return;
-        }
-        self.visual_stage.theme =
-            VisualStage::theme_index_for_effect(self.visual_stage.subject.effect);
-        self.visual_stage.apply_theme(self.visual_stage.theme);
-    }
-
-    fn take_legacy_persistence(&mut self) -> (AppState, UserData) {
-        let mut state = AppState {
-            recent_uris: std::mem::take(&mut self.legacy_recent_uris),
-            last_track_uri: self.legacy_last_track_uri.take(),
-            ..AppState::default()
-        };
-        let mut user_data = UserData {
-            favorite_uris: std::mem::take(&mut self.legacy_favorite_uris),
-            ..UserData::default()
-        };
-        state.normalize();
-        user_data.normalize();
-        (state, user_data)
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AppState {
-    pub version: u32,
-    pub recent_uris: Vec<String>,
-    pub last_track_uri: Option<String>,
-}
-
-impl Default for AppState {
-    fn default() -> Self {
-        Self {
-            version: STATE_VERSION,
-            recent_uris: Vec::new(),
-            last_track_uri: None,
-        }
-    }
-}
-
-impl AppState {
-    pub fn normalize(&mut self) {
-        self.version = STATE_VERSION;
-        let mut seen_recent = HashSet::new();
-        self.recent_uris
-            .retain(|uri| seen_recent.insert(uri.clone()));
-        self.recent_uris.truncate(40);
-    }
-
-    pub fn remember_uri(&mut self, uri: &str) {
-        self.recent_uris.retain(|item| item != uri);
-        self.recent_uris.insert(0, uri.to_owned());
-        self.recent_uris.truncate(40);
-        self.last_track_uri = Some(uri.to_owned());
-    }
-
-    fn is_empty(&self) -> bool {
-        self.recent_uris.is_empty() && self.last_track_uri.is_none()
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct UserData {
-    pub version: u32,
-    pub favorite_uris: Vec<String>,
-}
-
-impl Default for UserData {
-    fn default() -> Self {
-        Self {
-            version: USER_DATA_VERSION,
-            favorite_uris: Vec::new(),
-        }
-    }
-}
-
-impl UserData {
-    pub fn normalize(&mut self) {
-        self.version = USER_DATA_VERSION;
-        self.favorite_uris.sort();
-        self.favorite_uris.dedup();
-    }
-
-    fn is_empty(&self) -> bool {
-        self.favorite_uris.is_empty()
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct PersistentApp {
-    pub config: AppConfig,
-    pub state: AppState,
-    pub user_data: UserData,
-}
-
-impl PersistentApp {
-    fn normalize(&mut self) {
-        self.config.normalize();
-        self.state.normalize();
-        self.user_data.normalize();
-    }
 }
 
 #[derive(Debug, Error)]
@@ -357,66 +185,49 @@ pub fn discover_default_music_dir() -> Option<PathBuf> {
 #[derive(Debug, Clone)]
 pub struct PersistenceStore {
     config: PathBuf,
-    state: PathBuf,
-    user_data: PathBuf,
+    data_dir: PathBuf,
     cache_dir: PathBuf,
 }
 
 impl PersistenceStore {
-    /// Finds the platform-native config, state, user-data, and cache locations.
+    /// Finds the platform-native config, data, and cache locations.
     ///
-    /// On Linux these honor `XDG_CONFIG_HOME`, `XDG_STATE_HOME`,
-    /// `XDG_DATA_HOME`, and `XDG_CACHE_HOME`, including the defaults prescribed
-    /// by the XDG Base Directory Specification.
+    /// On Linux these honor `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and
+    /// `XDG_CACHE_HOME`, including the defaults prescribed by the XDG Base
+    /// Directory Specification.
     ///
     /// # Errors
     ///
     /// Returns an error when the platform provides no usable storage directory.
     pub fn discover() -> Result<Self, PersistenceError> {
-        let dirs = ProjectDirs::from("io.github", "ming2k", "Wavora")
-            .ok_or(PersistenceError::NoStorageDirectory)?;
-        let state_dir = dirs
-            .state_dir()
-            .ok_or(PersistenceError::NoStorageDirectory)?;
+        let dirs = ProjectDirs::from(
+            wavora_domain::APP_QUALIFIER,
+            wavora_domain::APP_ORGANIZATION,
+            wavora_domain::APP_NAME,
+        )
+        .ok_or(PersistenceError::NoStorageDirectory)?;
         Ok(Self {
             config: dirs.config_dir().join("config.json"),
-            state: state_dir.join("state.json"),
-            user_data: dirs.data_dir().join("favorites.json"),
+            data_dir: dirs.data_dir().to_path_buf(),
             cache_dir: dirs.cache_dir().to_path_buf(),
         })
     }
 
+    /// Creates an isolated persistence store rooted inside `root` (for tests
+    /// and sandboxes).
     #[must_use]
-    pub fn at(
-        config_path: impl Into<PathBuf>,
-        state_path: impl Into<PathBuf>,
-        user_data_path: impl Into<PathBuf>,
-    ) -> Self {
-        let user_data = user_data_path.into();
-        let cache_dir = user_data
-            .parent()
-            .map_or_else(|| PathBuf::from("cache"), |parent| parent.join("cache"));
+    pub fn in_dir(root: impl AsRef<Path>) -> Self {
+        let root = root.as_ref();
         Self {
-            config: config_path.into(),
-            state: state_path.into(),
-            user_data,
-            cache_dir,
+            config: root.join("config.json"),
+            data_dir: root.to_path_buf(),
+            cache_dir: root.join("cache"),
         }
     }
 
     #[must_use]
     pub fn config_path(&self) -> &Path {
         &self.config
-    }
-
-    #[must_use]
-    pub fn state_path(&self) -> &Path {
-        &self.state
-    }
-
-    #[must_use]
-    pub fn user_data_path(&self) -> &Path {
-        &self.user_data
     }
 
     #[must_use]
@@ -431,124 +242,60 @@ impl PersistenceStore {
 
     #[must_use]
     pub fn catalog_path(&self) -> PathBuf {
-        self.user_data.with_file_name("library.sqlite3")
+        self.data_dir.join("library.sqlite3")
     }
 
-    /// Loads each persistence class independently and migrates the former
-    /// monolithic configuration format without losing recent tracks or favorites.
+    /// Loads `config.json` resiliently.
     ///
-    /// Invalid JSON files are moved aside individually. Their paths are returned
-    /// so the UI can tell the user exactly what was recovered.
+    /// If `config.json` contains invalid JSON, it is moved aside to
+    /// `config.json.invalid` (or `.invalid.N`) and its backup path is returned
+    /// so the UI can notify the user.
     ///
     /// # Errors
     ///
-    /// Returns an I/O error when a file cannot be read or backed up.
-    pub fn load_resilient(&self) -> Result<(PersistentApp, Vec<PathBuf>), PersistenceError> {
-        let (mut config, config_outcome) = load_file_resilient::<AppConfig>(&self.config)?;
-        let (legacy_state, legacy_user_data) = config.take_legacy_persistence();
-        let (mut state, state_outcome) = load_file_resilient::<AppState>(&self.state)?;
-        let (mut user_data, user_data_outcome) = load_file_resilient::<UserData>(&self.user_data)?;
-
-        let mut migrated = false;
-        if !state_outcome.was_loaded() && !legacy_state.is_empty() {
-            state = legacy_state;
-            migrated = true;
-        }
-        if !user_data_outcome.was_loaded() && !legacy_user_data.is_empty() {
-            user_data = legacy_user_data;
-            migrated = true;
-        }
-
-        let mut persistent = PersistentApp {
-            config,
-            state,
-            user_data,
-        };
-        persistent.normalize();
-
-        let recovered = [config_outcome, state_outcome, user_data_outcome]
-            .into_iter()
-            .filter_map(LoadOutcome::recovered_path)
-            .collect();
-
-        if migrated {
-            self.save(&persistent)?;
-        }
-
-        Ok((persistent, recovered))
+    /// Returns an I/O error when the file cannot be read or backed up.
+    pub fn load_resilient(&self) -> Result<(AppConfig, Option<PathBuf>), PersistenceError> {
+        let (mut config, outcome) = load_file_resilient::<AppConfig>(&self.config)?;
+        config.normalize();
+        Ok((config, outcome.recovered_path()))
     }
 
-    /// Atomically saves configuration, restart state, and user data in their
-    /// respective platform-native directories.
+    /// Atomically saves `config.json` in its platform-native directory.
     ///
     /// Newly-created directories use mode `0700` and files use `0600` on Unix.
-    /// Each file and containing directory are synchronized before returning.
+    /// The file and containing directory are synchronized before returning.
     ///
     /// # Errors
     ///
     /// Returns an I/O or JSON serialization error.
-    pub fn save(&self, persistent: &PersistentApp) -> Result<(), PersistenceError> {
-        save_json(&self.config, &persistent.config)?;
-        save_json(&self.state, &persistent.state)?;
-        save_json(&self.user_data, &persistent.user_data)?;
-        Ok(())
+    pub fn save(&self, config: &AppConfig) -> Result<(), PersistenceError> {
+        save_json(&self.config, config)
     }
 
-    /// Writes three pre-serialized JSON documents (as produced by
-    /// [`snapshot_persistent`]) with the same atomicity and durability as
+    /// Writes pre-serialized `config.json` bytes (as produced by
+    /// [`snapshot_config`]) with the same atomicity and durability as
     /// [`PersistenceStore::save`]. Used by the background persistence
     /// writer, which owns serialization on the caller's thread and only the
     /// disk work here.
     ///
     /// # Errors
     ///
-    /// Returns an I/O error when a document cannot be written durably.
-    pub fn write_payload(&self, payload: &[u8]) -> Result<(), PersistenceError> {
-        // Payload layout: [config][state][user_data], each length-prefixed.
-        fn take<'a>(cursor: &mut &'a [u8]) -> Result<&'a [u8], PersistenceError> {
-            let (length_bytes, rest) = cursor
-                .split_first_chunk::<4>()
-                .ok_or_else(|| PersistenceError::Io(io::Error::other("truncated length")))?;
-            let length = u32::from_le_bytes(*length_bytes) as usize;
-            let body = rest
-                .get(..length)
-                .ok_or_else(|| PersistenceError::Io(io::Error::other("truncated body")))?;
-            *cursor = &rest[length..];
-            Ok(body)
-        }
-        let mut cursor = payload;
-        let config = take(&mut cursor)?;
-        let state = take(&mut cursor)?;
-        let user_data = take(&mut cursor)?;
-        save_bytes(&self.config, config)?;
-        save_bytes(&self.state, state)?;
-        save_bytes(&self.user_data, user_data)?;
-        Ok(())
+    /// Returns an I/O error when the configuration file cannot be written durably.
+    pub fn write_config_bytes(&self, bytes: &[u8]) -> Result<(), PersistenceError> {
+        save_bytes(&self.config, bytes)
     }
 }
 
-/// Serializes the three persistence classes into the length-prefixed
-/// payload consumed by [`PersistenceStore::write_payload`].
+/// Serializes `config` into the pretty-printed JSON payload consumed by
+/// [`PersistenceStore::write_config_bytes`].
 ///
 /// # Errors
 ///
 /// Returns a JSON serialization error.
-pub fn snapshot_persistent(persistent: &PersistentApp) -> Result<Vec<u8>, PersistenceError> {
-    #[allow(clippy::cast_possible_truncation)]
-    fn chunk(value: &impl serde::Serialize) -> Result<Vec<u8>, PersistenceError> {
-        let mut bytes = serde_json::to_vec_pretty(value)?;
-        bytes.push(b'\n');
-        // A persistence document larger than 4 GiB is impossible in
-        // practice; truncation would be caught by the writer's reload.
-        let mut prefixed = (bytes.len() as u32).to_le_bytes().to_vec();
-        prefixed.extend_from_slice(&bytes);
-        Ok(prefixed)
-    }
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&chunk(&persistent.config)?);
-    payload.extend_from_slice(&chunk(&persistent.state)?);
-    payload.extend_from_slice(&chunk(&persistent.user_data)?);
-    Ok(payload)
+pub fn snapshot_config(config: &AppConfig) -> Result<Vec<u8>, PersistenceError> {
+    let mut bytes = serde_json::to_vec_pretty(config)?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
 enum LoadOutcome {
@@ -558,10 +305,6 @@ enum LoadOutcome {
 }
 
 impl LoadOutcome {
-    const fn was_loaded(&self) -> bool {
-        matches!(self, Self::Loaded)
-    }
-
     fn recovered_path(self) -> Option<PathBuf> {
         match self {
             Self::Recovered(path) => Some(path),
@@ -632,14 +375,7 @@ fn save_bytes(path: &Path, bytes: &[u8]) -> Result<(), PersistenceError> {
 }
 
 fn create_private_directory(path: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(path)
+    wavora_domain::create_private_directory(path)
 }
 
 fn create_private_temporary_file(path: &Path) -> io::Result<(PathBuf, fs::File)> {
@@ -688,260 +424,63 @@ mod tests {
     #[test]
     fn vfx_timing_defaults_to_zero_and_preserves_saved_trim() {
         assert_eq!(AppConfig::default().av_sync_offset_ms, 0);
-        let legacy: AppConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(legacy.av_sync_offset_ms, 0);
+        let minimal: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(minimal.av_sync_offset_ms, 0);
         let saved: AppConfig = serde_json::from_str(r#"{"av_sync_offset_ms":-40}"#).unwrap();
         assert_eq!(saved.av_sync_offset_ms, -40);
     }
 
-    fn test_store(name: &str) -> (PathBuf, PersistenceStore) {
-        let root =
-            std::env::temp_dir().join(format!("wavora-persistence-{name}-{}", std::process::id()));
-        let store = PersistenceStore::at(
-            root.join("config/wavora/config.json"),
-            root.join("state/wavora/state.json"),
-            root.join("data/wavora/favorites.json"),
-        );
-        (root, store)
-    }
-
     #[test]
-    fn round_trips_separate_persistence_classes_atomically() {
-        let (root, store) = test_store("round-trip");
-        let _ = fs::remove_dir_all(&root);
-        let mut atmosphere = AmbientLayer::default();
-        assert!(atmosphere.add_source());
-        atmosphere.sources[1].x = -0.35;
-        atmosphere.sources[1].palette = wavora_visuals::LightPalette::Custom;
-        atmosphere.sources[1].shape = wavora_visuals::LightSourceShape::Beam;
-        atmosphere.sources[1].audio_response = wavora_visuals::LightAudioResponse::Bass;
-        atmosphere.field.kind = wavora_visuals::LightMaterialKind::Watercolor;
-        let mut persistent = PersistentApp {
-            config: AppConfig {
-                volume: 0.41,
-                playback_mode: PlaybackMode::Shuffle,
-                time_stretch_mode: TimeStretchMode::Tape,
-                visual_stage: VisualStage {
-                    // Theme zero is a valid edited scene, not a migration signal.
-                    theme: 0,
-                    ambient: atmosphere.clone(),
-                    ..VisualStage::default()
-                },
-                playlist_display: PlaylistDisplay::Covers,
-                ..AppConfig::default()
-            },
-            state: AppState::default(),
-            user_data: UserData {
-                favorite_uris: vec!["file:///music/favorite.flac".to_owned()],
-                ..UserData::default()
-            },
+    fn round_trips_configuration_atomically() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = PersistenceStore::in_dir(dir.path());
+        let config = AppConfig {
+            volume: 0.41,
+            playback_mode: PlaybackMode::Shuffle,
+            time_stretch_mode: TimeStretchMode::Tape,
+            playlist_display: PlaylistDisplay::Covers,
+            ..AppConfig::default()
         };
-        persistent.state.remember_uri("file:///music/test.flac");
 
-        store.save(&persistent).expect("save persistence");
-        let (loaded, recovered) = store.load_resilient().expect("load persistence");
+        store.save(&config).expect("save config");
+        let (loaded, recovered) = store.load_resilient().expect("load config");
 
-        assert_eq!(recovered, [] as [std::path::PathBuf; 0]);
-        assert!((loaded.config.volume - 0.41).abs() < f32::EPSILON);
-        assert_eq!(loaded.config.playback_mode, PlaybackMode::Shuffle);
-        assert_eq!(loaded.config.time_stretch_mode, TimeStretchMode::Tape);
-        assert_eq!(loaded.config.visual_stage.ambient, atmosphere);
-        assert_eq!(loaded.config.playlist_display, PlaylistDisplay::Covers);
-        assert_eq!(
-            loaded.state.last_track_uri.as_deref(),
-            Some("file:///music/test.flac")
-        );
-        assert_eq!(
-            loaded.user_data.favorite_uris,
-            ["file:///music/favorite.flac"]
-        );
-        let config = fs::read_to_string(store.config_path()).expect("read config");
-        assert!(config.contains("\"visual_stage\""));
-        assert!(config.contains("\"subject\""));
-        assert!(config.contains("\"ambient\""));
-        assert!(!config.contains("\"visual_preset\""));
-        assert!(!config.contains("\"atmosphere\""));
-        assert!(!config.contains("recent_uris"));
-        assert!(!config.contains("favorite_uris"));
-        assert!(!config.contains("last_track_uri"));
-        assert!(!root.join("config/wavora/.config.json.tmp").exists());
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn migrates_the_monolithic_v3_configuration() {
-        let (root, store) = test_store("migration");
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(
-            store
-                .config_path()
-                .parent()
-                .expect("config parent directory"),
-        )
-        .expect("create config directory");
-        fs::write(
-            store.config_path(),
-            br#"{
-  "version": 3,
-  "library_roots": ["/music"],
-  "recent_uris": ["file:///music/recent.flac"],
-  "favorite_uris": ["file:///music/favorite.flac"],
-  "last_track_uri": "file:///music/recent.flac",
-  "volume": 0.55,
-  "visual_preset": 2,
-  "visual_intensity": 1.0,
-  "visual_motion": 1.0,
-  "visual_depth": 1.0,
-  "visual_glow": 0.9,
-  "language": "system"
-}"#,
-        )
-        .expect("write legacy configuration");
-
-        let (loaded, recovered) = store.load_resilient().expect("migrate persistence");
-
-        assert_eq!(recovered, [] as [std::path::PathBuf; 0]);
-        assert_eq!(loaded.config.version, CONFIG_VERSION);
-        // Legacy preset indices cleanly normalize to the single minimal built-in
-        // default theme (ADR-0010).
-        assert_eq!(loaded.config.visual_stage.theme, 0);
-        assert_eq!(loaded.config.visual_stage.subject.effect, 0);
-        let mut themed = VisualStage::default();
-        themed.apply_theme(0);
-        assert_eq!(loaded.config.visual_stage.ambient, themed.ambient);
-        assert_eq!(loaded.config.playlist_display, PlaylistDisplay::List);
-        assert_eq!(loaded.state.recent_uris, ["file:///music/recent.flac"]);
-        assert_eq!(
-            loaded.user_data.favorite_uris,
-            ["file:///music/favorite.flac"]
-        );
-        assert!(store.state_path().exists());
-        assert!(store.user_data_path().exists());
-        let config = fs::read_to_string(store.config_path()).expect("read migrated config");
-        assert!(!config.contains("recent_uris"));
-        assert!(!config.contains("favorite_uris"));
-        assert!(!config.contains("last_track_uri"));
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn migrates_existing_atmosphere_sources_to_geometry_and_audio_defaults() {
-        let mut config: AppConfig = serde_json::from_str(
-            r#"{
-  "version": 6,
-  "atmosphere": {
-    "enabled": true,
-    "composition_visible": false,
-    "sources": [{
-      "x": -0.25,
-      "y": 0.6,
-      "radius": 0.4,
-      "intensity": 1.2,
-      "palette": "preset",
-      "falloff": "diffuse"
-    }]
-  }
-}"#,
-        )
-        .expect("deserialize version 6 atmosphere");
-
-        config.normalize();
-
-        let source = &config.visual_stage.ambient.sources[0];
-        assert_eq!(config.version, CONFIG_VERSION);
-        assert!(!config.visual_stage.subject.enabled);
-        assert_eq!(source.shape, wavora_visuals::LightSourceShape::Circle);
-        assert_eq!(
-            source.audio_response,
-            wavora_visuals::LightAudioResponse::Energy
-        );
-        assert!((source.aspect - 2.0).abs() < f32::EPSILON);
-        assert!((source.audio_scale - 0.18).abs() < f32::EPSILON);
+        assert!(recovered.is_none());
+        assert!((loaded.volume - 0.41).abs() < f32::EPSILON);
+        assert_eq!(loaded.playback_mode, PlaybackMode::Shuffle);
+        assert_eq!(loaded.time_stretch_mode, TimeStretchMode::Tape);
+        assert_eq!(loaded.playlist_display, PlaylistDisplay::Covers);
+        assert!(!dir.path().join(".config.json.tmp").exists());
     }
 
     #[test]
     fn scan_policy_defaults_to_startup_and_round_trips() {
-        let (root, store) = test_store("scan-policy");
-        let _ = fs::remove_dir_all(&root);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = PersistenceStore::in_dir(dir.path());
+        fs::write(store.config_path(), br#"{"library_roots": ["/music"]}"#).expect("write config");
+        let (mut loaded, _) = store.load_resilient().expect("load");
+        assert_eq!(loaded.scan_policy, ScanPolicy::Startup);
 
-        // A config written before the field existed deserializes with the
-        // compatibility default: scanning on every launch, behaviour
-        // unchanged for existing installs.
-        fs::create_dir_all(
-            store
-                .config_path()
-                .parent()
-                .expect("config parent directory"),
-        )
-        .expect("create config directory");
-        fs::write(
-            store.config_path(),
-            br#"{"version": 4, "library_roots": ["/music"]}"#,
-        )
-        .expect("write pre-policy configuration");
-        let (loaded, _) = store.load_resilient().expect("load");
-        assert_eq!(loaded.config.scan_policy, ScanPolicy::Startup);
-
-        // Opting into manual persists and survives a reload.
-        let mut edited = loaded;
-        edited.config.scan_policy = ScanPolicy::Manual;
-        store.save(&edited).expect("save");
+        loaded.scan_policy = ScanPolicy::Manual;
+        store.save(&loaded).expect("save");
         let (reloaded, _) = store.load_resilient().expect("reload");
-        assert_eq!(reloaded.config.scan_policy, ScanPolicy::Manual);
-        let _ = fs::remove_dir_all(&root);
+        assert_eq!(reloaded.scan_policy, ScanPolicy::Manual);
     }
 
     #[test]
-    fn loads_lighting_keyed_configs_into_the_ambient_layer() {
-        let mut config: AppConfig = serde_json::from_str(
-            r#"{
-  "version": 9,
-  "visual_stage": {
-    "theme": 1,
-    "lighting": {
-      "enabled": false,
-      "sources": [{ "x": 0.25, "y": 0.4 }]
-    }
-  }
-}"#,
-        )
-        .expect("deserialize lighting-keyed stage");
+    fn recovers_invalid_config_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = PersistenceStore::in_dir(dir.path());
+        fs::write(store.config_path(), b"{ definitely not json").expect("corrupt config");
 
-        config.normalize();
+        let (loaded, recovered) = store.load_resilient().expect("recover config");
 
-        // A retired theme index must not discard the expanded scene.
-        assert_eq!(config.visual_stage.theme, 0);
-        assert!(!config.visual_stage.ambient.enabled);
-        let source = &config.visual_stage.ambient.sources[0];
-        assert!((source.x - 0.25).abs() < f32::EPSILON);
-        assert!((source.y - 0.4).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn recovers_each_invalid_file_independently() {
-        let (root, store) = test_store("recovery");
-        let _ = fs::remove_dir_all(&root);
-        let persistent = PersistentApp {
-            config: AppConfig {
-                volume: 0.41,
-                ..AppConfig::default()
-            },
-            state: AppState::default(),
-            user_data: UserData::default(),
-        };
-        store.save(&persistent).expect("save persistence");
-        fs::write(store.state_path(), b"{ definitely not json").expect("corrupt state");
-
-        let (loaded, recovered) = store.load_resilient().expect("recover persistence");
-
-        assert!((loaded.config.volume - 0.41).abs() < f32::EPSILON);
-        assert_eq!(loaded.state.recent_uris, [] as [std::string::String; 0]);
-        assert_eq!(recovered.len(), 1);
+        assert!((loaded.volume - AppConfig::default().volume).abs() < f32::EPSILON);
+        let backup = recovered.expect("backup path");
         assert_eq!(
-            fs::read(&recovered[0]).expect("read backup"),
+            fs::read(&backup).expect("read backup"),
             b"{ definitely not json"
         );
-        let _ = fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]
@@ -949,42 +488,30 @@ mod tests {
     fn creates_private_directories_and_files() {
         use std::os::unix::fs::PermissionsExt;
 
-        let (root, store) = test_store("permissions");
-        let _ = fs::remove_dir_all(&root);
-        let persistent = PersistentApp {
-            config: AppConfig::default(),
-            state: AppState::default(),
-            user_data: UserData::default(),
-        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = PersistenceStore::in_dir(dir.path().join("nested"));
 
-        store.save(&persistent).expect("save persistence");
+        store.save(&AppConfig::default()).expect("save config");
 
-        for path in [
-            store.config_path(),
-            store.state_path(),
-            store.user_data_path(),
-        ] {
-            let parent_mode = fs::metadata(path.parent().expect("parent"))
-                .expect("directory metadata")
-                .permissions()
-                .mode()
-                & 0o777;
-            let file_mode = fs::metadata(path)
-                .expect("file metadata")
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(parent_mode, 0o700);
-            assert_eq!(file_mode, 0o600);
-        }
-        let _ = fs::remove_dir_all(root);
+        let path = store.config_path();
+        let parent_mode = fs::metadata(path.parent().expect("parent"))
+            .expect("directory metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = fs::metadata(path)
+            .expect("file metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(parent_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
     }
 
     #[test]
     fn seeds_default_music_root_once_and_respects_user_removal() {
-        let root = std::env::temp_dir().join(format!("wavora-seed-music-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let music_dir = root.join("Music");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let music_dir = dir.path().join("Music");
         fs::create_dir_all(&music_dir).expect("create music dir");
         let canonical = music_dir.canonicalize().expect("canonical music dir");
 
@@ -1005,43 +532,15 @@ mod tests {
         config.library_roots.clear();
         assert!(!config.seed_default_music_root(Some(&music_dir), false));
         assert_eq!(config.library_roots, [] as [PathBuf; 0]);
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn existing_library_roots_mark_default_music_root_seeded_on_normalize() {
-        let mut config: AppConfig =
-            serde_json::from_str(r#"{"version": 9, "library_roots": ["/custom/music"]}"#)
-                .expect("deserialize v9 config");
+        let mut config: AppConfig = serde_json::from_str(r#"{"library_roots": ["/custom/music"]}"#)
+            .expect("deserialize config");
         config.normalize();
         assert!(config.default_music_root_seeded);
         assert_eq!(config.audio_effects, AudioEffects::default());
-    }
-
-    #[test]
-    fn legacy_equalizers_migrate_once_and_preserve_manual_edits() {
-        for preset in ["bass-boost", "custom"] {
-            let json = serde_json::json!({
-                "version": 10,
-                "audio_effects": { "enabled": true, "equalizer": {
-                    "preset": preset, "preamp_db": -4.5,
-                    "bands_db": [5.5,4.5,3.0,1.0,0.0,0.0,0.0,0.5,1.0,1.0]
-                }}
-            });
-            let mut config: AppConfig = serde_json::from_value(json).unwrap();
-            config.normalize();
-            let eq = config.audio_effects.equalizer;
-            assert_eq!(eq.bands_db.len(), 15);
-            assert_eq!(eq.bands_db[2], 4.5);
-            assert_eq!(eq.bands_db[5], 1.0);
-            assert_eq!(eq.bands_db[14], 1.0);
-            assert_eq!(eq.preamp_db, -4.5);
-            assert_eq!(serde_json::to_value(eq.preset).unwrap(), preset);
-            let saved = serde_json::to_value(&config).unwrap();
-            let restored: AppConfig = serde_json::from_value(saved).unwrap();
-            assert_eq!(restored.audio_effects, config.audio_effects);
-        }
     }
 
     #[test]
@@ -1057,24 +556,5 @@ mod tests {
         let mut parsed: AppConfig = serde_json::from_str(&json).expect("deserialize config");
         parsed.normalize();
         assert_eq!(parsed.audio_effects, config.audio_effects);
-    }
-
-    #[test]
-    fn legacy_vfx_presentation_override_is_ignored_on_config_load() {
-        let legacy_json = r#"{
-            "vfx": {
-                "active_pack_id": "vinyl-halo",
-                "presentation": {
-                    "layout": "cinema",
-                    "cover": "hidden"
-                },
-                "render_scale": 1.0
-            }
-        }"#;
-        let mut parsed: AppConfig =
-            serde_json::from_str(legacy_json).expect("legacy config.json should deserialize");
-        parsed.normalize();
-        assert_eq!(parsed.vfx.active_pack_id.as_deref(), Some("vinyl-halo"));
-        assert!((parsed.vfx.render_scale - 1.0).abs() < f32::EPSILON);
     }
 }

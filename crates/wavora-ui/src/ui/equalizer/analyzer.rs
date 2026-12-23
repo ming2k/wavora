@@ -89,7 +89,6 @@ fn response_y(db: f32) -> f32 {
     ZERO - RANGE * (db / EQ_MAX_GAIN_DB).clamp(-1.0, 1.0)
 }
 
-#[allow(clippy::cast_precision_loss)]
 impl Chart {
     fn center_x(&self, band: usize) -> f32 {
         (band - self.first) as f32 * self.width / self.count as f32

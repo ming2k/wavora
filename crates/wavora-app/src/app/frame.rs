@@ -102,7 +102,6 @@ impl App {
     #[must_use]
     pub fn stage_port_visible(&self) -> bool {
         self.lyrics_sheet_visible()
-            || self.view == View::Visuals
             || (self.view == View::Settings && self.settings_category == SettingsCategory::Vfx)
     }
 
@@ -161,7 +160,6 @@ impl App {
         self.toast_visible_animating()
             || self.playback_mode_toast_visible_animating()
             || self.playback_speed_toast_visible_animating()
-            || (self.visuals_reveal_progress > f32::EPSILON && self.visuals_reveal_progress < 1.0)
             || self.lyrics_sheet_animating()
             || self.lyrics_scroll_animating()
             || self.lyrics_cue_transition_animating()
@@ -462,7 +460,6 @@ impl App {
         self.last_frame = now;
         self.last_frame_dt = dt;
         let queue_animation_pending = self.update_queue_panel_animation(dt);
-        let visuals_reveal_pending = self.update_visuals_reveal(dt);
         let lyrics_sheet_pending = self.update_lyrics_sheet_animation(dt);
         let fullscreen_chrome_pending = self.update_fullscreen_chrome_animation(dt);
         // Reset per-frame hover gate after advancing opacity so `ui::build`
@@ -493,16 +490,16 @@ impl App {
         } else if in_settings_vfx {
             1.0
         } else {
-            self.visuals_reveal_progress
+            0.0
         };
         let stage_on_screen = on_stage_page && effective_reveal > 0.0;
         let stage_animating = stage_presentation_active(on_stage_page, effective_reveal);
         let mut visual_frame_changed = false;
         let animation_pending = if let Some(stage_dt) = self.visual_clock.advance(dt) {
             if let Ok(mut visual) = self.visuals.write() {
-                // `playing` here drives *presentation* motion (starfield
-                // drift, meter ballistics). The measured features flow into
-                // the envelopes on every tick regardless of page, so audio
+                // `playing` here drives *presentation* motion (GPU VFX clock,
+                // meter ballistics). The measured features flow into the
+                // envelopes on every tick regardless of page, so audio
                 // awareness never stalls.
                 visual.update(
                     stage_dt,
@@ -511,12 +508,11 @@ impl App {
                     stage_animating,
                     self.seek_ratio,
                     self.audio_features,
-                    &self.visual_stage,
                 );
                 // One-shot: this stage tick changed pixels whenever the stage
                 // is actively animating (smooth 60 fps time-driven motion for
-                // both built-in starfield and GPU VFX previews) or when audio
-                // envelopes / transitions are still settling.
+                // Chroma Wave and external GPU VFX packs) or when audio
+                // envelopes are still settling.
                 visual_frame_changed =
                     stage_on_screen && (stage_animating || visual.content_changed());
                 stage_on_screen && (stage_animating || visual.needs_animation_frame())
@@ -533,7 +529,6 @@ impl App {
         self.visual_frame_changed = visual_frame_changed;
         if animation_pending
             || queue_animation_pending
-            || visuals_reveal_pending
             || lyrics_sheet_pending
             || fullscreen_chrome_pending
             || self.lyrics_scroll_animating()
@@ -577,21 +572,6 @@ impl App {
         let (progress, pending) =
             advance_queue_panel(self.queue_panel_progress, self.queue_panel_open, dt);
         self.queue_panel_progress = progress;
-        pending
-    }
-
-    /// Advances the bottom-up Visual Stage reveal. Returns whether frames
-    /// are still animating.
-    pub(crate) fn update_visuals_reveal(&mut self, dt: f32) -> bool {
-        let target = f32::from(self.view == View::Visuals);
-        let step = (dt.max(0.0) / VISUALS_REVEAL_SECONDS).clamp(0.0, 1.0);
-        let progress = if self.visuals_reveal_progress < target {
-            (self.visuals_reveal_progress + step).min(target)
-        } else {
-            (self.visuals_reveal_progress - step).max(target)
-        };
-        let pending = (progress - target).abs() > f32::EPSILON;
-        self.visuals_reveal_progress = progress;
         pending
     }
 
@@ -767,16 +747,9 @@ mod tests {
     #[test]
     fn lyrics_curtain_preserves_underlying_view_on_open_and_close() {
         let sandbox = tempfile::tempdir().expect("create app sandbox");
-        let dir = sandbox.path();
-        let store = PersistenceStore::at(
-            dir.join("config.json"),
-            dir.join("state.json"),
-            dir.join("user-data.json"),
-        );
+        let store = PersistenceStore::in_dir(sandbox.path());
         let mut app = App::new(
             crate::AppConfig::default(),
-            crate::AppState::default(),
-            crate::UserData::default(),
             store,
             &[],
             wavora_visuals::SharedVisualState::default(),
@@ -807,16 +780,9 @@ mod tests {
     #[test]
     fn lyrics_curtain_open_and_close_after_idle_gap_never_teleports_on_frame_1() {
         let sandbox = tempfile::tempdir().expect("create app sandbox");
-        let dir = sandbox.path();
-        let store = PersistenceStore::at(
-            dir.join("config.json"),
-            dir.join("state.json"),
-            dir.join("user-data.json"),
-        );
+        let store = PersistenceStore::in_dir(sandbox.path());
         let mut app = App::new(
             crate::AppConfig::default(),
-            crate::AppState::default(),
-            crate::UserData::default(),
             store,
             &[],
             wavora_visuals::SharedVisualState::default(),
@@ -847,16 +813,9 @@ mod tests {
 
     fn sandbox_app() -> (App, tempfile::TempDir) {
         let sandbox = tempfile::tempdir().expect("create app sandbox");
-        let dir = sandbox.path();
-        let store = PersistenceStore::at(
-            dir.join("config.json"),
-            dir.join("state.json"),
-            dir.join("user-data.json"),
-        );
+        let store = PersistenceStore::in_dir(sandbox.path());
         let app = App::new(
             crate::AppConfig::default(),
-            crate::AppState::default(),
-            crate::UserData::default(),
             store,
             &[],
             wavora_visuals::SharedVisualState::default(),

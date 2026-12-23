@@ -90,14 +90,26 @@ pub fn command_line_paths() -> Vec<PathBuf> {
         .collect()
 }
 
-pub fn command_line_view() -> Option<View> {
-    std::env::args_os()
+/// Returns whether `--visuals` or `--lyrics` (or `WAVORA_DEV_VIEW=lyrics|stage`
+/// in debug builds) requested opening the full-bleed Lyrics / Visual Stage at
+/// launch.
+#[must_use]
+pub fn command_line_open_stage() -> bool {
+    if std::env::args_os()
         .skip(1)
-        .find_map(|argument| match argument.to_str()? {
-            "--visuals" | "--lyrics" => Some(View::Lyrics),
-            _ => None,
-        })
-        .or_else(dev_view_override)
+        .any(|arg| matches!(arg.to_str(), Some("--visuals" | "--lyrics")))
+    {
+        return true;
+    }
+    cfg!(debug_assertions)
+        && matches!(
+            std::env::var("WAVORA_DEV_VIEW").ok().as_deref(),
+            Some("lyrics" | "stage")
+        )
+}
+
+pub fn command_line_view() -> Option<View> {
+    dev_view_override()
 }
 
 /// Debug builds only: `WAVORA_DEV_VIEW=<route slug>` opens a view at launch,
@@ -114,9 +126,6 @@ fn dev_view_override() -> Option<View> {
         "albums" => Some(View::Albums),
         "favorites" => Some(View::Favorites),
         "playlists" => Some(View::Playlists),
-        "folders" => Some(View::Folders),
-        "lyrics" => Some(View::Lyrics),
-        "visuals" => Some(View::Visuals),
         "settings" => Some(View::Settings),
         _ => None,
     }

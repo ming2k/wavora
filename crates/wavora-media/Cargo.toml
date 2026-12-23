@@ -21,7 +21,7 @@ image.workspace = true
 notify = "8.2.0"
 quick-xml.workspace = true
 realfft.workspace = true
-rodio = { version = "0.22.2", default-features = false, features = ["symphonia-all"] }
+rodio = { version = "0.22.2", default-features = false, features = ["symphonia-aac", "symphonia-flac", "symphonia-isomp4", "symphonia-mp3", "symphonia-vorbis", "symphonia-wav"] }
 rusty-chromaprint.workspace = true
 serde_json.workspace = true
 symphonia.workspace = true
@@ -30,14 +30,8 @@ walkdir.workspace = true
 wavora-audio-analysis.workspace = true
 wavora-domain.workspace = true
 
-[lints.rust]
-unsafe_code = "deny"
-
-[lints.clippy]
-all = { level = "warn", priority = -1 }
-pedantic = { level = "warn", priority = -1 }
-module_name_repetitions = "allow"
-too_many_lines = "allow"
+[lints]
+workspace = true
 
 # Only used for the scan-worker priority demotion (nice + ioprio).
 [target.'cfg(unix)'.dependencies]

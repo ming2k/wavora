@@ -157,7 +157,7 @@ pub const VFX_PARTICLE_MAX_COUNT: u32 = 65_536;
 /// guaranteed `OPTICS_GFX_SHADER_PUSH_CONSTANT_BYTES` budget from
 /// `<optics/gfx/shader_abi.h>`).
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct VfxPushConstants {
     pub out_handle: u32,
     pub sampler_handle: u32,
@@ -183,9 +183,13 @@ pub struct VfxPushConstants {
     /// Bindless `@group(0) @binding(0)` sampled handle for the rasterized track
     /// metadata texture (`R` = title, `G` = artist, `B` = album, `A` = coverage).
     pub track_info_handle: u32,
+    /// Per-pass scale factor exposed as `i_resolution().w` (`render_scale` on
+    /// Pass 1, `display_scale` on `HiDPI` Pass 2/3) so multi-pass WGSL packs
+    /// share a single `uniforms_image` upload per frame without CPU-GPU stalls.
+    pub pass_scale: f32,
 }
 
-const _: () = assert!(std::mem::size_of::<VfxPushConstants>() == 72);
+const _: () = assert!(std::mem::size_of::<VfxPushConstants>() == 76);
 const _: () = assert!(
     std::mem::size_of::<VfxPushConstants>()
         <= optics_gfx::sys::OPTICS_GFX_SHADER_PUSH_CONSTANT_BYTES as usize

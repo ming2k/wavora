@@ -26,9 +26,10 @@ wavora ~/Music
 ```
 
 On first launch, Wavora scans the directory in the background at low CPU and
-I/O priority, extracts embedded metadata and album artwork into its local
-SQLite catalog (`library.sqlite3`), and watches the folder for live additions,
-renames, and deletions.
+I/O priority, extracts embedded metadata into its local SQLite catalog
+(`library.sqlite3`), caches 384 px content-addressed album artwork thumbnails
+under `$XDG_CACHE_HOME/wavora/artwork/`, and watches the folder for live
+additions, renames, and deletions.
 
 ## 2. Play a Track and Control Playback
 
@@ -39,15 +40,18 @@ Select any track in **Library** to begin playback. While playing:
 - Press `Up` or `Down` to adjust volume, or `m` to toggle mute.
 - Press `f` to toggle Favorite on the current track.
 - Press `[` or `]` (or click the speed control in the player bar) to cycle
-  pitch-preserving WSOLA playback speed (`0.5×` to `2×`).
+  playback speed (`0.5×` to `2×`, defaulting to pitch-preserving phase-vocoder
+  `Music` mode; `Speech` WSOLA and `Tape` varispeed modes are selectable in
+  **Settings → SFX**).
 
 ## 3. Open the Visual Stage
 
-Click the now-playing card in the player bar (or launch with `wavora --visuals`)
-to expand the full-bleed Visual Stage.
+Click the **Lyrics** button in the player bar, select **Stage** in the sidebar,
+or launch with `wavora --visuals` / `wavora --lyrics` to expand the full-bleed
+Visual Stage. (Clicking the now-playing card in the player bar opens the
+floating **Track Info** popover.)
 
-- Wavora ships with the built-in **Chroma Wave** GPU shader (and a lightweight
-  2D starfield fallback when GPU compute is unavailable).
+- Wavora ships with the built-in **Chroma Wave** GPU shader.
 - Open **Settings → VFX** to preview, select, and tune external GPU VFX packs
   or adjust render scale and audio conditioning.
 - Press `Esc` to exit fullscreen or return to the library shell.

@@ -698,7 +698,6 @@ fn response_analyzer_row(frame: &mut Frame, chart: Chart, live: Live, row: usize
 ///   to `frame.slider_with` (Optics sliders never intercept scroll wheel events).
 /// - Paints a tonal slot, flanking dB tick marks, center-out bipolar
 ///   accent glow, and a rounded-rectangular fader cap with etched center line.
-#[allow(clippy::too_many_arguments)]
 fn console_vertical_fader(
     frame: &mut Frame,
     slider_label: &str,
@@ -1401,15 +1400,9 @@ mod tests {
     #[test]
     fn rta_frame_lifecycle_deduplicates_marks_animating_and_resets_on_close() {
         let sandbox = tempfile::tempdir().expect("tempdir");
-        let store = wavora_app::PersistenceStore::at(
-            sandbox.path().join("config.toml"),
-            sandbox.path().join("state.toml"),
-            sandbox.path().join("user.toml"),
-        );
+        let store = wavora_app::PersistenceStore::in_dir(sandbox.path());
         let mut app = App::new(
             wavora_app::AppConfig::default(),
-            wavora_app::AppState::default(),
-            wavora_app::UserData::default(),
             store,
             &[],
             wavora_visuals::SharedVisualState::default(),

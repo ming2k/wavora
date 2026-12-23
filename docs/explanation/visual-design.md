@@ -17,16 +17,17 @@ in `[presentation]`. When a pack renders its own lyrics or cover (`custom` or
 `hidden`), the host suppresses the native counterpart so duplicate covers or
 lyric streams never appear.
 
-## Preview and fallback
+## Preview and recovery
 
 The **Settings → VFX** tab gives the renderer a bounded preview beside the
 controls. Both preview and playback use the same VFX manager and audio
 features. The renderer can reduce offscreen resolution while the UI text
 and controls stay at display resolution.
 
-Chroma Wave ships with the application. The independent canvas renderer
-can draw a starfield and a soft horizon when the GPU effect is unavailable.
-This keeps the stage usable without an installed pack.
+**Chroma Wave** ships built into the application so the stage works out of the
+box without external packs. When GPU compute is unavailable or an external pack
+fails to compile, the stage presents an explicit diagnostic banner with in-app
+recovery actions rather than falling back to a 2D renderer.
 
 See the [visual reference](../reference/visuals.md) for pack discovery,
 multi-pass pipeline details, configuration, and recovery.

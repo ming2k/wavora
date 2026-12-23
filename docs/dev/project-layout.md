@@ -12,25 +12,28 @@ src/
   cli.rs                  headless `library` and `playlist` CLI dispatcher
   lib.rs                  re-exports for workspace integration tests
 crates/
-  wavora-app              headless App state, config schema/migration, debounced persistence
+  wavora-app              headless App state, config schema, debounced persistence
   wavora-audio-analysis   backend-independent PCM spectrum, pitch, loudness, bands, transients
   wavora-domain           pure domain models: TrackId, PlaybackMode, PlaybackSpeed, TimeStretchMode, AudioEffects, EqualizerPreset, ArtworkThumbnail, LyricsDocument
   wavora-i18n             locale resolution and English / Simplified Chinese copy tables
   wavora-library          SQLite WAL catalog, epoch reconciliation, playlists, favorites, history, artwork_hash references
   wavora-media            file URIs, Symphonia decode, multi-mode stretcher (Music/Speech/Tape), real-time DSP (dsp.rs), GStreamer output, PipeWire/BlueZ5 latency tracking, scanner, notify watcher, Chromaprint, thumbnails, TTML loader
   wavora-ui               Optics host loop (runner), CAS disk/GPU artwork cache, page views & product widgets (ui/, ui/kit.rs), theme & design tokens (ui_widgets/)
-  wavora-visuals          unified GPU VFX pack runtime (vfx/), built-in Chroma Wave shader, minimal 2D canvas fallback, optics-gfx renderer
+  wavora-visuals          unified GPU VFX pack runtime (vfx/), built-in Chroma Wave shader, optics-gfx renderer
 tests/
   optics_pin.rs           enforces Optics release-tag and 9-package Cargo.lock parity (ADR-0005)
   playlist_cli.rs         end-to-end tests for headless library and playlist CLI commands
 assets/
+  brand/                  Bounce brand mark SVGs (full and small-size variants)
+  fonts/                  bundled UI/display font assets (`cormorant-garamond`)
   icons/                  outline and solid SVG icons (+ tools/icons/generate.py)
 examples/
   lyrics/                 CC0 audio and W3C TTML sidecar examples
 packaging/
-  io.github.ming2k.Wavora.desktop
-  io.github.ming2k.Wavora.metainfo.xml
-  io.github.ming2k.Wavora.svg
+  com.hihusky.wavora.desktop
+  com.hihusky.wavora.metainfo.xml
+  com.hihusky.wavora.svg
+  icons/hicolor/          pre-rendered PNG app icons (16x16–256x256)
 scripts/
   check-nfr-sync.sh       two-way guard between code constants and docs/reference/nonfunctional.md
   check-packaging-sync.sh guard between SUPPORTED_AUDIO_MIME_TYPES and .desktop MimeType=

@@ -1,5 +1,6 @@
 //! Visual-stage state: theme activation, layer normalization, the
-/// reveal animation, and the shared renderer state handle.
+//! reveal animation, and the shared renderer state handle.
+
 use super::*;
 
 impl App {
@@ -200,39 +201,7 @@ impl App {
         }
         if self.lyrics_sheet_open {
             self.close_lyrics_sheet();
-            return;
         }
-        if self.view != View::Visuals {
-            return;
-        }
-        self.view = View::Recent;
-        self.request_animation_frame();
-    }
-
-    /// Activates a bundled visual theme and syncs the persisted scene.
-    ///
-    /// The theme is the single user-facing control: subject effect, tuning,
-    /// and ambience all expand from it, so the stage always reads as one
-    /// authored set rather than two independently tuned layers.
-    pub fn apply_visual_theme(&mut self, theme: usize) {
-        let theme = theme % visual_themes().len();
-        if self.visual_stage.theme == theme {
-            return;
-        }
-        self.visual_stage.apply_theme(theme);
-        self.config.visual_stage = self.visual_stage.clone();
-        self.mark_persistence_dirty();
-        self.request_animation_frame();
-    }
-
-    pub fn apply_subject_layer(&mut self) {
-        self.visual_stage.subject = self.visual_stage.subject.normalized();
-        self.config
-            .visual_stage
-            .subject
-            .clone_from(&self.visual_stage.subject);
-        self.mark_persistence_dirty();
-        self.request_animation_frame();
     }
 
     pub fn set_visual_viewport(&self, viewport: Option<(f32, f32, f32, f32)>) {

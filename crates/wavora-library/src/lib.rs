@@ -940,28 +940,6 @@ impl Catalog {
         Ok(())
     }
 
-    /// Imports URI-based recent history once during the catalog migration.
-    /// Existing catalog history always wins over legacy JSON state.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the catalog cannot be updated.
-    pub fn import_recent_track(
-        &mut self,
-        track_id: TrackId,
-        legacy_rank: usize,
-    ) -> Result<(), CatalogError> {
-        let last_played_at_ms =
-            unix_time_ms().saturating_sub(i64::try_from(legacy_rank).unwrap_or(i64::MAX));
-        self.connection.execute(
-            "INSERT INTO playback_history (track_id, last_played_at_ms, play_count)
-             VALUES (?1, ?2, 0)
-             ON CONFLICT(track_id) DO NOTHING",
-            params![track_id.to_string(), last_played_at_ms],
-        )?;
-        Ok(())
-    }
-
     /// Loads recently played tracks, most recent first.
     ///
     /// # Errors
@@ -1491,46 +1469,6 @@ fn query_last_track_id(connection: &Connection) -> Result<Option<TrackId>, Catal
 
 fn migrate(connection: &Connection) -> Result<(), CatalogError> {
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version == 1 {
-        // In-place v1 -> v2 upgrade (ADR-0008): preserve tracks, playlists,
-        // favorites, and playback history while moving artwork thumbnails out
-        // of SQLite into `$XDG_CACHE_HOME`. Tracks that previously had an
-        // artwork entry have `modified_ns` invalidated so the next scan
-        // transparently backfills their 384px CAS thumbnail and raw-byte hash.
-        let has_track_artworks: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'track_artworks')",
-            [],
-            |row| row.get(0),
-        )?;
-        connection.execute_batch("BEGIN IMMEDIATE;")?;
-        let migration_result = (|| -> Result<(), rusqlite::Error> {
-            connection.execute_batch(
-                "ALTER TABLE tracks
-                     ADD COLUMN artwork_hash BLOB
-                     CHECK(artwork_hash IS NULL OR length(artwork_hash) = 32);",
-            )?;
-            if has_track_artworks {
-                connection.execute_batch(
-                    "UPDATE tracks
-                     SET modified_ns = -1
-                     WHERE id IN (SELECT track_id FROM track_artworks);",
-                )?;
-            }
-            connection.execute_batch(
-                "DROP TABLE IF EXISTS track_artworks;
-                 DROP TABLE IF EXISTS artworks;
-                 PRAGMA user_version = 2;
-                 COMMIT;",
-            )
-        })();
-        if let Err(error) = migration_result {
-            let _ = connection.execute_batch("ROLLBACK;");
-            return Err(error.into());
-        }
-        // Reclaim freed BLOB pages immediately so `library.sqlite3` shrinks on disk.
-        let _ = connection.execute_batch("VACUUM");
-        return Ok(());
-    }
     if version != 0 && version != SCHEMA_VERSION {
         return Err(CatalogError::UnsupportedSchema(version));
     }
@@ -2151,14 +2089,7 @@ fn normalize_positions(connection: &Connection, playlist_id: &str) -> Result<(),
 }
 
 fn create_private_directory(path: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(path)
+    wavora_domain::create_private_directory(path)
 }
 
 fn prepare_private_file(path: &Path) -> std::io::Result<()> {
@@ -2704,135 +2635,17 @@ mod tests {
         assert_eq!(version, 99);
     }
 
-    #[test]
-    fn migrates_v1_catalog_to_v2_preserving_playlists_and_history() {
-        let connection = Connection::open_in_memory().expect("connection");
-        let track_id = TrackId::new();
-        let playlist_id = PlaylistId::new();
-        let sig = [9_u8; 32];
-        let old_art_hash = [3_u8; 32];
-        connection
-            .execute_batch(
-                "CREATE TABLE tracks (
-                     id TEXT PRIMARY KEY NOT NULL,
-                     uri TEXT NOT NULL,
-                     path TEXT NOT NULL,
-                     title TEXT NOT NULL,
-                     artist TEXT NOT NULL,
-                     album TEXT NOT NULL,
-                     duration_ms INTEGER NOT NULL,
-                     codec TEXT NOT NULL,
-                     device INTEGER,
-                     inode INTEGER,
-                     size_bytes INTEGER NOT NULL,
-                     modified_ns INTEGER NOT NULL,
-                     audio_signature BLOB NOT NULL,
-                     acoustic_fingerprint_algorithm INTEGER,
-                     acoustic_fingerprint BLOB,
-                     available INTEGER NOT NULL,
-                     scan_epoch INTEGER NOT NULL DEFAULT 0,
-                     created_at_ms INTEGER NOT NULL,
-                     updated_at_ms INTEGER NOT NULL
-                 );
-                 CREATE TABLE playlists (
-                     id TEXT PRIMARY KEY NOT NULL,
-                     name TEXT NOT NULL,
-                     system_kind TEXT UNIQUE,
-                     created_at_ms INTEGER NOT NULL,
-                     updated_at_ms INTEGER NOT NULL
-                 );
-                 CREATE TABLE playlist_items (
-                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                     playlist_id TEXT NOT NULL,
-                     track_id TEXT NOT NULL,
-                     position INTEGER NOT NULL,
-                     added_at_ms INTEGER NOT NULL
-                 );
-                 CREATE TABLE playback_history (
-                     track_id TEXT PRIMARY KEY NOT NULL,
-                     last_played_at_ms INTEGER NOT NULL,
-                     play_count INTEGER NOT NULL
-                 );
-                 CREATE TABLE catalog_state (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
-                 CREATE TABLE artworks (hash BLOB PRIMARY KEY NOT NULL, mime_type TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, data BLOB NOT NULL);
-                 CREATE TABLE track_artworks (track_id TEXT PRIMARY KEY NOT NULL, artwork_hash BLOB NOT NULL);
-                 PRAGMA user_version = 1;",
-            )
-            .expect("create v1 schema");
-        connection
+    fn seed_history_at(catalog: &Catalog, track_id: TrackId, age_ms: i64) {
+        let last_played_at_ms = unix_time_ms().saturating_sub(age_ms);
+        catalog
+            .connection
             .execute(
-                "INSERT INTO tracks (id, uri, path, title, artist, album, duration_ms, codec, size_bytes, modified_ns, audio_signature, available, scan_epoch, created_at_ms, updated_at_ms)
-                 VALUES (?1, 'file:///music/a.flac', '/music/a.flac', 'A', 'Artist', 'Album', 120000, 'FLAC', 1024, 555, ?2, 1, 1, 100, 100)",
-                params![track_id.to_string(), sig.as_slice()],
+                "INSERT INTO playback_history (track_id, last_played_at_ms, play_count)
+                 VALUES (?1, ?2, 1)
+                 ON CONFLICT(track_id) DO UPDATE SET last_played_at_ms = excluded.last_played_at_ms",
+                params![track_id.to_string(), last_played_at_ms],
             )
-            .expect("insert v1 track");
-        connection
-            .execute(
-                "INSERT INTO artworks (hash, mime_type, width, height, data) VALUES (?1, 'image/jpeg', 64, 64, X'FFD8FFD9')",
-                params![old_art_hash.as_slice()],
-            )
-            .expect("insert v1 artwork");
-        connection
-            .execute(
-                "INSERT INTO track_artworks (track_id, artwork_hash) VALUES (?1, ?2)",
-                params![track_id.to_string(), old_art_hash.as_slice()],
-            )
-            .expect("insert v1 track_artwork");
-        connection
-            .execute(
-                "INSERT INTO playlists (id, name, system_kind, created_at_ms, updated_at_ms) VALUES (?1, 'My Mix', NULL, 100, 100)",
-                params![playlist_id.to_string()],
-            )
-            .expect("insert v1 playlist");
-        connection
-            .execute(
-                "INSERT INTO playlist_items (playlist_id, track_id, position, added_at_ms) VALUES (?1, ?2, 0, 100)",
-                params![playlist_id.to_string(), track_id.to_string()],
-            )
-            .expect("insert v1 playlist item");
-        connection
-            .execute(
-                "INSERT INTO playback_history (track_id, last_played_at_ms, play_count) VALUES (?1, 999, 7)",
-                params![track_id.to_string()],
-            )
-            .expect("insert v1 history");
-
-        migrate(&connection).expect("migrate v1 to v2");
-
-        let version: i64 = connection
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .expect("version");
-        assert_eq!(version, SCHEMA_VERSION);
-        let legacy_tables: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('artworks', 'track_artworks')",
-                [],
-                |row| row.get(0),
-            )
-            .expect("count legacy tables");
-        assert_eq!(legacy_tables, 0);
-
-        // User playlists, playback history, and tracks survive intact.
-        let modified_ns: i64 = connection
-            .query_row(
-                "SELECT modified_ns FROM tracks WHERE id = ?1",
-                params![track_id.to_string()],
-                |row| row.get(0),
-            )
-            .expect("track survived");
-        assert_eq!(modified_ns, -1);
-        let playlist_count: i64 = connection
-            .query_row("SELECT COUNT(*) FROM playlist_items", [], |row| row.get(0))
-            .expect("playlist survived");
-        assert_eq!(playlist_count, 1);
-        let play_count: i64 = connection
-            .query_row(
-                "SELECT play_count FROM playback_history WHERE track_id = ?1",
-                params![track_id.to_string()],
-                |row| row.get(0),
-            )
-            .expect("history survived");
-        assert_eq!(play_count, 7);
+            .expect("seed history");
     }
 
     #[test]
@@ -2847,15 +2660,9 @@ mod tests {
         let newest = catalog
             .reconcile(&scanned(Path::new("/music/newest.flac"), "Newest", 33))
             .expect("newest track");
-        catalog
-            .import_recent_track(oldest.id, 2_000)
-            .expect("oldest import");
-        catalog
-            .import_recent_track(middle.id, 1_000)
-            .expect("middle import");
-        catalog
-            .import_recent_track(newest.id, 0)
-            .expect("newest import");
+        seed_history_at(&catalog, oldest.id, 2_000);
+        seed_history_at(&catalog, middle.id, 1_000);
+        seed_history_at(&catalog, newest.id, 0);
 
         let recent = catalog.recent_tracks(100).expect("recent tracks");
         assert_eq!(recent.len(), 3);
@@ -2883,15 +2690,9 @@ mod tests {
             .reconcile(&scanned(Path::new("/music/dropped.flac"), "Dropped", 42))
             .expect("dropped track");
         catalog.finish_scan().expect("finish initial scan");
-        catalog
-            .import_recent_track(kept.id, 1_000)
-            .expect("kept import");
-        catalog
-            .import_recent_track(fresh.id, 500)
-            .expect("fresh import");
-        catalog
-            .import_recent_track(dropped.id, 0)
-            .expect("dropped import");
+        seed_history_at(&catalog, kept.id, 1_000);
+        seed_history_at(&catalog, fresh.id, 500);
+        seed_history_at(&catalog, dropped.id, 0);
 
         catalog.begin_scan(Path::new("/music"));
         catalog
