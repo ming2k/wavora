@@ -29,7 +29,7 @@ history, and session recovery are keyed on durable track identities.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `version` | `u32` | `10` | Configuration schema version |
+| `version` | `u32` | `11` | Configuration schema version |
 | `library_roots` | `PathBuf[]` | `[]` | Scanned music directories (seeded once from `XDG_MUSIC_DIR` on first launch) |
 | `default_music_root_seeded` | `bool` | `false` | Records whether first-launch default music directory discovery has run |
 | `volume` | `f32` | `0.72` | Range `0.0`–`1.0` |
@@ -40,7 +40,7 @@ history, and session recovery are keyed on durable track identities.
 | `appearance` | `enum` | `system` | `system`, `light` or `dark` |
 | `playback_speed` | `enum` | `normal` | `half`, `three-quarters`, `normal`, `one-and-quarter`, `one-and-half`, `double` |
 | `time_stretch_mode` | `enum` | `music` | `music` (phase vocoder) \| `speech` (WSOLA) \| `tape` (varispeed) |
-| `audio_effects` | `object` | Bypassed flat EQ | Master enable switch, 10-band equalizer (`preset`, `preamp_db`, `bands_db`), `stereo_width` (`0.0`–`2.0`), and soft-knee `limiter` |
+| `audio_effects` | `object` | Bypassed flat EQ | Master enable switch, 15-band equalizer (`preset`, `preamp_db`, `bands_db`), `stereo_width` (`0.0`–`2.0`), and soft-knee `limiter` |
 | `av_sync_offset_ms` | `i32` | `0` | Manual A/V & lyric sync calibration offset in milliseconds (`-400`–`600`) |
 | `vfx` | `object` | Built-in shader | `active_pack_id`, `render_scale`, `smoothing`, `spectrum_tilt`, `spectrum_spatial_smooth`, `onset_sensitivity`, and per-pack `pack_params` |
 | `visual_stage` | `object` | (See below) | Audio-reactive stage settings |
@@ -100,6 +100,18 @@ variables in priority order: `LC_ALL`, `LC_MESSAGES`, `LANGUAGE`, and `LANG`.
 The default is `list`. Existing configurations that predate this field receive
 that default during normalization. Changing the selector in the interface
 updates the preference automatically.
+
+## Equalizer migration
+
+Version 11 saves 15 gains in ascending frequency order. Older 10-element
+arrays are interpolated in dB on the logarithmic frequency axis. The lowest
+saved gain extends to 25 Hz. Custom status and saved preamp values survive
+migration. Reapplying a factory preset selects its updated headroom trim.
+
+The new filter bank uses two-thirds-octave peaking filters throughout,
+including the two end bands that previously used shelves. Migrated controls
+preserve the shape of the settings. The resulting sound can change near
+the ends of the spectrum and where neighboring filters overlap.
 
 ## Visual stage
 

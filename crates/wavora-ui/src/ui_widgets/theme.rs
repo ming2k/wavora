@@ -497,52 +497,47 @@ impl Palette {
         }
     }
 
-    /// Soft atmospheric halo painted beneath the active frequency response curve.
+    /// Row luminance encodes relative energy. Coverage softens the top
+    /// segment without lighting empty cells or changing hue on transients.
     #[must_use]
-    pub fn console_curve_glow(&self, enabled: bool) -> Color {
-        if !enabled {
-            return Color::TRANSPARENT;
-        }
-        self.accent.with_alpha(match self.appearance {
-            Appearance::Light => 36,
-            Appearance::Dark => 52,
-        })
+    pub fn console_segment(
+        &self,
+        enabled: bool,
+        energy: f32,
+        coverage: f32,
+        focus: f32,
+        emphasis: f32,
+    ) -> Color {
+        let peak = match self.appearance {
+            Appearance::Light => 156.0,
+            Appearance::Dark => 110.0,
+        };
+        let alpha = (24.0 + (peak - 24.0) * energy)
+            * coverage
+            * (1.0 - 0.25 * focus + 0.55 * emphasis)
+            * if enabled { 1.0 } else { 0.5 };
+        self.console_curve_core(enabled)
+            .with_alpha(alpha.round() as u8)
     }
 
-    /// Upper (curve-adjacent) translucent area fill between the curve and `0 dB`.
     #[must_use]
-    pub fn console_curve_fill_near(&self, enabled: bool) -> Color {
-        if !enabled {
-            return self.text_tertiary.with_alpha(20);
-        }
-        self.accent.with_alpha(match self.appearance {
-            Appearance::Light => 40,
-            Appearance::Dark => 48,
-        })
+    pub fn console_gain_fill(&self, enabled: bool, distance: f32) -> Color {
+        let color = self.console_curve_core(enabled);
+        color
+            .with_alpha(10)
+            .lerp(color.with_alpha(if enabled { 48 } else { 20 }), distance)
     }
 
-    /// Lower (datum-adjacent) translucent area fill fading toward the `0 dB` baseline.
     #[must_use]
-    pub fn console_curve_fill_far(&self, enabled: bool) -> Color {
-        if !enabled {
-            return self.text_tertiary.with_alpha(8);
-        }
-        self.accent.with_alpha(match self.appearance {
-            Appearance::Light => 12,
-            Appearance::Dark => 14,
-        })
+    pub fn console_guide(&self, enabled: bool, emphasis: f32) -> Color {
+        self.console_grid()
+            .lerp(self.console_curve_core(enabled).with_alpha(110), emphasis)
     }
 
-    /// Ambient live real-time audio spectrum (RTA) bar fill behind the EQ curve.
     #[must_use]
-    pub fn console_rta_bar(&self, enabled: bool) -> Color {
-        if !enabled {
-            return self.text_tertiary.with_alpha(18);
-        }
-        self.accent.with_alpha(match self.appearance {
-            Appearance::Light => 26,
-            Appearance::Dark => 30,
-        })
+    pub fn console_node_halo(&self, enabled: bool, emphasis: f32) -> Color {
+        let color = self.console_curve_core(enabled);
+        color.with_alpha(0).lerp(color.with_alpha(48), emphasis)
     }
 
     /// Thin tracks need a stronger step from the card than full-size controls.
@@ -626,18 +621,6 @@ impl Palette {
         self.accent.with_alpha(match self.appearance {
             Appearance::Light => 56,
             Appearance::Dark => 68,
-        })
-    }
-
-    /// Mid-stop translucent area fill between the response curve and `0 dB`.
-    #[must_use]
-    pub fn console_curve_fill_mid(&self, enabled: bool) -> Color {
-        if !enabled {
-            return self.text_tertiary.with_alpha(13);
-        }
-        self.accent.with_alpha(match self.appearance {
-            Appearance::Light => 24,
-            Appearance::Dark => 28,
         })
     }
 

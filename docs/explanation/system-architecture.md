@@ -42,7 +42,7 @@ floating-point PCM so supported formats never depend on system GStreamer codec
 plugins. Decoded PCM passes through the selectable time-stretcher
 (`wavora-media::stretcher`: Music phase vocoder, Speech WSOLA, or Tape
 varispeed; zero-copy passthrough at `1.0×`) and real-time DSP effects chain
-(`wavora-media::dsp`: 10-band equalizer, stereo width, and soft-knee limiter),
+(`wavora-media::dsp`: 15-band equalizer, stereo width, and soft-knee limiter),
 then branches to:
 
 1. **Audio analysis** (`wavora-audio-analysis`), extracting 32-band spectrum,

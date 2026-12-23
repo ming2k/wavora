@@ -1041,6 +1041,7 @@ mod tests {
                     spectral_flux: 0.14,
                     onset: 0.58,
                     spectrum,
+                    ..AudioFeatures::default()
                 },
                 preset,
                 transition: 0.0,

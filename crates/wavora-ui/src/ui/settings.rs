@@ -223,11 +223,12 @@ fn sfx_settings(
         if compact {
             equalizer::sfx_equalizer_actions(frame, app_icons, &effects, language, &mut mutations);
         }
-        let rta_bars = equalizer::sample_console_spectrum(app);
+        let spectrum = equalizer::sample_console_spectrum(app);
         equalizer::sfx_equalizer_body(
             frame,
             &effects,
-            &rta_bars,
+            &spectrum,
+            app.analysis_sample_rate(),
             inner_width,
             language,
             &mut mutations,

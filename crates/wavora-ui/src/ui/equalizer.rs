@@ -1,8 +1,10 @@
 //! Studio console audio effects (SFX): live frequency response analyzer with
-//! ambient RTA spectrum backdrop, 10-band bipolar console faders, lightweight
+//! ambient RTA spectrum backdrop, 15-band bipolar console faders, lightweight
 //! preset rail, and precision preamp / stereo-width / limiter controls.
 //!
 //! Rendered inside the dedicated Settings → SFX page ([`sfx_equalizer_body`], etc.).
+
+mod analyzer;
 
 use std::cell::RefCell;
 use std::time::Instant;
@@ -13,30 +15,20 @@ use super::kit::{
 };
 use super::*;
 use crate::ui_widgets::Palette;
-use optics_gfx::{CornerRadii as GfxCornerRadii, DisplayList, Encoder};
+use crate::ui_widgets::tokens::analyzer::HEIGHT as GRAPH_HEIGHT;
+use analyzer::{Chart, Live};
 use optics_ui::SliderOpts;
 use wavora_domain::{
     AudioEffects, DEFAULT_STEREO_WIDTH, EQ_BAND_COUNT, EQ_BAND_FREQUENCIES, EQ_BAND_LABELS,
     EQ_MAX_GAIN_DB, EQ_MIN_GAIN_DB, EqualizerPreset, EqualizerSettings, MAX_STEREO_WIDTH,
     MIN_STEREO_WIDTH,
 };
-use wavora_media::DspChain;
+use wavora_media::ANALYZER_BANDS;
 
 const FADER_HEIGHT: f32 = 148.0;
-const BAND_COL_GAP: f32 = space::XXS;
 const SCALE_RAIL_WIDTH: f32 = 24.0;
 
-const GRAPH_HEIGHT: f32 = 112.0;
-const CURVE_SAMPLES: usize = 128;
-const RTA_BAR_COUNT: usize = 32;
-const GRAPH_VIEWPORT_ID: &str = "eq-settings-graph";
-
-const RESPONSE_SAMPLE_RATE: u32 = 48_000;
-/// Exact half-octave below 31.25 Hz (`31.25 / sqrt(2)`) and half-octave above
-/// 16 kHz (`16000 * sqrt(2)`) so every octave band `k` lands at `(k + 0.5) / 10`
-/// — aligning each vertical octave guide straight down into its fader groove.
-const RESPONSE_MIN_HZ: f32 = 22.097_088;
-const RESPONSE_MAX_HZ: f32 = 22_627.416;
+const GRAPH_VIEWPORT_IDS: [&str; 2] = ["eq-settings-graph", "eq-settings-graph-high"];
 
 const GAIN_STEP_DB: f32 = 0.5;
 const STEREO_WIDTH_STEP: f32 = 0.05;
@@ -47,7 +39,7 @@ const STEREO_WIDTH_STEP: f32 = 0.05;
 
 #[derive(Clone, Copy)]
 struct ConsoleSpectrumState {
-    bars: [f32; RTA_BAR_COUNT],
+    levels: [f32; ANALYZER_BANDS],
     last_tick: Option<Instant>,
     sampled_this_frame: bool,
 }
@@ -55,7 +47,7 @@ struct ConsoleSpectrumState {
 impl Default for ConsoleSpectrumState {
     fn default() -> Self {
         Self {
-            bars: [0.0; RTA_BAR_COUNT],
+            levels: [0.0; ANALYZER_BANDS],
             last_tick: None,
             sampled_this_frame: false,
         }
@@ -63,43 +55,47 @@ impl Default for ConsoleSpectrumState {
 }
 
 impl ConsoleSpectrumState {
-    /// Steps the 32-band RTA envelope with fast attack and smooth release.
+    /// Steps the RTA envelope with fast attack and smooth release.
     /// Returns `(still_animating, changed_this_frame)` so callers can keep
-    /// streaming while bars move and still present the final settling frame
+    /// streaming while levels move and still present the final settling frame
     /// that erases the last decaying sliver to zero.
-    fn step(&mut self, spectrum: &[f32], is_playing: bool, now: Instant) -> (bool, bool) {
+    fn step(
+        &mut self,
+        spectrum: &[f32; ANALYZER_BANDS],
+        is_playing: bool,
+        now: Instant,
+    ) -> (bool, bool) {
         let dt = self
             .last_tick
             .map_or(1.0 / 60.0, |prev| {
                 now.saturating_duration_since(prev).as_secs_f32()
             })
-            .clamp(1.0 / 240.0, 0.1);
+            .min(1.0);
         self.last_tick = Some(now);
 
-        let attack = 1.0 - (-dt * 20.0).exp();
-        let release = 1.0 - (-dt * 6.5).exp();
+        // Time constants in seconds. Paused playback falls below the visible
+        // threshold in ~500 ms even from full scale.
+        let attack = 1.0 - (-dt / 0.050).exp();
+        let release = 1.0 - (-dt / if is_playing { 0.280 } else { 0.090 }).exp();
         let mut active = false;
         let mut changed = false;
 
-        for (i, bar) in self.bars.iter_mut().enumerate() {
-            let prev = *bar;
-            let target = if is_playing && !spectrum.is_empty() {
-                let idx = (i * spectrum.len()) / RTA_BAR_COUNT;
-                let raw = spectrum.get(idx).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-                // Gentle perceptual curve so quiet passages still breathe softly.
-                raw.powf(0.82)
+        for (level, &raw) in self.levels.iter_mut().zip(spectrum) {
+            let prev = *level;
+            let target = if is_playing && raw.is_finite() {
+                raw.clamp(0.0, 1.0).powf(0.82)
             } else {
                 0.0
             };
-            let rate = if target >= *bar { attack } else { release };
-            *bar += (target - *bar) * rate;
-            if *bar < 0.004 && target == 0.0 {
-                *bar = 0.0;
+            let rate = if target >= *level { attack } else { release };
+            *level += (target - *level) * rate;
+            if *level <= 0.004 && target <= 0.004 {
+                *level = 0.0;
             }
-            if (*bar - prev).abs() > f32::EPSILON {
+            if (*level - prev).abs() > f32::EPSILON {
                 changed = true;
             }
-            if *bar > 0.004 || target > 0.004 {
+            if *level > 0.004 || target > 0.004 {
                 active = true;
             }
         }
@@ -110,17 +106,11 @@ impl ConsoleSpectrumState {
 thread_local! {
     static CONSOLE_SPECTRUM: RefCell<ConsoleSpectrumState> =
         RefCell::new(ConsoleSpectrumState::default());
-    static RESPONSE_CACHE: RefCell<Option<CachedResponseList>> = const { RefCell::new(None) };
+    static RESPONSE_CACHE: RefCell<[Option<analyzer::CachedChart>; 2]> = const { RefCell::new([None,None]) };
     /// Retained per-band hover/drag emphasis captured directly from each
     /// fader's real `Response` (avoids any ID-hash mismatch with `frame.motion`).
     static BAND_EMPHASIS: RefCell<[f32; EQ_BAND_COUNT]> =
         const { RefCell::new([0.0; EQ_BAND_COUNT]) };
-}
-
-struct CachedResponseList {
-    fingerprint: u64,
-    revision: u64,
-    list: DisplayList,
 }
 
 /// Deferred mutations collected during an SFX UI pass and applied to [`App`].
@@ -173,54 +163,56 @@ pub(super) fn begin_frame() {
     });
 }
 
-/// Clears retained RTA bar envelopes whenever Settings → SFX was not rendered
+/// Clears retained RTA envelopes whenever Settings → SFX was not rendered
 /// this frame so returning later starts cleanly from zero instead of flashing
-/// stale phantom bars.
+/// stale phantom levels.
 pub(super) fn end_frame() {
     CONSOLE_SPECTRUM.with_borrow_mut(|state| {
         if !state.sampled_this_frame {
-            state.bars = [0.0; RTA_BAR_COUNT];
+            state.levels = [0.0; ANALYZER_BANDS];
             state.last_tick = None;
+            BAND_EMPHASIS.with_borrow_mut(|arr| arr.fill(0.0));
         }
     });
 }
 
 /// Advances the ambient console RTA spectrum from live audio features and
-/// marks UI animation pending while bars are active or decaying.
+/// marks UI animation pending while levels are active or decaying.
 ///
 /// Deduplicated per UI frame so multiple reads in one build never double-step
 /// the ballistics.
-pub(super) fn sample_console_spectrum(app: &mut App) -> [f32; RTA_BAR_COUNT] {
+pub(super) fn sample_console_spectrum(app: &mut App) -> [f32; ANALYZER_BANDS] {
     let is_playing = app.playback_state.is_playing();
     let features = app.live_audio_features();
     let now = Instant::now();
-    let (bars, animating, changed) = CONSOLE_SPECTRUM.with_borrow_mut(|state| {
+    let (levels, animating, changed) = CONSOLE_SPECTRUM.with_borrow_mut(|state| {
         if state.sampled_this_frame {
-            return (state.bars, false, false);
+            return (state.levels, false, false);
         }
         state.sampled_this_frame = true;
-        let (anim, dirty) = state.step(&features.spectrum, is_playing, now);
-        (state.bars, anim, dirty)
+        let (anim, dirty) = state.step(&features.analyzer_levels(), is_playing, now);
+        (state.levels, anim, dirty)
     });
     if animating {
         kit::mark_animation_pending();
     } else if changed {
         kit::mark_frame_dirty();
     }
-    bars
+    levels
 }
 
 // ---------------------------------------------------------------------------
 // Settings → SFX page components
 // ---------------------------------------------------------------------------
 
-/// Renders the studio 10-band equalizer console (lightweight preset rail +
-/// live frequency response analyzer + 10-band bipolar fader bank) inside the
+/// Renders the studio 15-band equalizer console (lightweight preset rail +
+/// live frequency response analyzer + 15-band bipolar fader bank) inside the
 /// Settings → SFX card.
 pub(super) fn sfx_equalizer_body(
     frame: &mut Frame,
     effects: &AudioEffects,
-    rta_bars: &[f32; RTA_BAR_COUNT],
+    spectrum: &[f32; ANALYZER_BANDS],
+    sample_rate: u32,
     inner_width: f32,
     language: Language,
     mutations: &mut EffectsMutation,
@@ -232,7 +224,8 @@ pub(super) fn sfx_equalizer_body(
         frame,
         &effects.equalizer,
         effects.enabled,
-        rta_bars,
+        spectrum,
+        sample_rate,
         deck_inner_w,
         language,
         mutations,
@@ -480,14 +473,15 @@ fn preset_chip(frame: &mut Frame, id: &str, label: &str, selected: bool) -> bool
 }
 
 // ---------------------------------------------------------------------------
-// Unified Console Deck (Frequency Response Analyzer + 10-Band Fader Bank)
+// Unified Console Deck (Frequency Response Analyzer + 15-Band Fader Bank)
 // ---------------------------------------------------------------------------
 
 fn console_deck(
     frame: &mut Frame,
     eq: &EqualizerSettings,
     enabled: bool,
-    rta_bars: &[f32; RTA_BAR_COUNT],
+    spectrum: &[f32; ANALYZER_BANDS],
+    sample_rate: u32,
     deck_inner_w: f32,
     language: Language,
     mutations: &mut EffectsMutation,
@@ -495,16 +489,8 @@ fn console_deck(
     let p = palette();
 
     // Read last-frame per-band hover/drag emphasis captured directly from each
-    // fader's real `Response` so the analyzer highlights the active octave node.
+    // fader's real `Response` so the analyzer highlights the active band node.
     let prev_emphasis = BAND_EMPHASIS.with_borrow(|arr| *arr);
-    let mut active_band: Option<usize> = None;
-    let mut best_emphasis = 0.08_f32;
-    for (band, &emph) in prev_emphasis.iter().enumerate() {
-        if emph > best_emphasis {
-            best_emphasis = emph;
-            active_band = Some(band);
-        }
-    }
     let mut next_emphasis = [0.0_f32; EQ_BAND_COUNT];
 
     frame
@@ -525,33 +511,54 @@ fn console_deck(
 
             // Top analyzer window: dB scale rail + smooth vector response graph.
             let graph_w = (deck_inner_w - SCALE_RAIL_WIDTH - space::XS).max(160.0);
-            response_analyzer_row(frame, &visual_eq, enabled, rta_bars, active_band, graph_w);
+            let strips = if graph_w
+                < crate::ui_widgets::tokens::analyzer::STRIP_MIN * EQ_BAND_COUNT as f32
+            {
+                EQ_BAND_COUNT.div_ceil(2)
+            } else {
+                EQ_BAND_COUNT
+            };
+            for (row, first) in (0..EQ_BAND_COUNT).step_by(strips).enumerate() {
+                let end = (first + strips).min(EQ_BAND_COUNT);
+                let chart = Chart {
+                    eq: visual_eq,
+                    enabled,
+                    width: graph_w,
+                    first,
+                    count: end - first,
+                    sample_rate: if sample_rate == 0 {
+                        48_000
+                    } else {
+                        sample_rate
+                    },
+                    palette: p,
+                };
+                let live = Live {
+                    levels: *spectrum,
+                    emphasis: prev_emphasis,
+                };
+                response_analyzer_row(frame, chart, live, row);
 
-            // Bottom 10-band mixing console channel strips, left-aligned with
-            // the analyzer via a matching scale rail (`dB / 0 / Hz`) so every
-            // octave guide drops directly into its fader groove.
-            frame.row().gap(space::XS).items_center().show(|frame| {
-                frame
-                    .column()
-                    .width(SCALE_RAIL_WIDTH)
-                    .height(FADER_HEIGHT + 40.0)
-                    .padding_xy(0.0, space::XS)
-                    .cross(Align::End)
-                    .show(|frame| {
-                        kit::text(frame, "dB", type_scale::MICRO, p.text_tertiary);
-                        kit::fill(frame);
-                        kit::text(frame, "0", type_scale::MICRO, p.text_tertiary);
-                        kit::fill(frame);
-                        kit::text(frame, "Hz", type_scale::MICRO, p.text_tertiary);
-                    });
+                // Bottom 15-band mixing console channel strips, left-aligned with
+                // the analyzer via a matching scale rail (`dB / 0 / Hz`) so every
+                // band guide drops directly into its fader groove.
+                frame.row().gap(space::XS).items_center().show(|frame| {
+                    frame
+                        .column()
+                        .width(SCALE_RAIL_WIDTH)
+                        .height(FADER_HEIGHT + 40.0)
+                        .padding_xy(0.0, space::XS)
+                        .cross(Align::End)
+                        .show(|frame| {
+                            kit::text(frame, "dB", type_scale::MICRO, p.text_tertiary);
+                            kit::fill(frame);
+                            kit::text(frame, "0", type_scale::MICRO, p.text_tertiary);
+                            kit::fill(frame);
+                            kit::text(frame, "Hz", type_scale::MICRO, p.text_tertiary);
+                        });
 
-                frame
-                    .row()
-                    .flex(1.0)
-                    .gap(BAND_COL_GAP)
-                    .items_center()
-                    .show(|frame| {
-                        for band in 0..EQ_BAND_COUNT {
+                    frame.row().flex(1.0).gap(0.0).items_center().show(|frame| {
+                        for band in first..end {
                             let mut gain = eq.bands_db[band];
                             let freq_label = EQ_BAND_LABELS[band];
                             let gain_text = format_gain_short(gain);
@@ -566,8 +573,8 @@ fn console_deck(
                             } else {
                                 p.text_tertiary.with_alpha(150)
                             };
-                            let freq_color = if emphasis > 0.15 {
-                                p.text
+                            let freq_color = if enabled && emphasis > 0.15 {
+                                p.accent_ink
                             } else {
                                 p.text_secondary
                             };
@@ -613,27 +620,29 @@ fn console_deck(
                                 });
                         }
                     });
-            });
+                });
+            }
         });
 
-    BAND_EMPHASIS.with_borrow_mut(|arr| {
-        *arr = next_emphasis;
-    });
+    // Faders are laid out after the analyzer. Present the final focus
+    // transition even when playback is paused and no other animation runs.
+    if prev_emphasis
+        .iter()
+        .zip(next_emphasis)
+        .any(|(old, new)| (old - new).abs() > f32::EPSILON)
+    {
+        BAND_EMPHASIS.set(next_emphasis);
+        kit::mark_animation_pending();
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Frequency Response & Live RTA Vector Analyzer
 // ---------------------------------------------------------------------------
 
-fn response_analyzer_row(
-    frame: &mut Frame,
-    eq: &EqualizerSettings,
-    enabled: bool,
-    rta_bars: &[f32; RTA_BAR_COUNT],
-    active_band: Option<usize>,
-    graph_w: f32,
-) {
-    let p = palette();
+fn response_analyzer_row(frame: &mut Frame, chart: Chart, live: Live, row: usize) {
+    let p = chart.palette;
+    let graph_w = chart.width;
     frame.row().gap(space::XS).items_center().show(|frame| {
         // Left quantitative dB scale rail (+12 / 0 / -12).
         frame
@@ -651,41 +660,17 @@ fn response_analyzer_row(
             });
 
         // Vector DisplayList viewport (cached & retained in thread-local storage).
-        let fp = response_fingerprint(
-            eq,
-            enabled,
-            rta_bars,
-            active_band,
-            graph_w,
-            GRAPH_HEIGHT,
-            &p,
-        );
-        RESPONSE_CACHE.with_borrow_mut(|cache| {
-            let needs_rebuild = cache.as_ref().is_none_or(|entry| entry.fingerprint != fp);
-            if needs_rebuild
-                && let Ok(list) = build_response_display_list(
-                    eq,
-                    enabled,
-                    rta_bars,
-                    active_band,
-                    graph_w,
-                    GRAPH_HEIGHT,
-                    CURVE_SAMPLES,
-                    &p,
-                )
-            {
-                let next_rev = cache.as_ref().map_or(1, |e| e.revision.wrapping_add(1));
-                *cache = Some(CachedResponseList {
-                    fingerprint: fp,
-                    revision: next_rev,
-                    list,
-                });
-                kit::mark_frame_dirty();
+        RESPONSE_CACHE.with_borrow_mut(|caches| {
+            let cache = &mut caches[row];
+            match analyzer::update(cache, chart, live) {
+                Ok(true) => kit::mark_frame_dirty(),
+                Ok(false) => {}
+                // Never display a stale gain curve if recording fails.
+                Err(_) => *cache = None,
             }
-
             if let Some(entry) = cache.as_ref() {
                 frame
-                    .viewport(GRAPH_VIEWPORT_ID, Some(&entry.list), entry.revision)
+                    .viewport(GRAPH_VIEWPORT_IDS[row], Some(&entry.list), entry.revision)
                     .width(graph_w)
                     .height(GRAPH_HEIGHT)
                     .bg(p.console_display())
@@ -702,259 +687,6 @@ fn response_analyzer_row(
             }
         });
     });
-}
-
-fn response_fingerprint(
-    eq: &EqualizerSettings,
-    enabled: bool,
-    rta_bars: &[f32; RTA_BAR_COUNT],
-    active_band: Option<usize>,
-    width: f32,
-    height: f32,
-    p: &Palette,
-) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut mix = |v: u64| {
-        h ^= v;
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    };
-    mix(u64::from(enabled));
-    mix(active_band.map_or(u64::MAX, |b| b as u64));
-    mix(u64::from((width * 2.0).round() as u32));
-    mix(u64::from((height * 2.0).round() as u32));
-    mix(u64::from(p.console_display().raw()));
-    mix(u64::from(p.console_curve_core(enabled).raw()));
-    for &gain in &eq.bands_db {
-        mix(u64::from((gain * 20.0).round() as i32 as u32));
-    }
-    // Quantize RTA bars to 1/128 steps so micro-jitter doesn't churn when idle.
-    for &bar in rta_bars {
-        mix(u64::from((bar.clamp(0.0, 1.0) * 128.0).round() as u32));
-    }
-    h
-}
-
-/// Records the studio frequency response analyzer into an `optics_gfx::DisplayList`:
-/// - Horizontal dB grid (`+12 / +6 / 0 / -6 / -12`) & vertical octave guides
-/// - Ambient live RTA spectrum backdrop
-/// - Two-stop translucent curve-to-zero area wash
-/// - Soft atmospheric glow halo + crisp anti-aliased continuous curve
-/// - 10 interactive band nodes aligned with octave frequencies
-#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
-fn build_response_display_list(
-    eq: &EqualizerSettings,
-    enabled: bool,
-    rta_bars: &[f32; RTA_BAR_COUNT],
-    active_band: Option<usize>,
-    width: f32,
-    height: f32,
-    curve_samples: usize,
-    p: &Palette,
-) -> Result<DisplayList, optics_gfx::Error> {
-    let mut enc = Encoder::new()?;
-    // Zero horizontal inset so each octave band `k` (`31.25 * 2^k`) lands at
-    // `(k + 0.5) / 10 * width`, dropping straight into fader `k` below.
-    let pad_x = 0.0_f32;
-    let pad_y = 12.0_f32;
-    let plot_w = width.max(16.0);
-    let plot_h = (height - pad_y * 2.0).max(16.0);
-    let zero_y = pad_y + plot_h * 0.5;
-    let half_plot_h = plot_h * 0.5;
-    let log_ratio = (RESPONSE_MAX_HZ / RESPONSE_MIN_HZ).ln();
-
-    let freq_to_x = |freq: f32| -> f32 {
-        let t = ((freq / RESPONSE_MIN_HZ).ln() / log_ratio).clamp(0.0, 1.0);
-        pad_x + t * plot_w
-    };
-    let db_to_y = |db: f32| -> f32 {
-        let norm = (db / EQ_MAX_GAIN_DB).clamp(-1.0, 1.0);
-        zero_y - norm * half_plot_h
-    };
-
-    // 1. Horizontal reference grid (+12, +6, 0 dB datum, -6, -12).
-    let grid_color = p.console_grid().raw();
-    let zero_color = p.console_zero_line().raw();
-    for db in [-12.0_f32, -6.0, 6.0, 12.0] {
-        let y = db_to_y(db).round();
-        enc.fill_rect(pad_x, y, plot_w, 1.0, grid_color);
-    }
-    enc.fill_rect(pad_x, zero_y.round(), plot_w, 1.0, zero_color);
-
-    // Subtle vertical octave guides (highlighting hovered/dragged band).
-    let active_guide_color = p.accent.with_alpha(if enabled { 58 } else { 28 }).raw();
-    for (band, &freq) in EQ_BAND_FREQUENCIES.iter().enumerate() {
-        let x = freq_to_x(freq).round();
-        let color = if active_band == Some(band) {
-            active_guide_color
-        } else {
-            grid_color
-        };
-        enc.fill_rect(x, pad_y, 1.0, plot_h, color);
-    }
-
-    // 2. Ambient live RTA spectrum backdrop.
-    let rta_color = p.console_rta_bar(enabled).raw();
-    let bar_gap = 2.0_f32;
-    let bar_w = ((plot_w - bar_gap * (RTA_BAR_COUNT as f32 - 1.0)) / RTA_BAR_COUNT as f32).max(1.5);
-    let max_bar_h = plot_h * 0.78;
-    for (i, &level) in rta_bars.iter().enumerate() {
-        if level <= 0.005 {
-            continue;
-        }
-        let bar_h = (level * max_bar_h).clamp(2.0, max_bar_h);
-        let bar_x = pad_x + i as f32 * (bar_w + bar_gap);
-        let bar_y = height - pad_y * 0.5 - bar_h;
-        let bar_r = (bar_w * 0.5).min(bar_h * 0.5);
-        enc.fill_rrect(
-            bar_x,
-            bar_y,
-            bar_w,
-            bar_h,
-            GfxCornerRadii::uniform(bar_r),
-            0.0,
-            rta_color,
-        );
-    }
-
-    // 3. Sample the composite biquad frequency response curve.
-    let samples = curve_samples.max(16);
-    let mut points = Vec::with_capacity(samples);
-    for i in 0..samples {
-        let t = i as f32 / (samples - 1) as f32;
-        let freq = RESPONSE_MIN_HZ * (log_ratio * t).exp();
-        let db = DspChain::magnitude_response_db(freq, RESPONSE_SAMPLE_RATE, eq)
-            .clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
-        points.push((pad_x + t * plot_w, db_to_y(db)));
-    }
-
-    // 4. Three-stop translucent area wash between curve and 0 dB datum.
-    let fill_near = p.console_curve_fill_near(enabled).raw();
-    let fill_mid = p.console_curve_fill_mid(enabled).raw();
-    let fill_far = p.console_curve_fill_far(enabled).raw();
-    let col_w = (plot_w / (samples - 1) as f32) + 0.5;
-    for &(x, y) in &points {
-        let delta = y - zero_y;
-        let mag = delta.abs();
-        if mag < 0.75 {
-            continue;
-        }
-        let near_h = mag * 0.34;
-        let mid_h = mag * 0.34;
-        let far_h = mag - near_h - mid_h;
-        let cx = (x - col_w * 0.5).clamp(pad_x, pad_x + plot_w - col_w);
-        if delta < 0.0 {
-            // Boost (above 0 dB): brightest near curve, fading smoothly to 0 dB.
-            enc.fill_rect(cx, y, col_w, near_h, fill_near);
-            enc.fill_rect(cx, y + near_h, col_w, mid_h, fill_mid);
-            enc.fill_rect(cx, y + near_h + mid_h, col_w, far_h, fill_far);
-        } else {
-            // Cut (below 0 dB): softest at 0 dB, brightest near curve.
-            enc.fill_rect(cx, zero_y, col_w, far_h, fill_far);
-            enc.fill_rect(cx, zero_y + far_h, col_w, mid_h, fill_mid);
-            enc.fill_rect(cx, zero_y + far_h + mid_h, col_w, near_h, fill_near);
-        }
-    }
-
-    // 5. Atmospheric glow halo + crisp smooth continuous curve.
-    let glow = p.console_curve_glow(enabled);
-    if glow.a() > 0 {
-        stroke_smooth_polyline(&mut enc, &points, 6.0, glow.raw());
-    }
-    let core = p.console_curve_core(enabled).raw();
-    stroke_smooth_polyline(&mut enc, &points, 2.0, core);
-
-    // 6. 10 octave band nodes along the curve.
-    let node_glow = p.console_curve_glow(enabled).raw();
-    let subtle_node = p.console_curve_core(enabled).with_alpha(120).raw();
-    for (band, &freq) in EQ_BAND_FREQUENCIES.iter().enumerate() {
-        let db = DspChain::magnitude_response_db(freq, RESPONSE_SAMPLE_RATE, eq)
-            .clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB);
-        let x = freq_to_x(freq);
-        let y = db_to_y(db);
-        let is_hovered = active_band == Some(band);
-        let is_dirty = eq.bands_db[band].abs() >= 0.05;
-
-        if is_hovered {
-            let halo = 13.0_f32;
-            enc.fill_rrect(
-                x - halo * 0.5,
-                y - halo * 0.5,
-                halo,
-                halo,
-                GfxCornerRadii::uniform(halo * 0.5),
-                0.0,
-                node_glow,
-            );
-            let dot = 6.5_f32;
-            enc.fill_rrect(
-                x - dot * 0.5,
-                y - dot * 0.5,
-                dot,
-                dot,
-                GfxCornerRadii::uniform(dot * 0.5),
-                0.0,
-                core,
-            );
-        } else if is_dirty {
-            let halo = 9.5_f32;
-            if glow.a() > 0 {
-                enc.fill_rrect(
-                    x - halo * 0.5,
-                    y - halo * 0.5,
-                    halo,
-                    halo,
-                    GfxCornerRadii::uniform(halo * 0.5),
-                    0.0,
-                    node_glow,
-                );
-            }
-            let dot = 5.0_f32;
-            enc.fill_rrect(
-                x - dot * 0.5,
-                y - dot * 0.5,
-                dot,
-                dot,
-                GfxCornerRadii::uniform(dot * 0.5),
-                0.0,
-                core,
-            );
-        } else {
-            let dot = 3.5_f32;
-            enc.fill_rrect(
-                x - dot * 0.5,
-                y - dot * 0.5,
-                dot,
-                dot,
-                GfxCornerRadii::uniform(dot * 0.5),
-                0.0,
-                subtle_node,
-            );
-        }
-    }
-
-    enc.finish()
-}
-
-/// Draws a smooth anti-aliased polyline using rotated rounded-capsule segments.
-fn stroke_smooth_polyline(enc: &mut Encoder, points: &[(f32, f32)], thickness: f32, color: u32) {
-    let r = thickness * 0.5;
-    let radii = GfxCornerRadii::uniform(r);
-    for pair in points.windows(2) {
-        let (x0, y0) = pair[0];
-        let (x1, y1) = pair[1];
-        let dx = x1 - x0;
-        let dy = y1 - y0;
-        let len = dx.hypot(dy);
-        if len < 0.05 {
-            continue;
-        }
-        let angle = dy.atan2(dx);
-        enc.save();
-        enc.translate(x0, y0);
-        enc.rotate(angle);
-        enc.fill_rrect(-r, -r, len + thickness, thickness, radii, 0.0, color);
-        enc.restore();
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1013,7 +745,10 @@ fn console_vertical_fader(
                     },
                 );
                 let resp = frame.response();
-                emphasis = resp.hover_t.max(resp.active_t);
+                emphasis =
+                    resp.hover_t
+                        .max(resp.active_t)
+                        .max(if resp.focus_visible { 0.8 } else { 0.0 });
                 let focus_visible = resp.focus_visible;
 
                 if raw_changed {
@@ -1139,11 +874,8 @@ fn console_vertical_fader(
                 // Layer 5: Hardware console fader cap with etched center hairline
                 // (+ borderless tonal focus halo when keyboard-focused).
                 let cap_color = p.console_fader_cap(emphasis);
-                let line_color = p.console_fader_cap_line(
-                    dirty || focus_visible,
-                    enabled,
-                    emphasis.max(if focus_visible { 0.8 } else { 0.0 }),
-                );
+                let line_color =
+                    p.console_fader_cap_line(dirty || focus_visible, enabled, emphasis);
                 frame
                     .column()
                     .width(box_w)
@@ -1281,30 +1013,16 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn octave_frequencies_align_with_fader_centers() {
-        let log_ratio = (RESPONSE_MAX_HZ / RESPONSE_MIN_HZ).ln();
-        for (band, &freq) in EQ_BAND_FREQUENCIES.iter().enumerate() {
-            let t = (freq / RESPONSE_MIN_HZ).ln() / log_ratio;
-            #[allow(clippy::cast_precision_loss)]
-            let expected = (band as f32 + 0.5) / (EQ_BAND_COUNT as f32);
-            assert!(
-                (t - expected).abs() < 0.002,
-                "band {band} ({freq} Hz) mapped to {t}, expected {expected}"
-            );
-        }
-    }
-
-    #[test]
     fn console_spectrum_attacks_smoothly_and_settles_to_idle() {
         let mut state = ConsoleSpectrumState::default();
         let t0 = Instant::now();
-        let hot = [0.85_f32; 32];
+        let hot = [0.85_f32; ANALYZER_BANDS];
 
         let (active, changed) = state.step(&hot, true, t0);
         assert!(active && changed);
-        assert!(state.bars[0] > 0.15);
+        assert!(state.levels[0] > 0.15);
 
-        // Once paused, bars decay smoothly to exact zero and stop requesting frames.
+        // Once paused, levels decay smoothly to exact zero and stop requesting frames.
         let mut t = t0;
         let mut still_animating = true;
         let mut last_changed = false;
@@ -1320,36 +1038,43 @@ mod tests {
         assert!(!still_animating, "spectrum must settle to idle after pause");
         assert!(
             last_changed,
-            "final settling frame must report changed so the last bar is erased"
+            "final settling frame must report changed so the last trace is erased"
         );
-        assert!(state.bars.iter().all(|&b| b == 0.0));
+        assert!(state.levels.iter().all(|&b| b == 0.0));
         // Subsequent idle step produces neither animation nor frame damage.
         t += Duration::from_millis(16);
         assert_eq!(state.step(&hot, false, t), (false, false));
     }
 
     #[test]
-    fn response_display_list_records_cleanly_in_dark_and_light() {
-        let eq = EqualizerSettings::from_preset(EqualizerPreset::BassBoost);
-        let rta = [0.4_f32; RTA_BAR_COUNT];
-        for appearance in [Appearance::Dark, Appearance::Light] {
-            let p = Palette::new(appearance, [90, 210, 190]);
-            let list = build_response_display_list(
-                &eq,
-                true,
-                &rta,
-                Some(0),
-                640.0,
-                GRAPH_HEIGHT,
-                CURVE_SAMPLES,
-                &p,
-            )
-            .expect("response display list should record cleanly");
+    fn envelope_is_frame_rate_independent_and_pauses_within_half_a_second() {
+        let start = Instant::now();
+        let simulate = |frames: u32| {
+            let mut state = ConsoleSpectrumState {
+                last_tick: Some(start),
+                ..Default::default()
+            };
+            let full = [1.0; ANALYZER_BANDS];
+            for frame in 1..=frames {
+                let elapsed = Duration::from_millis(100) * frame / frames;
+                state.step(&full, true, start + elapsed);
+            }
+            let peak = state.levels[0];
             assert!(
-                list.command_count() > 80,
-                "expected grid, RTA, fill, glow, curve, and band nodes in display list"
+                state
+                    .step(&full, false, start + Duration::from_millis(300))
+                    .0
             );
-        }
+            assert_eq!(
+                state.step(&full, false, start + Duration::from_millis(600)),
+                (false, true)
+            );
+            assert_eq!(state.levels, [0.0; ANALYZER_BANDS]);
+            peak
+        };
+        let at_60 = simulate(6);
+        assert!((at_60 - simulate(12)).abs() < 1e-5);
+        assert!((at_60 - simulate(3)).abs() < 1e-5);
     }
 
     #[test]
@@ -1487,14 +1212,64 @@ mod tests {
     }
 
     #[test]
+    fn fader_hit_boxes_align_with_guides_on_wide_and_wrapped_decks() {
+        use optics_ui::{A11yRole, Input, Ui};
+        for (width, strips) in [(320.0, 8), (490.0, 8), (800.0, 15)] {
+            let mut ui = Ui::headless().unwrap();
+            let mut eq = EqualizerSettings::default();
+            eq.bands_db.fill(-11.5);
+            let outer = width + 2.0 * space::MD;
+            ui.frame(&Input::new((outer, 900.0), 1.0 / 60.0), |frame| {
+                frame
+                    .column()
+                    .width(outer)
+                    .cross(Align::Stretch)
+                    .show(|frame| {
+                        console_deck(
+                            frame,
+                            &eq,
+                            true,
+                            &[0.4; ANALYZER_BANDS],
+                            44_100,
+                            width,
+                            Language::English,
+                            &mut EffectsMutation::default(),
+                        );
+                    });
+            });
+            let snap = ui.snapshot().unwrap();
+            let nodes = snap.accessibility_nodes();
+            let sliders: Vec<_> = nodes
+                .iter()
+                .filter(|n| n.role == A11yRole::Slider)
+                .collect();
+            assert_eq!(sliders.len(), EQ_BAND_COUNT);
+            let offset = SCALE_RAIL_WIDTH + space::XS;
+            for (i, node) in sliders.iter().enumerate() {
+                let row_start = i / strips * strips;
+                let count = (EQ_BAND_COUNT - row_start).min(strips);
+                let guide = space::MD
+                    + offset
+                    + (width - offset) * ((i - row_start) as f32 + 0.5) / count as f32;
+                let center = node.bounds.x + node.bounds.w * 0.5;
+                assert!(
+                    (guide - center).abs() <= 1.0,
+                    "width {width} band {i}: {center} vs {guide}"
+                );
+                assert_eq!(node.bounds.y > 350.0, i >= strips);
+            }
+        }
+    }
+
+    #[test]
     fn console_deck_drag_survives_crossing_zero_repeatedly() {
         use optics_ui::{Input, MouseButton, Ui};
 
         let mut ui = Ui::headless().expect("create headless ui");
         let mut eq = EqualizerSettings::default();
-        let rta = [0.0_f32; RTA_BAR_COUNT];
+        let rta = [0.0_f32; ANALYZER_BANDS];
 
-        let deck_inner_w = 500.0_f32;
+        let deck_inner_w = 600.0_f32;
         let deck_outer_w = deck_inner_w + space::MD * 2.0;
 
         let mut step_frame = |input: &Input, eq: &mut EqualizerSettings| {
@@ -1510,6 +1285,7 @@ mod tests {
                             eq,
                             true,
                             &rta,
+                            48_000,
                             deck_inner_w,
                             Language::English,
                             &mut mutations,
@@ -1527,12 +1303,13 @@ mod tests {
         let settle = Input::new((640.0, 420.0), 1.0 / 60.0);
         step_frame(&settle, &mut eq);
 
-        // Bank width: 500 - 24 (scale rail) - 4 (gap) = 472; 10 cols + 9*2px gaps => col_w = 45.4.
-        // Band 0 fader center x: deck_pad(12) + scale_rail(24) + gap(4) + col_w/2(22.7) ≈ 63.
-        // Fader top y: deck_pad(12) + graph(112) + gap(12) + col_pad(4) + readout(16) + gap(4) = 160.
-        // Fader center (0 dB) y ≈ 160 + 74 = 234.
-        let x = 63.0_f32;
-        let y_mid = 234.0_f32;
+        let bank = deck_inner_w - SCALE_RAIL_WIDTH - space::XS;
+        let x = space::MD + SCALE_RAIL_WIDTH + space::XS + bank / (2.0 * EQ_BAND_COUNT as f32);
+        let y_mid = GRAPH_HEIGHT
+            + 2.0 * space::MD
+            + 2.0 * space::XS
+            + type_scale::BODY
+            + FADER_HEIGHT * 0.5;
 
         // Press at center (0 dB).
         let mut press = Input::new((640.0, 420.0), 1.0 / 60.0);
@@ -1645,9 +1422,9 @@ mod tests {
         let _ = kit::take_animations_pending();
         let _ = kit::take_frame_dirty();
 
-        // Simulate an active EQ frame with non-zero RTA bars.
+        // Simulate an active EQ frame with non-zero RTA levels.
         CONSOLE_SPECTRUM.with_borrow_mut(|state| {
-            state.bars[0] = 0.5;
+            state.levels[0] = 0.5;
             state.last_tick = Some(Instant::now());
             state.sampled_this_frame = false;
         });
@@ -1657,24 +1434,24 @@ mod tests {
         let second = sample_console_spectrum(&mut app);
         assert_eq!(
             first, second,
-            "multiple RTA reads in one frame must return the same deduplicated bars"
+            "multiple RTA reads in one frame must return the same deduplicated levels"
         );
         assert!(
             kit::take_animations_pending(),
-            "active or decaying RTA bars must latch UI animation pending so the runner presents"
+            "active or decaying RTA levels must latch UI animation pending so the runner presents"
         );
         assert!(
             kit::take_frame_dirty(),
-            "active RTA bars must also mark the current UI frame dirty"
+            "active RTA levels must also mark the current UI frame dirty"
         );
         end_frame();
 
-        // Final decay-to-zero frame: bar crosses the 0.004 snap threshold while paused.
+        // Final decay-to-zero frame: level crosses the 0.004 snap threshold while paused.
         // Must mark `frame_dirty` (so the final erasure frame presents!) without
         // requesting another streaming animation frame.
         app.playback_state = wavora_domain::PlaybackState::Paused;
         CONSOLE_SPECTRUM.with_borrow_mut(|state| {
-            state.bars[0] = 0.005;
+            state.levels[0] = 0.005;
             state.last_tick = Instant::now().checked_sub(std::time::Duration::from_millis(50));
             state.sampled_this_frame = false;
         });
@@ -1683,21 +1460,21 @@ mod tests {
         assert_eq!(settled[0], 0.0);
         assert!(
             !kit::take_animations_pending(),
-            "settled RTA bars must stop streaming so the host returns to idle"
+            "settled RTA levels must stop streaming so the host returns to idle"
         );
         assert!(
             kit::take_frame_dirty(),
-            "final decay-to-zero frame must still mark UI frame dirty so no ghost bar remains"
+            "final decay-to-zero frame must still mark UI frame dirty so no ghost trace remains"
         );
         end_frame();
 
-        // Next frame without sampling (Settings -> SFX not rendered): clears retained RTA bars.
+        // Next frame without sampling (Settings -> SFX not rendered): clears retained RTA levels.
         begin_frame();
         end_frame();
         CONSOLE_SPECTRUM.with_borrow(|state| {
             assert_eq!(
-                state.bars, [0.0; RTA_BAR_COUNT],
-                "leaving Settings -> SFX must clear retained RTA bars so returning never flashes stale data"
+                state.levels, [0.0; ANALYZER_BANDS],
+                "leaving Settings -> SFX must clear retained RTA levels so returning never flashes stale data"
             );
         });
     }

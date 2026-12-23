@@ -11,7 +11,7 @@ use wavora_domain::{AudioEffects, PlaybackMode, PlaybackSpeed, TimeStretchMode};
 use wavora_i18n::LanguagePreference;
 use wavora_visuals::{AmbientLayer, VisualStage};
 
-const CONFIG_VERSION: u32 = 10;
+const CONFIG_VERSION: u32 = 11;
 const STATE_VERSION: u32 = 1;
 const USER_DATA_VERSION: u32 = 1;
 /// Default manual trim on top of automatic output compensation.
@@ -1017,6 +1017,31 @@ mod tests {
         config.normalize();
         assert!(config.default_music_root_seeded);
         assert_eq!(config.audio_effects, AudioEffects::default());
+    }
+
+    #[test]
+    fn legacy_equalizers_migrate_once_and_preserve_manual_edits() {
+        for preset in ["bass-boost", "custom"] {
+            let json = serde_json::json!({
+                "version": 10,
+                "audio_effects": { "enabled": true, "equalizer": {
+                    "preset": preset, "preamp_db": -4.5,
+                    "bands_db": [5.5,4.5,3.0,1.0,0.0,0.0,0.0,0.5,1.0,1.0]
+                }}
+            });
+            let mut config: AppConfig = serde_json::from_value(json).unwrap();
+            config.normalize();
+            let eq = config.audio_effects.equalizer;
+            assert_eq!(eq.bands_db.len(), 15);
+            assert_eq!(eq.bands_db[2], 4.5);
+            assert_eq!(eq.bands_db[5], 1.0);
+            assert_eq!(eq.bands_db[14], 1.0);
+            assert_eq!(eq.preamp_db, -4.5);
+            assert_eq!(serde_json::to_value(eq.preset).unwrap(), preset);
+            let saved = serde_json::to_value(&config).unwrap();
+            let restored: AppConfig = serde_json::from_value(saved).unwrap();
+            assert_eq!(restored.audio_effects, config.audio_effects);
+        }
     }
 
     #[test]

@@ -4,8 +4,8 @@ pub mod effects;
 
 pub use effects::{
     AudioEffects, DEFAULT_STEREO_WIDTH, EQ_BAND_COUNT, EQ_BAND_FREQUENCIES, EQ_BAND_LABELS,
-    EQ_MAX_GAIN_DB, EQ_MIN_GAIN_DB, EqualizerPreset, EqualizerSettings, MAX_STEREO_WIDTH,
-    MIN_STEREO_WIDTH,
+    EQ_BAND_OCTAVES, EQ_MAX_GAIN_DB, EQ_MIN_GAIN_DB, EqualizerPreset, EqualizerSettings,
+    MAX_STEREO_WIDTH, MIN_STEREO_WIDTH,
 };
 
 use serde::{Deserialize, Deserializer, Serialize};

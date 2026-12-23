@@ -7,15 +7,23 @@
 /// Number of logarithmic frequency bands exposed to visual engines.
 pub const SPECTRUM_BANDS: usize = 32;
 
-const BAND_FREQUENCIES: [f32; SPECTRUM_BANDS] = [
-    45.0, 55.0, 68.0, 84.0, 103.0, 127.0, 157.0, 193.0, 238.0, 293.0, 361.0, 445.0, 548.0, 675.0,
-    832.0, 1_025.0, 1_263.0, 1_556.0, 1_917.0, 2_362.0, 2_910.0, 3_585.0, 4_417.0, 5_441.0,
-    6_704.0, 8_258.0, 10_172.0, 11_800.0, 13_100.0, 14_200.0, 15_100.0, 16_000.0,
+// Keep the central 32 measurements in the established visual-engine order.
+const LOW: usize = 4;
+const HIGH: usize = 2;
+pub const ANALYZER_BANDS: usize = LOW + SPECTRUM_BANDS + HIGH;
+/// Center frequencies in Hz, in the same order as [`AudioFeatures::analyzer_levels`].
+pub const ANALYZER_FREQUENCIES: [f32; ANALYZER_BANDS] = [
+    20.0, 25.0, 31.5, 39.5, 45.0, 55.0, 68.0, 84.0, 103.0, 127.0, 157.0, 193.0, 238.0, 293.0,
+    361.0, 445.0, 548.0, 675.0, 832.0, 1_025.0, 1_263.0, 1_556.0, 1_917.0, 2_362.0, 2_910.0,
+    3_585.0, 4_417.0, 5_441.0, 6_704.0, 8_258.0, 10_172.0, 11_800.0, 13_100.0, 14_200.0, 15_100.0,
+    16_000.0, 17_800.0, 20_000.0,
 ];
 
 /// A compact description of the sound in one PCM window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AudioFeatures {
+    /// PCM rate in Hz, or zero before the first analysis window.
+    pub sample_rate: u32,
     /// Log-normalized root-mean-square amplitude, in the range `0..=1`.
     pub energy: f32,
     /// Linear root-mean-square amplitude before perceptual normalization.
@@ -44,11 +52,27 @@ pub struct AudioFeatures {
     pub onset: f32,
     /// Logarithmic spectrum from 45 Hz to 16 kHz.
     pub spectrum: [f32; SPECTRUM_BANDS],
+    /// Measurements below and above the visual spectrum, respectively.
+    pub sub_bass: [f32; LOW],
+    pub upper_treble: [f32; HIGH],
+}
+
+impl AudioFeatures {
+    /// All measured bins in [`ANALYZER_FREQUENCIES`] order.
+    #[must_use]
+    pub fn analyzer_levels(&self) -> [f32; ANALYZER_BANDS] {
+        let mut levels = [0.0; ANALYZER_BANDS];
+        levels[..LOW].copy_from_slice(&self.sub_bass);
+        levels[LOW..LOW + SPECTRUM_BANDS].copy_from_slice(&self.spectrum);
+        levels[LOW + SPECTRUM_BANDS..].copy_from_slice(&self.upper_treble);
+        levels
+    }
 }
 
 impl Default for AudioFeatures {
     fn default() -> Self {
         Self {
+            sample_rate: 0,
             energy: 0.0,
             rms: 0.0,
             peak: 0.0,
@@ -63,6 +87,8 @@ impl Default for AudioFeatures {
             spectral_flux: 0.0,
             onset: 0.0,
             spectrum: [0.0; SPECTRUM_BANDS],
+            sub_bass: [0.0; LOW],
+            upper_treble: [0.0; HIGH],
         }
     }
 }
@@ -123,10 +149,10 @@ impl AnalyzerConfig {
 /// Stateful realtime analyser used by the audio worker.
 #[derive(Debug, Clone)]
 pub struct Analyzer {
-    sample_rate: f32,
+    sample_rate: u32,
     channels: usize,
     config: AnalyzerConfig,
-    goertzel_coeffs: [f32; SPECTRUM_BANDS],
+    goertzel_coeffs: [f32; ANALYZER_BANDS],
     hann_window: Vec<f32>,
     channel_energy: Vec<f32>,
     mono: Vec<f32>,
@@ -153,10 +179,10 @@ impl Analyzer {
     pub fn with_config(sample_rate: u32, channels: usize, config: AnalyzerConfig) -> Self {
         let sr = sample_rate as f32;
         let channels = channels.max(1);
-        let mut goertzel_coeffs = [0.0_f32; SPECTRUM_BANDS];
+        let mut goertzel_coeffs = [0.0_f32; ANALYZER_BANDS];
         if sr.is_finite() && sr > 0.0 {
             let nyquist = sr * 0.5;
-            for (coeff, frequency) in goertzel_coeffs.iter_mut().zip(BAND_FREQUENCIES) {
+            for (coeff, frequency) in goertzel_coeffs.iter_mut().zip(ANALYZER_FREQUENCIES) {
                 if frequency < nyquist * 0.98 {
                     let omega = std::f32::consts::TAU * frequency / sr;
                     *coeff = 2.0 * omega.cos();
@@ -164,7 +190,7 @@ impl Analyzer {
             }
         }
         Self {
-            sample_rate: sr,
+            sample_rate,
             channels,
             config: config.normalized(),
             goertzel_coeffs,
@@ -205,7 +231,7 @@ impl Analyzer {
     #[must_use]
     #[allow(clippy::cast_precision_loss)]
     pub fn analyze(&mut self, samples: &[f32]) -> AudioFeatures {
-        if !self.sample_rate.is_finite() || self.sample_rate <= 0.0 {
+        if self.sample_rate == 0 {
             return AudioFeatures::default();
         }
         strongest_channel_into(
@@ -240,14 +266,15 @@ impl Analyzer {
         if self.hann_window.len() != self.mono.len() {
             build_hann_window(self.mono.len(), &mut self.hann_window);
         }
-        let spectrum = goertzel_spectrum(
+        let levels = goertzel_spectrum(
             &self.mono,
             &self.hann_window,
             &self.goertzel_coeffs,
-            self.sample_rate,
+            self.sample_rate as f32,
             self.config,
             &mut self.windowed,
         );
+        let spectrum = std::array::from_fn(|i| levels[LOW + i]);
         let bass = band_average(&spectrum, 0, 8);
         let mid = band_average(&spectrum, 8, 21);
         let treble = band_average(&spectrum, 21, SPECTRUM_BANDS);
@@ -260,7 +287,7 @@ impl Analyzer {
         for (index, (&magnitude, &previous)) in
             spectrum.iter().zip(&self.previous_spectrum).enumerate()
         {
-            spectral_weight += BAND_FREQUENCIES[index] * magnitude;
+            spectral_weight += ANALYZER_FREQUENCIES[LOW + index] * magnitude;
             spectral_total += magnitude;
             if magnitude > dominant_value {
                 dominant_value = magnitude;
@@ -275,13 +302,13 @@ impl Analyzer {
             0.0
         };
         let dominant_frequency_hz = if dominant_value > 0.015 {
-            BAND_FREQUENCIES[dominant_index]
+            ANALYZER_FREQUENCIES[LOW + dominant_index]
         } else {
             0.0
         };
         let (pitch_hz, pitch_confidence) = estimate_pitch(
             &self.mono,
-            self.sample_rate,
+            self.sample_rate as f32,
             rms,
             self.config,
             &mut self.pitch_decimated,
@@ -311,6 +338,7 @@ impl Analyzer {
             };
 
         AudioFeatures {
+            sample_rate: self.sample_rate,
             energy,
             rms,
             peak,
@@ -325,6 +353,8 @@ impl Analyzer {
             spectral_flux: flux,
             onset,
             spectrum,
+            sub_bass: std::array::from_fn(|i| levels[i]),
+            upper_treble: std::array::from_fn(|i| levels[LOW + SPECTRUM_BANDS + i]),
         }
     }
 }
@@ -375,12 +405,12 @@ fn build_hann_window(len: usize, out: &mut Vec<f32>) {
 fn goertzel_spectrum(
     samples: &[f32],
     hann_window: &[f32],
-    goertzel_coeffs: &[f32; SPECTRUM_BANDS],
+    goertzel_coeffs: &[f32; ANALYZER_BANDS],
     sample_rate: f32,
     config: AnalyzerConfig,
     windowed: &mut Vec<f32>,
-) -> [f32; SPECTRUM_BANDS] {
-    let mut bands = [0.0; SPECTRUM_BANDS];
+) -> [f32; ANALYZER_BANDS] {
+    let mut bands = [0.0; ANALYZER_BANDS];
     let frame_count = samples.len() as f32;
     let nyquist = sample_rate * 0.5;
     windowed.clear();
@@ -390,8 +420,10 @@ fn goertzel_spectrum(
             .zip(hann_window)
             .map(|(&sample, &window)| sample * window),
     );
-    for ((band, frequency), &coefficient) in
-        bands.iter_mut().zip(BAND_FREQUENCIES).zip(goertzel_coeffs)
+    for ((band, frequency), &coefficient) in bands
+        .iter_mut()
+        .zip(ANALYZER_FREQUENCIES)
+        .zip(goertzel_coeffs)
     {
         if frequency >= nyquist * 0.98 {
             continue;
@@ -568,6 +600,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn extended_spectrum_covers_the_deck_and_preserves_visual_bins() {
+        for (sr, tone, index) in [
+            (48_000_u16, 25.0, 1),
+            (48_000, 17_800.0, ANALYZER_BANDS - 2),
+            (22_050, 445.0, LOW + 11),
+        ] {
+            let samples: Vec<_> = (0..16_384_u16)
+                .map(|i| (std::f32::consts::TAU * tone * f32::from(i) / f32::from(sr)).sin() * 0.2)
+                .collect();
+            let features = Analyzer::new(u32::from(sr), 1).analyze(&samples);
+            let bins = features.analyzer_levels();
+            assert_eq!(features.sample_rate, u32::from(sr));
+            assert!(bins[index] > 0.65);
+            assert_eq!(&bins[LOW..LOW + SPECTRUM_BANDS], &features.spectrum);
+            if sr == 22_050 {
+                assert!(features.upper_treble.iter().all(|&v| v == 0.0));
+            }
+        }
+    }
+
+    #[test]
     #[allow(clippy::cast_precision_loss)]
     fn extracts_frequency_pitch_and_loudness() {
         const SAMPLE_RATE: u32 = 48_000;
@@ -594,7 +647,13 @@ mod tests {
     fn silence_has_no_false_pitch_or_onset() {
         let mut analyzer = Analyzer::new(48_000, 2);
         let features = analyzer.analyze(&vec![0.0; 4_096]);
-        assert_eq!(features, AudioFeatures::default());
+        assert_eq!(
+            features,
+            AudioFeatures {
+                sample_rate: 48_000,
+                ..AudioFeatures::default()
+            }
+        );
     }
 
     #[test]

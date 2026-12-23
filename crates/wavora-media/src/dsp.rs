@@ -4,15 +4,16 @@
 //! and [`wavora_audio_analysis::Analyzer`] / `GStreamer` `appsrc`.
 //!
 //! Signal flow:
-//! `Preamp` -> `10-Band Biquad Graphic EQ (f64 DF-II Transposed)` -> `Mid/Side Stereo Width` -> `Soft-Knee Limiter`
+//! `Preamp` -> `15-Band Biquad Graphic EQ (f64 DF-II Transposed)` -> `Mid/Side Stereo Width` -> `Soft-Knee Limiter`
 //!
 //! All parameter changes are smoothly slewed in small control blocks so
 //! dragging sliders or toggling bypass never introduces audible clicks or
 //! unstable filter poles.
 
-use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2, TAU};
+use std::f64::consts::{LN_2, TAU};
 use wavora_domain::{
-    AudioEffects, DEFAULT_STEREO_WIDTH, EQ_BAND_COUNT, EQ_BAND_FREQUENCIES, EqualizerSettings,
+    AudioEffects, DEFAULT_STEREO_WIDTH, EQ_BAND_COUNT, EQ_BAND_FREQUENCIES, EQ_BAND_OCTAVES,
+    EqualizerSettings,
 };
 
 /// Number of interleaved frames processed per parameter-smoothing update
@@ -72,39 +73,17 @@ impl BiquadCoeffs {
         let sin_w0 = w0.sin();
         let a = 10.0_f64.powf(gain_db / 40.0);
 
-        if index == 0 {
-            // Low-shelf (slope S = 1.0 -> Q = 1/sqrt(2))
-            let alpha = sin_w0 / (2.0 * FRAC_1_SQRT_2);
-            let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
-            let b0 = a * ((a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha);
-            let b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cos_w0);
-            let b2 = a * ((a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha);
-            let a0 = (a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha;
-            let a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cos_w0);
-            let a2 = (a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha;
-            Self::normalize(b0, b1, b2, a0, a1, a2)
-        } else if index + 1 == EQ_BAND_COUNT {
-            // High-shelf (slope S = 1.0 -> Q = 1/sqrt(2))
-            let alpha = sin_w0 / (2.0 * FRAC_1_SQRT_2);
-            let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
-            let b0 = a * ((a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha);
-            let b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0);
-            let b2 = a * ((a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha);
-            let a0 = (a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha;
-            let a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cos_w0);
-            let a2 = (a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha;
-            Self::normalize(b0, b1, b2, a0, a1, a2)
-        } else {
-            // Peaking EQ (Q = sqrt(2), ~1 octave bandwidth)
-            let alpha = sin_w0 / (2.0 * SQRT_2);
-            let b0 = 1.0 + alpha * a;
-            let b1 = -2.0 * cos_w0;
-            let b2 = 1.0 - alpha * a;
-            let a0 = 1.0 + alpha / a;
-            let a1 = -2.0 * cos_w0;
-            let a2 = 1.0 - alpha / a;
-            Self::normalize(b0, b1, b2, a0, a1, a2)
-        }
+        // RBJ octave bandwidth compensation. Limit warping near Nyquist
+        // so a final narrow high band cannot turn into a broadband boost.
+        let warp = (w0 / sin_w0).min(3.0);
+        let alpha = sin_w0 * (LN_2 * 0.5 * f64::from(EQ_BAND_OCTAVES) * warp).sinh();
+        let b0 = 1.0 + alpha * a;
+        let b1 = -2.0 * cos_w0;
+        let b2 = 1.0 - alpha * a;
+        let a0 = 1.0 + alpha / a;
+        let a1 = -2.0 * cos_w0;
+        let a2 = 1.0 - alpha / a;
+        Self::normalize(b0, b1, b2, a0, a1, a2)
     }
 
     fn normalize(b0: f64, b1: f64, b2: f64, a0: f64, a1: f64, a2: f64) -> Self {
@@ -283,16 +262,24 @@ impl DspChain {
     /// (including preamp), useful for UI response curves and verification.
     #[must_use]
     pub fn magnitude_response_db(freq_hz: f32, sample_rate: u32, eq: &EqualizerSettings) -> f32 {
+        Self::response_db(sample_rate, eq)(freq_hz)
+    }
+
+    /// Prepare the filter bank once for a complete response plot or sweep.
+    pub fn response_db(sample_rate: u32, eq: &EqualizerSettings) -> impl Fn(f32) -> f32 + use<> {
         let sr = f64::from(sample_rate.max(8_000));
-        let freq = f64::from(freq_hz);
-        let mut mag = 10.0_f64.powf(f64::from(eq.preamp_db) / 20.0);
-        for (i, &gain_db) in eq.bands_db.iter().enumerate() {
-            let coeffs = BiquadCoeffs::for_band(i, sr, f64::from(gain_db));
-            mag *= coeffs.magnitude_at(freq, sr);
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        {
-            (20.0 * mag.max(1e-12).log10()) as f32
+        let filters: [_; EQ_BAND_COUNT] =
+            std::array::from_fn(|i| BiquadCoeffs::for_band(i, sr, f64::from(eq.bands_db[i])));
+        let preamp = eq.preamp_db;
+        move |freq_hz| {
+            let mag = filters
+                .iter()
+                .map(|filter| filter.magnitude_at(f64::from(freq_hz), sr))
+                .product::<f64>();
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                preamp + (20.0 * mag.max(1e-12).log10()) as f32
+            }
         }
     }
 
@@ -346,7 +333,7 @@ impl DspChain {
         let apply_limiter = self.target.limiter;
 
         for frame in block.chunks_exact_mut(channels) {
-            // 1. Preamp + 10-band biquad EQ per channel.
+            // 1. Preamp + 15-band biquad EQ per channel.
             if apply_preamp || any_eq_active {
                 for (ch, sample) in frame.iter_mut().enumerate() {
                     let mut x = f64::from(*sample);
@@ -477,14 +464,54 @@ mod tests {
     }
 
     #[test]
+    fn centers_track_gain_and_unavailable_bands_bypass() {
+        for sr in [8_000, 22_050, 32_000, 44_100, 48_000, 96_000, 192_000] {
+            for (band, hz) in EQ_BAND_FREQUENCIES.into_iter().enumerate() {
+                for gain in [-12.0, 12.0] {
+                    let mut eq = EqualizerSettings::default();
+                    eq.set_band(band, gain);
+                    let actual = DspChain::magnitude_response_db(hz, sr, &eq);
+                    let expected = if f64::from(hz) >= f64::from(sr) * 0.49 {
+                        0.0
+                    } else {
+                        gain
+                    };
+                    assert!(
+                        (actual - expected).abs() < 0.01,
+                        "{hz} Hz at {sr}: {actual}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn builtins_allow_headroom_for_filter_overlap() {
+        for preset in wavora_domain::EqualizerPreset::BUILTIN {
+            let eq = EqualizerSettings::from_preset(preset);
+            for sr in [8_000, 22_050, 32_000, 44_100, 48_000, 96_000, 192_000] {
+                let response = DspChain::response_db(sr, &eq);
+                for step in 0..=600_u16 {
+                    let hz = 20.0 * (f32::from(step) / 60.0).exp2();
+                    if f64::from(hz) >= f64::from(sr) * 0.5 {
+                        break;
+                    }
+                    let gain = response(hz);
+                    assert!(gain <= 0.01, "{preset:?} at {sr}: {gain} dB at {hz} Hz");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn peaking_band_boosts_target_frequency_accurately() {
         let mut fx = AudioEffects {
             enabled: true,
             limiter: false,
             ..AudioEffects::default()
         };
-        // Band 5 is 1_000 Hz.
-        fx.equalizer.set_band(5, 6.0);
+        // Band 8 is 1_000 Hz.
+        fx.equalizer.set_band(8, 6.0);
         let mut dsp = DspChain::new(48_000, 2, fx);
 
         let mut buf_1k = sine_buffer(48_000, 1_000.0, 4_096, 0.25);
@@ -517,18 +544,18 @@ mod tests {
             limiter: false,
             ..AudioEffects::default()
         };
-        // Band 2 is 125 Hz.
-        fx.equalizer.set_band(2, -6.0);
+        // Band 5 is 250 Hz.
+        fx.equalizer.set_band(5, -6.0);
         let mut dsp = DspChain::new(48_000, 2, fx);
 
-        let mut buf = sine_buffer(48_000, 125.0, 8_192, 0.25);
+        let mut buf = sine_buffer(48_000, 250.0, 8_192, 0.25);
         let in_rms = rms(&buf[4_096..]);
         dsp.process(&mut buf);
         let out_rms = rms(&buf[4_096..]);
         let gain_db = 20.0 * (out_rms / in_rms).log10();
         assert!(
             (gain_db + 6.0).abs() < 0.35,
-            "expected ~-6.0 dB at 125 Hz, got {gain_db:.2} dB"
+            "expected ~-6.0 dB at 250 Hz, got {gain_db:.2} dB"
         );
     }
 
@@ -538,7 +565,7 @@ mod tests {
             enabled: true,
             ..AudioEffects::default()
         };
-        fx.equalizer.set_band(9, 12.0); // 16 kHz > 11.025 kHz Nyquist
+        fx.equalizer.set_band(EQ_BAND_COUNT - 1, 12.0); // 16 kHz > 11.025 kHz Nyquist
         let mut dsp = DspChain::new(22_050, 2, fx);
         let mut buf = sine_buffer(22_050, 440.0, 1_024, 0.3);
         dsp.process(&mut buf);
@@ -589,7 +616,7 @@ mod tests {
             enabled: true,
             ..AudioEffects::default()
         };
-        fx.equalizer.set_band(5, 9.0);
+        fx.equalizer.set_band(8, 9.0);
         fx.equalizer.set_preamp(3.0);
         dsp.set_effects(fx);
         dsp.process(&mut buf);
@@ -609,7 +636,7 @@ mod tests {
     #[test]
     fn magnitude_response_matches_band_gain() {
         let mut eq = EqualizerSettings::default();
-        eq.set_band(5, 6.0);
+        eq.set_band(8, 6.0);
         let resp = DspChain::magnitude_response_db(1_000.0, 48_000, &eq);
         assert!((resp - 6.0).abs() < 0.15, "got {resp:.2} dB");
     }
@@ -621,7 +648,7 @@ mod tests {
             ..AudioEffects::default()
         };
         fx.equalizer.set_band(0, 9.0);
-        fx.equalizer.set_band(5, 6.0);
+        fx.equalizer.set_band(8, 6.0);
         let mut dsp = DspChain::new(48_000, 2, fx);
 
         // Excite filters with an impulse, then feed extended silence.

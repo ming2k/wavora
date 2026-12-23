@@ -3516,7 +3516,8 @@ fn slider_does_not_hijack_ancestor_scroll() {
                         super::equalizer::sfx_equalizer_body(
                             frame,
                             &effects,
-                            &[0.0; 32],
+                            &[0.0; wavora_media::ANALYZER_BANDS],
+                            48_000,
                             480.0,
                             Language::English,
                             &mut mutations,
@@ -3558,7 +3559,7 @@ fn slider_does_not_hijack_ancestor_scroll() {
     run(&wheel_horiz, &mut preamp, &mut eq_mutated);
     let (scroll_after_horiz, scrolled) = run(&settle, &mut preamp, &mut eq_mutated);
 
-    let (x, y) = slider_center(&scrolled, "125 Hz");
+    let (x, y) = slider_center(&scrolled, "100 Hz");
     let mut wheel_vert = Input::new(size, 1.0 / 60.0);
     wheel_vert.set_cursor(x, y);
     wheel_vert.set_scroll_pixels(0.0, -48.0);

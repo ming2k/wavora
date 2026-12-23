@@ -83,3 +83,17 @@ pub mod control {
     /// Navigation tiles' minimum.
     pub const LG: f32 = 48.0;
 }
+
+/// Equalizer analyzer dimensions in logical pixels.
+pub mod analyzer {
+    pub const HEIGHT: f32 = 136.0;
+    pub const GRID: f32 = 0.5;
+    pub const ROW_PITCH: f32 = 4.0;
+    pub const ROW_GAP: f32 = 1.0;
+    pub const COLUMN_GAP_MIN: f32 = 1.0;
+    pub const COLUMN_GAP_MAX: f32 = 2.0;
+    pub const STRIP_MIN: f32 = 36.0;
+    pub const RESPONSE: f32 = 2.0;
+    pub const NODE: f32 = 6.0;
+    pub const HALO: f32 = 14.0;
+}

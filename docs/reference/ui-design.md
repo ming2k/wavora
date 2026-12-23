@@ -53,6 +53,22 @@ in a separate card because they remain active when effects are bypassed.
 Their segmented controls sit side by side when both groups fit. Width limits
 in `tokens::control` keep choices close together on wide screens.
 
+### Equalizer analyzer
+
+The response curve, frequency guides and faders share one logarithmic axis.
+Each of the 15 faders spans two thirds of an octave. Five flat columns
+surround each center, with the middle column on the guide. Narrow decks
+stack two complete groups of eight and seven faders with their own plots.
+
+The 28 rows show relative spectrum energy. Interpolate the 38 measurements
+in `wavora_audio_analysis::ANALYZER_FREQUENCIES` on the log axis. Only the
+top segment of each column has fractional coverage. Empty cells stay hidden.
+
+The dB scale applies to the continuous response curve including preamp gain.
+Use the analysis sample rate when known and 48 kHz for an unloaded preview.
+Hover, drag and keyboard focus link a fader to its guide and response node.
+Keep the response visible when playback pauses and let only the spectrum fade.
+
 ## Z-Axis Elevation Scale
 
 2D flow containers (`Band::Base`, `Band::Chrome`) always use `Shadow::NONE`.

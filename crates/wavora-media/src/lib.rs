@@ -33,4 +33,6 @@ pub use lyrics::{
 pub use scan::{ScanRoot, ScanScope};
 pub use stretcher::{MAX_SPEED, MIN_SPEED, TimeStretcher};
 pub use uri::{file_uri_to_path, path_to_file_uri};
-pub use wavora_audio_analysis::{AudioFeatures, SPECTRUM_BANDS};
+pub use wavora_audio_analysis::{
+    ANALYZER_BANDS, ANALYZER_FREQUENCIES, AudioFeatures, SPECTRUM_BANDS,
+};

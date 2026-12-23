@@ -1,4 +1,4 @@
-//! Audio effects and 10-band graphic equalizer domain models.
+//! Audio effects and 15-band graphic equalizer domain models.
 //!
 //! Pure, serialization-friendly value types shared by `wavora-media` (DSP
 //! processing), `wavora-app` (state & config persistence), and `wavora-ui`
@@ -6,21 +6,52 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Number of octave bands in Wavora's graphic equalizer.
-pub const EQ_BAND_COUNT: usize = 10;
+/// Fifteen two-thirds-octave bands, with 1 kHz at index eight.
+pub const EQ_BAND_COUNT: usize = 15;
+pub const EQ_BAND_OCTAVES: f32 = 2.0 / 3.0;
 
-/// Standard ISO 10-band octave center frequencies in Hertz.
-///
-/// Band 0 acts as a low-shelf filter, bands 1..=8 act as peaking filters
-/// (`Q = sqrt(2)`), and band 9 acts as a high-shelf filter.
+/// Centers in Hz, rounded only to f32 precision. Labels use nominal values.
 pub const EQ_BAND_FREQUENCIES: [f32; EQ_BAND_COUNT] = [
-    31.25, 62.5, 125.0, 250.0, 500.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0, 16_000.0,
+    24.803_14, 39.372_833, 62.5, 99.212_56, 157.490_13, 250.0, 396.850_25, 629.960_5, 1_000.0,
+    1_587.401, 2_519.842, 4_000.0, 6_349.604, 10_079.368, 16_000.0,
 ];
 
-/// Compact display labels for each equalizer band.
 pub const EQ_BAND_LABELS: [&str; EQ_BAND_COUNT] = [
-    "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
+    "25", "40", "63", "100", "160", "250", "400", "630", "1k", "1.6k", "2.5k", "4k", "6.3k", "10k",
+    "16k",
 ];
+
+/// Interpolate octave-spaced tone controls in dB. Express offsets in thirds
+/// of an octave to keep shared centers exact. Hold the lowest control below
+/// 31.25 Hz. Factory profiles and imported curves use the same mapping.
+const fn from_octaves(anchors: [f32; 10]) -> [f32; EQ_BAND_COUNT] {
+    let mut gains = [0.0; EQ_BAND_COUNT];
+    let mut i: usize = 0;
+    while i < EQ_BAND_COUNT {
+        let thirds = (2 * i).saturating_sub(1);
+        let low = thirds / 3;
+        let high = thirds.div_ceil(3);
+        gains[i] =
+            anchors[low] + (anchors[high] - anchors[low]) * [0.0, 1.0, 2.0][thirds % 3] / 3.0;
+        i += 1;
+    }
+    gains
+}
+
+fn read_bands<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<[f32; EQ_BAND_COUNT], D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Bands {
+        Current([f32; EQ_BAND_COUNT]),
+        Octaves([f32; 10]),
+    }
+    Ok(match Bands::deserialize(deserializer)? {
+        Bands::Current(gains) => gains,
+        Bands::Octaves(gains) => from_octaves(gains.map(sanitize_gain)),
+    })
+}
 
 /// Minimum per-band and preamp gain in decibels.
 pub const EQ_MIN_GAIN_DB: f32 = -12.0;
@@ -69,14 +100,14 @@ impl EqualizerPreset {
         Self::LateNight,
     ];
 
-    /// Target 10-band gain curve in dB for each built-in preset.
+    /// Target 15-band gain curve in dB for each built-in preset.
     ///
     /// Curves are voiced conservatively so they remain musical across both
     /// headphones and near-field speakers without excessive phase/headroom cost.
     #[must_use]
     pub const fn gains_db(self) -> [f32; EQ_BAND_COUNT] {
-        match self {
-            Self::Flat | Self::Custom => [0.0; EQ_BAND_COUNT],
+        from_octaves(match self {
+            Self::Flat | Self::Custom => [0.0; 10],
             Self::BassBoost => [5.5, 4.5, 3.0, 1.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0],
             Self::Vocal => [-2.0, -1.5, -0.5, 1.5, 3.0, 3.5, 2.5, 1.0, 0.0, -1.0],
             Self::Electronic => [4.5, 3.5, 1.5, -0.5, -1.0, 0.5, 1.5, 2.5, 3.5, 4.0],
@@ -84,20 +115,21 @@ impl EqualizerPreset {
             Self::Rock => [3.5, 2.5, 1.0, -1.0, -1.5, 0.5, 2.0, 3.0, 3.0, 2.5],
             Self::Classical => [2.0, 1.5, 0.5, 0.0, 0.0, 0.0, -0.5, 1.0, 2.0, 2.5],
             Self::LateNight => [-3.5, -2.0, 0.5, 1.5, 2.0, 1.5, 0.5, -1.0, -2.5, -3.5],
-        }
+        })
     }
 
-    /// Recommended preamp compensation in dB to keep perceived loudness
-    /// consistent and preserve digital headroom when applying a preset.
+    /// Fixed input trim for newly applied profiles. Leave headroom for
+    /// overlapping peaks across common playback rates. Saved trims stay intact.
     #[must_use]
     pub const fn recommended_preamp_db(self) -> f32 {
         match self {
-            Self::Flat | Self::Custom | Self::LateNight => 0.0,
-            Self::BassBoost => -3.5,
-            Self::Vocal => -2.0,
-            Self::Electronic => -3.0,
-            Self::Acoustic | Self::Classical => -1.5,
-            Self::Rock => -2.5,
+            Self::Flat | Self::Custom => 0.0,
+            Self::BassBoost => -8.0,
+            Self::Vocal => -5.5,
+            Self::Electronic => -6.5,
+            Self::Acoustic | Self::Classical => -4.0,
+            Self::Rock => -5.0,
+            Self::LateNight => -3.0,
         }
     }
 
@@ -119,7 +151,7 @@ impl EqualizerPreset {
     }
 }
 
-/// 10-band graphic equalizer parameters.
+/// 15-band graphic equalizer parameters.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct EqualizerSettings {
@@ -128,6 +160,7 @@ pub struct EqualizerSettings {
     /// Input gain adjustment before the filter bank, in dB (`-12.0..=12.0`).
     pub preamp_db: f32,
     /// Per-band gain in dB (`-12.0..=12.0`), indexed by [`EQ_BAND_FREQUENCIES`].
+    #[serde(deserialize_with = "read_bands")]
     pub bands_db: [f32; EQ_BAND_COUNT],
 }
 
@@ -175,7 +208,7 @@ impl EqualizerSettings {
         self
     }
 
-    /// Returns `true` when both preamp and all 10 bands are effectively 0 dB.
+    /// Returns `true` when both preamp and all 15 bands are effectively 0 dB.
     #[must_use]
     pub fn is_flat(&self) -> bool {
         self.preamp_db.abs() <= GAIN_EPSILON
@@ -219,7 +252,7 @@ pub struct AudioEffects {
     /// Master enable switch. When `false`, the entire DSP chain is bypassed
     /// with bit-transparent passthrough.
     pub enabled: bool,
-    /// 10-band graphic equalizer settings.
+    /// 15-band graphic equalizer settings.
     pub equalizer: EqualizerSettings,
     /// Mid/Side stereo width multiplier (`0.0` = mono, `1.0` = neutral, `2.0` = wide).
     pub stereo_width: f32,
@@ -308,7 +341,7 @@ mod tests {
         assert_eq!(eq.preset, EqualizerPreset::Custom);
         // Dragging the band back to its original preset value must stay Custom
         // rather than unexpectedly lighting up a built-in preset.
-        eq.set_band(4, 0.0);
+        eq.set_band(4, EqualizerPreset::BassBoost.gains_db()[4]);
         assert_eq!(eq.preset, EqualizerPreset::Custom);
         assert_eq!(eq.normalized().preset, EqualizerPreset::Custom);
     }
@@ -320,18 +353,11 @@ mod tests {
             equalizer: EqualizerSettings {
                 preset: EqualizerPreset::Flat,
                 preamp_db: f32::NAN,
-                bands_db: [
-                    99.0,
-                    -99.0,
-                    f32::INFINITY,
-                    f32::NEG_INFINITY,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                ],
+                bands_db: {
+                    let mut gains = [0.0; EQ_BAND_COUNT];
+                    gains[..4].copy_from_slice(&[99.0, -99.0, f32::INFINITY, f32::NEG_INFINITY]);
+                    gains
+                },
             },
             stereo_width: 5.0,
             limiter: true,

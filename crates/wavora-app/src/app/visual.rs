@@ -250,6 +250,11 @@ impl App {
     }
 
     #[must_use]
+    pub const fn analysis_sample_rate(&self) -> u32 {
+        self.audio_features.sample_rate
+    }
+
+    #[must_use]
     pub fn live_audio_features(&self) -> AudioFeatures {
         if self.playback_state.is_playing() {
             self.audio_features
