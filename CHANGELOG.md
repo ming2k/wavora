@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.14] - 2026-12-23
+
+### Changed
+
+- Migrated desktop application ID, packaging metadata, icons, and platform
+  directories from `io.github.ming2k.Wavora` to `com.hihusky.wavora`, and
+  bundled hicolor PNG icons (`16x16`–`256x256`) alongside the scalable SVG.
+- Unified workspace lint configuration (`[workspace.lints]`) across crates
+  and tightened Symphonia Cargo features to the supported audio codecs.
+
+### Removed
+
+- Removed legacy procedural 2D/3D visual engine modules (`fallback_2d`,
+  `material`, `scene`) in favor of the unified WGSL/VFX shader pipeline.
+- Removed legacy `visual_stage` configuration fields and obsolete
+  `state.json` / `favorites.json` migration paths.
+
 ## [0.0.13] - 2026-12-23
 
 ### Added
@@ -237,7 +254,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.13...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.14...HEAD
+[0.0.14]: https://github.com/ming2k/wavora/releases/tag/v0.0.14
 [0.0.13]: https://github.com/ming2k/wavora/releases/tag/v0.0.13
 [0.0.12]: https://github.com/ming2k/wavora/releases/tag/v0.0.12
 [0.0.11]: https://github.com/ming2k/wavora/releases/tag/v0.0.11
