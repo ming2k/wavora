@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.13] - 2026-12-23
+
+### Added
+
+- Added in-app VFX pack management in **Settings → VFX** to import `.wvfx`/`.zip`
+  archives or pack folders, open the VFX directory, uninstall user-installed
+  packs, and rescan with pre-install manifest and WGSL/SPIR-V validation.
+- Added command-line `.wvfx` argument routing (for example `wavora ./pack.wvfx`)
+  to validate, install, and activate visual effect packs on launch.
+- Added structured VFX failure latching (`Manifest`, `ShaderCompile`,
+  `GpuPipeline`, `RuntimeDispatch`, `Quarantined`, `Missing`), an in-app
+  diagnostics card for skipped invalid packs, recovery actions (**Retry**,
+  **Clear quarantine & retry**, **Use default**), and localized startup and
+  fallback toast notices in English and Simplified Chinese.
+
+### Changed
+
+- Aligned Lyrics Curtain degradation with **Settings → VFX** so full effect
+  failures restore native scrolling lyrics and the Airy deck with a single
+  localized notice toast instead of failing silently.
+- Adjusted Bluetooth SBC automatic A/V sync headroom from `100 ms` to `0 ms`
+  and updated visual, configuration, and A/V sync documentation.
+
 ## [0.0.12] - 2026-12-23
 
 ### Changed
@@ -214,7 +237,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.12...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.13...HEAD
+[0.0.13]: https://github.com/ming2k/wavora/releases/tag/v0.0.13
 [0.0.12]: https://github.com/ming2k/wavora/releases/tag/v0.0.12
 [0.0.11]: https://github.com/ming2k/wavora/releases/tag/v0.0.11
 [0.0.10]: https://github.com/ming2k/wavora/releases/tag/v0.0.10
