@@ -1,7 +1,7 @@
-//! High-level VFX Pack lifecycle manager: XDG role-tiered discovery, multi-pass
+//! High-level VFX Pack lifecycle manager: XDG discovery, multi-pass
 //! Backdrop → Lyrics → Overlay composition, declarative `[presentation]`
 //! resolution, hot-reload polling, TTML lyric rasterization, and crash sentinel
-//! (ADR-0010 & ADR-0011).
+//! (ADR-0010, ADR-0011 & ADR-0016).
 
 use crate::vfx::abi::{
     VfxLyricFrame, VfxPointerInput, VfxPointerTracker, VfxTrackMeta, VfxUniforms,
@@ -13,13 +13,15 @@ use crate::vfx::conditioning::{AudioConditioner, AudioConditioningConfig};
 use crate::vfx::gpu::VfxGpuState;
 use crate::vfx::lyrics_raster::{AsyncLyricRasterizer, LYRIC_TEX_HEIGHT, LYRIC_TEX_WIDTH};
 use crate::vfx::manifest::{
-    LyricsStyle, MAX_VFX_PARAMS, ResolvedPresentation, VfxConfig, VfxPack, VfxPaths,
-    VfxPresentationSpec, discover_packs,
+    LyricsStyle, MAX_VFX_PARAMS, ResolvedPresentation, VfxConfig, VfxDiagnostic, VfxPack,
+    VfxPackOrigin, VfxPackSource, VfxPaths, VfxPresentationSpec, discover_packs,
 };
 use crate::vfx::sentinel::VfxSentinel;
 use optics_gfx::{Device, sys};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
+use std::fs;
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 use wavora_audio_analysis::AudioFeatures;
 
@@ -27,18 +29,82 @@ const HOT_RELOAD_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const BUILTIN_CHROMA_WAVE_ID: &str = "__builtin_chroma_wave";
 const BUILTIN_CHROMA_WAVE_WGSL: &str = include_str!("builtin_chroma_wave.wgsl");
 
+/// Lifecycle stage at which a VFX pack failed to load or execute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VfxFailureStage {
+    /// Quarantined by the crash sentinel after an interrupted activation.
+    Quarantined,
+    /// Pack ID no longer exists in any discovered directory.
+    Missing,
+    /// `manifest.toml` failed to read or validate.
+    Manifest,
+    /// WGSL compilation or SPIR-V ABI validation failed.
+    ShaderCompile,
+    /// GPU compute pipeline creation failed.
+    GpuPipeline,
+    /// Per-frame GPU dispatch failed.
+    RuntimeDispatch,
+}
+
+/// Structured failure record for the active or requested VFX pack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VfxLoadFailure {
+    pub pack_id: String,
+    pub pack_name: String,
+    pub stage: VfxFailureStage,
+    pub message: String,
+}
+
+/// Unified, single-source-of-truth loading state for the active VFX pack.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum VfxLoadState {
+    /// Active pack (or built-in `Chroma Wave`) is ready to render.
+    #[default]
+    Ready,
+    /// Loading, compilation, or execution failed; rendering is paused until
+    /// hot-reload detects a file change, the user retries, or another pack is chosen.
+    Failed(VfxLoadFailure),
+}
+
+/// Structured startup recovery notice emitted during boot/config application.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VfxStartupNotice {
+    /// A pack crashed during a previous session and was quarantined.
+    Quarantined { pack_id: String },
+    /// A persisted `active_pack_id` was missing on disk and fell back to default.
+    MissingFallback { pack_id: String },
+}
+
+/// Result of installing a VFX pack into the user's XDG VFX directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VfxInstallOutcome {
+    pub pack_id: String,
+    pub pack_name: String,
+    pub replaced: bool,
+}
+
+/// Latch preventing per-frame re-reads/re-compiles of a broken pack until
+/// hot-reload observes a file change or the user explicitly retries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum FailedLatch {
+    #[default]
+    None,
+    Latched(Option<SystemTime>),
+}
+
 /// Manages unified external VFX packs (each owning its complete multi-pass GPU
 /// pipeline: Pass 1 `entry`, optional `buffer_a` / `[particles]`, optional
 /// Pass 2 `HiDPI` `lyrics_pass`, and optional Pass 3 `HiDPI` `overlay_pass`).
 pub struct VfxManager {
     paths: VfxPaths,
     packs: Vec<VfxPack>,
-    diagnostics: Vec<String>,
+    diagnostics: Vec<VfxDiagnostic>,
     sentinel: VfxSentinel,
-    last_crashed_id: Option<String>,
+    startup_notices: Vec<VfxStartupNotice>,
     /// Selected unified VFX pack (`None` = built-in `Chroma Wave`).
     active_pack_id: Option<String>,
     active_stamp: Option<SystemTime>,
+    failed_latch: FailedLatch,
     last_poll: Instant,
     params: [f32; MAX_VFX_PARAMS],
     saved_pack_params: BTreeMap<String, Vec<f32>>,
@@ -56,7 +122,9 @@ pub struct VfxManager {
     /// immediate consumption by [`Self::render_overlay_over_image`] on the same
     /// frame (full-scene post-processing over native UI lyrics & cover art).
     pending_overlay_uniforms: Option<VfxUniforms>,
-    last_error: Option<String>,
+    load_state: VfxLoadState,
+    failure_seq: u64,
+    state_revision: u64,
     gpu: Option<VfxGpuState>,
     lyric_raster: Option<AsyncLyricRasterizer>,
     last_lyric_keys: [Option<u64>; 3],
@@ -78,16 +146,21 @@ impl VfxManager {
     #[must_use]
     pub fn new(paths: VfxPaths) -> Self {
         let defaults = VfxConfig::default();
-        let (sentinel, last_crashed_id) = VfxSentinel::open(&paths.state_dir);
+        let (sentinel, crashed_id) = VfxSentinel::open(&paths.state_dir);
         let (packs, diagnostics) = discover_packs(&paths);
+        let mut startup_notices = Vec::new();
+        if let Some(pack_id) = crashed_id {
+            startup_notices.push(VfxStartupNotice::Quarantined { pack_id });
+        }
         Self {
             paths,
             packs,
             diagnostics,
             sentinel,
-            last_crashed_id,
+            startup_notices,
             active_pack_id: None,
             active_stamp: None,
+            failed_latch: FailedLatch::None,
             last_poll: Instant::now(),
             params: [0.0; MAX_VFX_PARAMS],
             saved_pack_params: BTreeMap::new(),
@@ -98,7 +171,9 @@ impl VfxManager {
             frame_index: 0,
             pack_start_elapsed: None,
             pending_overlay_uniforms: None,
-            last_error: None,
+            load_state: VfxLoadState::Ready,
+            failure_seq: 0,
+            state_revision: 1,
             gpu: None,
             lyric_raster: None,
             last_lyric_keys: [None; 3],
@@ -109,15 +184,50 @@ impl VfxManager {
         }
     }
 
+    /// Configured XDG & dev VFX directory paths.
+    #[must_use]
+    pub const fn paths(&self) -> &VfxPaths {
+        &self.paths
+    }
+
     /// Re-scans XDG data directories and `WAVORA_VFX_DIR`, invalidating
-    /// hot-reload stamps so modified packs recompile on the next frame.
-    pub fn rescan(&mut self) {
+    /// hot-reload stamps and failure latches so modified packs recompile on
+    /// the next frame. Returns `(valid_pack_count, diagnostic_count)`.
+    pub fn rescan(&mut self) -> (usize, usize) {
         let (packs, diagnostics) = discover_packs(&self.paths);
         self.packs = packs;
         self.diagnostics = diagnostics;
         self.active_stamp = None;
         self.pending_overlay_uniforms = None;
-        self.last_error = None;
+        self.clear_failure();
+        if let Some(active_id) = self.active_pack_id.clone() {
+            if self.sentinel.is_quarantined(&active_id) {
+                let pack_name = self
+                    .packs
+                    .iter()
+                    .find(|p| p.manifest.id == active_id)
+                    .map_or_else(|| active_id.clone(), |p| p.manifest.name.clone());
+                self.record_failure(
+                    active_id.clone(),
+                    pack_name,
+                    VfxFailureStage::Quarantined,
+                    format!(
+                        "VFX pack `{active_id}` was quarantined after a previous crash; clear quarantine to retry"
+                    ),
+                    None,
+                );
+            } else if !self.packs.iter().any(|p| p.manifest.id == active_id) {
+                self.record_failure(
+                    active_id.clone(),
+                    active_id,
+                    VfxFailureStage::Missing,
+                    "VFX pack is no longer present on disk".to_owned(),
+                    None,
+                );
+            }
+        }
+        self.bump_revision();
+        (self.packs.len(), self.diagnostics.len())
     }
 
     /// All discovered valid VFX packs.
@@ -128,20 +238,88 @@ impl VfxManager {
 
     /// Non-fatal discovery diagnostics (malformed manifests, invalid archives).
     #[must_use]
-    pub fn diagnostics(&self) -> &[String] {
+    pub fn diagnostics(&self) -> &[VfxDiagnostic] {
         &self.diagnostics
     }
 
-    /// Most recent compiler or runtime error for the selected pack, if any.
+    /// Current unified loading state of the active/requested VFX pack.
     #[must_use]
-    pub fn last_error(&self) -> Option<&str> {
-        self.last_error.as_deref()
+    pub const fn load_state(&self) -> &VfxLoadState {
+        &self.load_state
     }
 
-    /// Consumes the pack ID quarantined on startup (if a prior run crashed
-    /// while activating it) so the UI can show a notification toast.
-    pub fn take_startup_crash_notice(&mut self) -> Option<String> {
-        self.last_crashed_id.take()
+    /// Active failure details when [`Self::load_state`] is [`VfxLoadState::Failed`].
+    #[must_use]
+    pub const fn load_failure(&self) -> Option<&VfxLoadFailure> {
+        match &self.load_state {
+            VfxLoadState::Ready => None,
+            VfxLoadState::Failed(failure) => Some(failure),
+        }
+    }
+
+    /// Monotonic sequence counter incremented whenever a new load failure occurs.
+    #[must_use]
+    pub const fn failure_seq(&self) -> u64 {
+        self.failure_seq
+    }
+
+    /// Monotonic revision incremented on any pack selection, tuning, scale,
+    /// conditioning, rescan, retry, install, or failure state transition so
+    /// cached display lists invalidate immediately even while playback is paused.
+    #[must_use]
+    pub const fn state_revision(&self) -> u64 {
+        self.state_revision
+    }
+
+    fn bump_revision(&mut self) {
+        self.state_revision = self.state_revision.wrapping_add(1).max(1);
+    }
+
+    /// Most recent compiler or runtime error message for the selected pack, if any.
+    #[must_use]
+    pub fn last_error(&self) -> Option<&str> {
+        self.load_failure().map(|f| f.message.as_str())
+    }
+
+    /// Whether `pack_id` is currently quarantined by the crash sentinel.
+    #[must_use]
+    pub fn is_quarantined(&self, pack_id: &str) -> bool {
+        self.sentinel.is_quarantined(pack_id)
+    }
+
+    /// All currently quarantined pack IDs.
+    #[must_use]
+    pub fn quarantined_ids(&self) -> &BTreeSet<String> {
+        self.sentinel.quarantined_ids()
+    }
+
+    /// Consumes structured startup recovery notices (quarantined or missing packs).
+    pub fn take_startup_notices(&mut self) -> Vec<VfxStartupNotice> {
+        std::mem::take(&mut self.startup_notices)
+    }
+
+    fn clear_failure(&mut self) {
+        self.load_state = VfxLoadState::Ready;
+        self.failed_latch = FailedLatch::None;
+    }
+
+    fn record_failure(
+        &mut self,
+        pack_id: String,
+        pack_name: String,
+        stage: VfxFailureStage,
+        message: String,
+        stamp: Option<SystemTime>,
+    ) {
+        self.load_state = VfxLoadState::Failed(VfxLoadFailure {
+            pack_id,
+            pack_name,
+            stage,
+            message,
+        });
+        self.failed_latch = FailedLatch::Latched(stamp);
+        self.failure_seq = self.failure_seq.wrapping_add(1).max(1);
+        self.bump_revision();
     }
 
     /// Whether any external GPU VFX pass (backdrop, stage, or lyrics overlay)
@@ -221,10 +399,33 @@ impl VfxManager {
     }
 
     /// Applies a persisted [`VfxConfig`] loaded from `config.json` at startup.
-    /// Missing or quarantined packs fall back cleanly without failing boot.
+    /// Missing or quarantined packs fall back cleanly to built-in `Chroma Wave`
+    /// and queue a structured [`VfxStartupNotice`] without leaving a stuck error.
     pub fn apply_config(&mut self, config: &VfxConfig) {
         self.saved_pack_params = config.pack_params.clone();
-        let _ = self.select_pack(config.active_pack_id.as_deref());
+        if let Some(pack_id) = config.active_pack_id.as_deref() {
+            if self.sentinel.is_quarantined(pack_id) {
+                let already_noticed = self.startup_notices.iter().any(
+                    |n| matches!(n, VfxStartupNotice::Quarantined { pack_id: id } if id == pack_id),
+                );
+                if !already_noticed {
+                    self.startup_notices.push(VfxStartupNotice::Quarantined {
+                        pack_id: pack_id.to_owned(),
+                    });
+                }
+                let _ = self.select_pack(None);
+            } else if self.packs.iter().any(|p| p.manifest.id == pack_id) {
+                let _ = self.select_pack(Some(pack_id));
+            } else {
+                self.startup_notices
+                    .push(VfxStartupNotice::MissingFallback {
+                        pack_id: pack_id.to_owned(),
+                    });
+                let _ = self.select_pack(None);
+            }
+        } else {
+            let _ = self.select_pack(None);
+        }
         self.set_render_scale(config.render_scale);
         self.set_conditioning(config.conditioning());
     }
@@ -254,7 +455,10 @@ impl VfxManager {
 
     /// Updates a single parameter slider value for the active pack.
     pub fn set_param(&mut self, index: usize, value: f32) {
-        if index < MAX_VFX_PARAMS && value.is_finite() {
+        if index < MAX_VFX_PARAMS
+            && value.is_finite()
+            && (self.params[index] - value).abs() > f32::EPSILON
+        {
             self.params[index] = value;
             if let Some(pack) = self.active_pack() {
                 let count = pack.manifest.params.len();
@@ -264,6 +468,7 @@ impl VfxManager {
                         .insert(id, self.params[..count].to_vec());
                 }
             }
+            self.bump_revision();
         }
     }
 
@@ -276,7 +481,11 @@ impl VfxManager {
     /// Updates the offscreen render scale (`0.25..=1.0`).
     pub fn set_render_scale(&mut self, scale: f32) {
         if scale.is_finite() {
-            self.render_scale = scale.clamp(0.25, 1.0);
+            let clamped = scale.clamp(0.25, 1.0);
+            if (self.render_scale - clamped).abs() > f32::EPSILON {
+                self.render_scale = clamped;
+                self.bump_revision();
+            }
         }
     }
 
@@ -284,7 +493,11 @@ impl VfxManager {
     /// (`Lyrics`) renders at physical display resolution (ADR-0015).
     pub fn set_display_scale(&mut self, scale: f32) {
         if scale.is_finite() {
-            self.display_scale = scale.clamp(1.0, 3.0);
+            let clamped = scale.clamp(1.0, 3.0);
+            if (self.display_scale - clamped).abs() > f32::EPSILON {
+                self.display_scale = clamped;
+                self.bump_revision();
+            }
         }
     }
 
@@ -296,7 +509,11 @@ impl VfxManager {
 
     /// Updates the perceptual audio conditioning configuration.
     pub fn set_conditioning(&mut self, config: AudioConditioningConfig) {
-        self.conditioning = config.normalized();
+        let normalized = config.normalized();
+        if self.conditioning != normalized {
+            self.conditioning = normalized;
+            self.bump_revision();
+        }
     }
 
     /// Current audio-envelope smoothing (`0.0` = snappy, `1.0` = fluid).
@@ -308,7 +525,11 @@ impl VfxManager {
     /// Updates the audio-envelope smoothing (`0.0..=1.0`).
     pub fn set_smoothing(&mut self, value: f32) {
         if value.is_finite() {
-            self.conditioning.smoothing = value.clamp(0.0, 1.0);
+            let clamped = value.clamp(0.0, 1.0);
+            if (self.conditioning.smoothing - clamped).abs() > f32::EPSILON {
+                self.conditioning.smoothing = clamped;
+                self.bump_revision();
+            }
         }
     }
 
@@ -317,7 +538,7 @@ impl VfxManager {
     /// # Errors
     /// Returns a diagnostic if the pack is quarantined or missing.
     pub fn select_pack(&mut self, pack_id: Option<&str>) -> Result<(), String> {
-        self.last_error = None;
+        self.clear_failure();
         self.pointer.reset_clicks();
         self.pending_overlay_uniforms = None;
         let Some(id) = pack_id else {
@@ -332,18 +553,42 @@ impl VfxManager {
                 gpu.clear_pack_pipelines();
             }
             self.sentinel.clear_pending();
+            self.bump_revision();
             return Ok(());
         };
         if self.sentinel.is_quarantined(id) {
+            let pack_name = self
+                .packs
+                .iter()
+                .find(|p| p.manifest.id == id)
+                .map_or_else(|| id.to_owned(), |p| p.manifest.name.clone());
             let msg = format!(
-                "VFX pack `{id}` was quarantined after a previous crash; edit or clear quarantine to retry"
+                "VFX pack `{id}` was quarantined after a previous crash; clear quarantine to retry"
             );
-            self.last_error = Some(msg.clone());
+            self.active_pack_id = Some(id.to_owned());
+            self.active_stamp = None;
+            if let Some(gpu) = &mut self.gpu {
+                gpu.clear_pack_pipelines();
+            }
+            self.sentinel.clear_pending();
+            self.record_failure(
+                id.to_owned(),
+                pack_name,
+                VfxFailureStage::Quarantined,
+                msg.clone(),
+                None,
+            );
             return Err(msg);
         }
         let Some(pack) = self.packs.iter().find(|p| p.manifest.id == id).cloned() else {
             let msg = format!("VFX pack `{id}` not found");
-            self.last_error = Some(msg.clone());
+            self.record_failure(
+                id.to_owned(),
+                id.to_owned(),
+                VfxFailureStage::Missing,
+                msg.clone(),
+                None,
+            );
             return Err(msg);
         };
         let mut params = pack.manifest.default_param_values();
@@ -361,12 +606,207 @@ impl VfxManager {
         self.active_stamp = None;
         self.frame_index = 0;
         self.pack_start_elapsed = None;
+        self.bump_revision();
         Ok(())
+    }
+
+    /// Clears the failure latch and forces the active pack to recompile on the
+    /// next rendered frame.
+    pub fn retry_active_pack(&mut self) {
+        self.active_stamp = None;
+        self.pending_overlay_uniforms = None;
+        self.clear_failure();
+        self.bump_revision();
     }
 
     /// Clears quarantine for `pack_id`.
     pub fn clear_quarantine(&mut self, pack_id: &str) {
         self.sentinel.clear_quarantine(pack_id);
+        if self
+            .load_failure()
+            .is_some_and(|f| f.stage == VfxFailureStage::Quarantined && f.pack_id == pack_id)
+        {
+            self.clear_failure();
+            self.bump_revision();
+        }
+    }
+
+    /// Clears quarantine for `pack_id` and immediately selects it.
+    ///
+    /// # Errors
+    /// Returns a diagnostic if the pack is no longer discovered.
+    pub fn clear_quarantine_and_select(&mut self, pack_id: &str) -> Result<(), String> {
+        self.sentinel.clear_quarantine(pack_id);
+        self.select_pack(Some(pack_id))
+    }
+
+    /// Validates, installs, and activates a VFX pack from a `.wvfx`/`.zip`
+    /// archive or unpacked directory into `paths.data_dir`.
+    ///
+    /// All declared shaders (`entry`, `buffer_a`, `lyrics_pass`, `overlay_pass`,
+    /// `[particles]`) are compiled or ABI-validated before touching `data_dir`
+    /// so broken packs are rejected cleanly before installation.
+    ///
+    /// # Errors
+    /// Returns a human-readable diagnostic if loading, validation, or copying fails.
+    pub fn install_pack(&mut self, source_path: &Path) -> Result<VfxInstallOutcome, String> {
+        let pack = VfxPack::load_from_path(source_path, VfxPackOrigin::User)?;
+        validate_pack_shaders(&pack, Some(&self.paths.cache_dir))?;
+
+        let pack_id = pack.manifest.id.clone();
+        let pack_name = pack.manifest.name.clone();
+        fs::create_dir_all(&self.paths.data_dir).map_err(|err| {
+            format!(
+                "failed to create VFX directory {}: {err}",
+                self.paths.data_dir.display()
+            )
+        })?;
+
+        let dest_dir = self.paths.data_dir.join(&pack_id);
+        let dest_wvfx = self.paths.data_dir.join(format!("{pack_id}.wvfx"));
+        let dest_zip = self.paths.data_dir.join(format!("{pack_id}.zip"));
+
+        let same_path = |target: &Path| {
+            fs::canonicalize(source_path)
+                .is_ok_and(|src| fs::canonicalize(target).is_ok_and(|dst| src == dst))
+        };
+
+        let replaced = dest_dir.exists() || dest_wvfx.exists() || dest_zip.exists();
+        let pid = std::process::id();
+
+        match &pack.source {
+            VfxPackSource::Archive(_) => {
+                if !same_path(&dest_wvfx) {
+                    let tmp_wvfx = self
+                        .paths
+                        .data_dir
+                        .join(format!(".tmp-install-{pack_id}-{pid}.wvfx"));
+                    let _ = fs::remove_file(&tmp_wvfx);
+                    if let Err(err) = fs::copy(source_path, &tmp_wvfx) {
+                        let _ = fs::remove_file(&tmp_wvfx);
+                        return Err(format!(
+                            "failed to stage {} to {}: {err}",
+                            source_path.display(),
+                            tmp_wvfx.display()
+                        ));
+                    }
+                    if let Err(err) = fs::rename(&tmp_wvfx, &dest_wvfx) {
+                        let _ = fs::remove_file(&tmp_wvfx);
+                        return Err(format!("failed to install {}: {err}", dest_wvfx.display()));
+                    }
+                    if dest_dir.exists() {
+                        let _ = fs::remove_dir_all(&dest_dir);
+                    }
+                    if dest_zip.exists() {
+                        let _ = fs::remove_file(&dest_zip);
+                    }
+                }
+            }
+            VfxPackSource::Directory(_) => {
+                if !same_path(&dest_dir) {
+                    if let (Ok(src_canon), Ok(dst_canon)) =
+                        (fs::canonicalize(source_path), fs::canonicalize(&dest_dir))
+                        && (src_canon.starts_with(&dst_canon) || dst_canon.starts_with(&src_canon))
+                    {
+                        return Err(format!(
+                            "cannot install nested VFX directory {} into {}",
+                            source_path.display(),
+                            dest_dir.display()
+                        ));
+                    }
+                    let tmp_dir = self
+                        .paths
+                        .data_dir
+                        .join(format!(".tmp-install-{pack_id}-{pid}"));
+                    let _ = fs::remove_dir_all(&tmp_dir);
+                    if let Err(err) = copy_dir_recursive(source_path, &tmp_dir) {
+                        let _ = fs::remove_dir_all(&tmp_dir);
+                        return Err(err);
+                    }
+                    let backup_dir = self
+                        .paths
+                        .data_dir
+                        .join(format!(".tmp-backup-{pack_id}-{pid}"));
+                    let _ = fs::remove_dir_all(&backup_dir);
+                    let had_dest_dir = dest_dir.exists();
+                    if had_dest_dir && let Err(err) = fs::rename(&dest_dir, &backup_dir) {
+                        let _ = fs::remove_dir_all(&tmp_dir);
+                        return Err(format!(
+                            "failed to back up existing {}: {err}",
+                            dest_dir.display()
+                        ));
+                    }
+                    if let Err(err) = fs::rename(&tmp_dir, &dest_dir) {
+                        let _ = fs::remove_dir_all(&tmp_dir);
+                        if had_dest_dir {
+                            let _ = fs::rename(&backup_dir, &dest_dir);
+                        }
+                        return Err(format!("failed to install {}: {err}", dest_dir.display()));
+                    }
+                    if had_dest_dir {
+                        let _ = fs::remove_dir_all(&backup_dir);
+                    }
+                    if dest_wvfx.exists() {
+                        let _ = fs::remove_file(&dest_wvfx);
+                    }
+                    if dest_zip.exists() {
+                        let _ = fs::remove_file(&dest_zip);
+                    }
+                }
+            }
+        }
+
+        // Installing or updating a pack clears any stale quarantine for its ID.
+        self.sentinel.clear_quarantine(&pack_id);
+        let _ = self.rescan();
+        self.select_pack(Some(&pack_id))?;
+
+        Ok(VfxInstallOutcome {
+            pack_id,
+            pack_name,
+            replaced,
+        })
+    }
+
+    /// Uninstalls a user-installed VFX pack from `paths.data_dir`.
+    ///
+    /// # Errors
+    /// Returns a diagnostic if the pack does not exist, is not user-installed,
+    /// or cannot be removed from disk.
+    pub fn uninstall_pack(&mut self, pack_id: &str) -> Result<(), String> {
+        let Some(pack) = self
+            .packs
+            .iter()
+            .find(|p| p.manifest.id == pack_id)
+            .cloned()
+        else {
+            return Err(format!("VFX pack `{pack_id}` not found"));
+        };
+        if !pack.is_uninstallable() {
+            return Err(format!(
+                "VFX pack `{pack_id}` is not a user-installed pack and cannot be uninstalled"
+            ));
+        }
+        let target = pack.source_path();
+        if !target.starts_with(&self.paths.data_dir) {
+            return Err(format!(
+                "refusing to delete VFX pack outside {}",
+                self.paths.data_dir.display()
+            ));
+        }
+        match &pack.source {
+            VfxPackSource::Directory(dir) => fs::remove_dir_all(dir)
+                .map_err(|err| format!("failed to remove {}: {err}", dir.display()))?,
+            VfxPackSource::Archive(file) => fs::remove_file(file)
+                .map_err(|err| format!("failed to remove {}: {err}", file.display()))?,
+        }
+        self.sentinel.clear_quarantine(pack_id);
+        self.saved_pack_params.remove(pack_id);
+        if self.active_pack_id.as_deref() == Some(pack_id) {
+            let _ = self.select_pack(None);
+        }
+        let _ = self.rescan();
+        Ok(())
     }
 
     /// Updates the interactive pointer state relative to the active VFX viewport.
@@ -545,7 +985,29 @@ impl VfxManager {
                 Some(raw_img)
             }
             Err(err) => {
-                self.last_error = Some(err);
+                let (pack_id, pack_name, stamp) = self.active_pack().map_or_else(
+                    || {
+                        (
+                            BUILTIN_CHROMA_WAVE_ID.to_owned(),
+                            "Chroma Wave".to_owned(),
+                            None,
+                        )
+                    },
+                    |p| {
+                        (
+                            p.manifest.id.clone(),
+                            p.manifest.name.clone(),
+                            p.hot_reload_stamp(),
+                        )
+                    },
+                );
+                self.record_failure(
+                    pack_id,
+                    pack_name,
+                    VfxFailureStage::RuntimeDispatch,
+                    err,
+                    stamp,
+                );
                 None
             }
         }
@@ -583,44 +1045,86 @@ impl VfxManager {
 
         // 1. Ensure active unified pack (or built-in GPU Chroma Wave) is compiled.
         if let Some(pack_id) = self.active_pack_id.clone() {
+            if self.sentinel.is_quarantined(&pack_id) {
+                return None;
+            }
             let Some(pack) = self
                 .packs
                 .iter()
                 .find(|p| p.manifest.id == pack_id)
                 .cloned()
             else {
-                self.last_error = Some(format!("VFX pack `{pack_id}` not found"));
+                if self.failed_latch == FailedLatch::None {
+                    self.record_failure(
+                        pack_id.clone(),
+                        pack_id.clone(),
+                        VfxFailureStage::Missing,
+                        format!("VFX pack `{pack_id}` not found"),
+                        None,
+                    );
+                }
                 return None;
             };
+            let current_stamp = pack.hot_reload_stamp();
+            if let FailedLatch::Latched(failed_stamp) = self.failed_latch {
+                // Do not re-read or re-compile a broken pack every frame; wait
+                // until hot-reload observes a file modification or the user
+                // explicitly triggers retry/rescan.
+                if !poll_due || current_stamp == failed_stamp {
+                    return None;
+                }
+                self.clear_failure();
+            }
             let needs_compile = self.active_stamp.is_none()
                 || self.gpu.as_ref().and_then(VfxGpuState::active_pack_id)
                     != Some(pack_id.as_str())
-                || (poll_due && pack.hot_reload_stamp() != self.active_stamp);
+                || (poll_due && current_stamp != self.active_stamp);
             if needs_compile {
                 let mut pack = pack;
                 if let Err(err) = pack.reload_manifest() {
-                    self.last_error = Some(err);
+                    self.record_failure(
+                        pack_id,
+                        pack.manifest.name.clone(),
+                        VfxFailureStage::Manifest,
+                        err,
+                        current_stamp,
+                    );
                     return None;
                 }
                 if let Some(slot) = self.packs.iter_mut().find(|p| p.manifest.id == pack_id) {
                     *slot = pack.clone();
                 }
-                if let Err(err) = self.compile_and_install_pack(device, &pack) {
-                    self.last_error = Some(err);
+                if let Err((stage, err)) = self.compile_and_install_pack(device, &pack) {
+                    self.record_failure(
+                        pack_id,
+                        pack.manifest.name.clone(),
+                        stage,
+                        err,
+                        pack.hot_reload_stamp(),
+                    );
                     return None;
                 }
                 self.active_stamp = pack.hot_reload_stamp().or(Some(SystemTime::UNIX_EPOCH));
-                self.last_error = None;
+                self.clear_failure();
                 self.sentinel.begin_activation(&pack_id);
             }
         } else if self.gpu.as_ref().and_then(VfxGpuState::active_pack_id)
             != Some(BUILTIN_CHROMA_WAVE_ID)
         {
-            if let Err(err) = self.compile_and_install_builtin_chroma_wave(device) {
-                self.last_error = Some(err);
+            if self.failed_latch != FailedLatch::None {
                 return None;
             }
-            self.last_error = None;
+            if let Err((stage, err)) = self.compile_and_install_builtin_chroma_wave(device) {
+                self.record_failure(
+                    BUILTIN_CHROMA_WAVE_ID.to_owned(),
+                    "Chroma Wave".to_owned(),
+                    stage,
+                    err,
+                    None,
+                );
+                return None;
+            }
+            self.clear_failure();
         }
 
         let uses_lyrics = self.active_uses_lyrics();
@@ -855,21 +1359,50 @@ impl VfxManager {
             }
             Err(err) => {
                 self.pending_overlay_uniforms = None;
-                self.last_error = Some(err);
+                let (pack_id, pack_name, stamp) = self.active_pack().map_or_else(
+                    || {
+                        (
+                            BUILTIN_CHROMA_WAVE_ID.to_owned(),
+                            "Chroma Wave".to_owned(),
+                            None,
+                        )
+                    },
+                    |p| {
+                        (
+                            p.manifest.id.clone(),
+                            p.manifest.name.clone(),
+                            p.hot_reload_stamp(),
+                        )
+                    },
+                );
+                self.record_failure(
+                    pack_id,
+                    pack_name,
+                    VfxFailureStage::RuntimeDispatch,
+                    err,
+                    stamp,
+                );
                 None
             }
         }
     }
 
-    fn compile_and_install_builtin_chroma_wave(&mut self, device: &Device) -> Result<(), String> {
-        let compiled = compile_vfx_wgsl(BUILTIN_CHROMA_WAVE_WGSL, Some(&self.paths.cache_dir))?;
+    fn compile_and_install_builtin_chroma_wave(
+        &mut self,
+        device: &Device,
+    ) -> Result<(), (VfxFailureStage, String)> {
+        let compiled = compile_vfx_wgsl(BUILTIN_CHROMA_WAVE_WGSL, Some(&self.paths.cache_dir))
+            .map_err(|err| (VfxFailureStage::ShaderCompile, err))?;
         if self.gpu.is_none() {
-            self.gpu = Some(VfxGpuState::new(device)?);
+            self.gpu =
+                Some(VfxGpuState::new(device).map_err(|err| (VfxFailureStage::GpuPipeline, err))?);
         }
-        let gpu = self
-            .gpu
-            .as_mut()
-            .ok_or_else(|| "VFX GPU state unavailable".to_owned())?;
+        let gpu = self.gpu.as_mut().ok_or_else(|| {
+            (
+                VfxFailureStage::GpuPipeline,
+                "VFX GPU state unavailable".to_owned(),
+            )
+        })?;
         gpu.set_pack_pipelines(
             device,
             BUILTIN_CHROMA_WAVE_ID,
@@ -879,49 +1412,114 @@ impl VfxManager {
             None,
             None,
         )
+        .map_err(|err| (VfxFailureStage::GpuPipeline, err))
     }
 
-    fn compile_and_install_pack(&mut self, device: &Device, pack: &VfxPack) -> Result<(), String> {
-        let entry_asset = pack.read_entry_asset()?;
-        let main_compiled = prepare_vfx_shader(&entry_asset, Some(&self.paths.cache_dir))?;
-
-        let buffer_a_compiled = match pack.read_buffer_a_asset()? {
-            Some(asset) => Some(prepare_vfx_shader(&asset, Some(&self.paths.cache_dir))?),
-            None => None,
-        };
-        let lyrics_compiled = match pack.read_lyrics_pass_asset()? {
-            Some(asset) => Some(prepare_vfx_shader(&asset, Some(&self.paths.cache_dir))?),
-            None => None,
-        };
-        let overlay_compiled = match pack.read_overlay_pass_asset()? {
-            Some(asset) => Some(prepare_vfx_shader(&asset, Some(&self.paths.cache_dir))?),
-            None => None,
-        };
-        let particles_compiled = match pack.read_particles_asset()? {
-            Some((asset, count)) => Some((
-                prepare_vfx_particle_shader(&asset, Some(&self.paths.cache_dir))?,
-                count,
-            )),
-            None => None,
-        };
+    fn compile_and_install_pack(
+        &mut self,
+        device: &Device,
+        pack: &VfxPack,
+    ) -> Result<(), (VfxFailureStage, String)> {
+        let compiled = compile_pack_shaders(pack, Some(&self.paths.cache_dir))
+            .map_err(|err| (VfxFailureStage::ShaderCompile, err))?;
 
         if self.gpu.is_none() {
-            self.gpu = Some(VfxGpuState::new(device)?);
+            self.gpu =
+                Some(VfxGpuState::new(device).map_err(|err| (VfxFailureStage::GpuPipeline, err))?);
         }
-        let gpu = self
-            .gpu
-            .as_mut()
-            .ok_or_else(|| "VFX GPU state unavailable".to_owned())?;
+        let gpu = self.gpu.as_mut().ok_or_else(|| {
+            (
+                VfxFailureStage::GpuPipeline,
+                "VFX GPU state unavailable".to_owned(),
+            )
+        })?;
         gpu.set_pack_pipelines(
             device,
             &pack.manifest.id,
-            &main_compiled.spirv,
-            buffer_a_compiled.as_ref().map(|c| c.spirv.as_slice()),
-            lyrics_compiled.as_ref().map(|c| c.spirv.as_slice()),
-            overlay_compiled.as_ref().map(|c| c.spirv.as_slice()),
-            particles_compiled
+            &compiled.main.spirv,
+            compiled.buffer_a.as_ref().map(|c| c.spirv.as_slice()),
+            compiled.lyrics.as_ref().map(|c| c.spirv.as_slice()),
+            compiled.overlay.as_ref().map(|c| c.spirv.as_slice()),
+            compiled
+                .particles
                 .as_ref()
                 .map(|(c, count)| (c.spirv.as_slice(), *count)),
         )
+        .map_err(|err| (VfxFailureStage::GpuPipeline, err))
     }
+}
+
+struct CompiledPackShaders {
+    main: crate::vfx::compiler::CompiledVfxShader,
+    buffer_a: Option<crate::vfx::compiler::CompiledVfxShader>,
+    lyrics: Option<crate::vfx::compiler::CompiledVfxShader>,
+    overlay: Option<crate::vfx::compiler::CompiledVfxShader>,
+    particles: Option<(crate::vfx::compiler::CompiledVfxShader, u32)>,
+}
+
+fn compile_pack_shaders(
+    pack: &VfxPack,
+    cache_dir: Option<&Path>,
+) -> Result<CompiledPackShaders, String> {
+    let entry_asset = pack.read_entry_asset()?;
+    let main = prepare_vfx_shader(&entry_asset, cache_dir)?;
+
+    let buffer_a = match pack.read_buffer_a_asset()? {
+        Some(asset) => Some(prepare_vfx_shader(&asset, cache_dir)?),
+        None => None,
+    };
+    let lyrics = match pack.read_lyrics_pass_asset()? {
+        Some(asset) => Some(prepare_vfx_shader(&asset, cache_dir)?),
+        None => None,
+    };
+    let overlay = match pack.read_overlay_pass_asset()? {
+        Some(asset) => Some(prepare_vfx_shader(&asset, cache_dir)?),
+        None => None,
+    };
+    let particles = match pack.read_particles_asset()? {
+        Some((asset, count)) => Some((prepare_vfx_particle_shader(&asset, cache_dir)?, count)),
+        None => None,
+    };
+
+    Ok(CompiledPackShaders {
+        main,
+        buffer_a,
+        lyrics,
+        overlay,
+        particles,
+    })
+}
+
+fn validate_pack_shaders(pack: &VfxPack, cache_dir: Option<&Path>) -> Result<(), String> {
+    compile_pack_shaders(pack, cache_dir).map(|_| ())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst)
+        .map_err(|err| format!("failed to create directory {}: {err}", dst.display()))?;
+    let entries = fs::read_dir(src)
+        .map_err(|err| format!("failed to read directory {}: {err}", src.display()))?;
+    for entry in entries {
+        let entry =
+            entry.map_err(|err| format!("failed to read entry in {}: {err}", src.display()))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|err| format!("failed to inspect {}: {err}", entry.path().display()))?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            fs::copy(entry.path(), &target).map_err(|err| {
+                format!(
+                    "failed to copy {} to {}: {err}",
+                    entry.path().display(),
+                    target.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
 }

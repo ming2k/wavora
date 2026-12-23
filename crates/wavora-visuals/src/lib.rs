@@ -444,6 +444,7 @@ pub struct VisualRenderer {
     last_stage_size: Option<(u32, u32)>,
     last_artwork_revision: Option<u64>,
     last_material_revision: u64,
+    last_vfx_revision: u64,
     has_painted: bool,
     last_geometry: Option<(f32, f32)>,
 }
@@ -473,6 +474,7 @@ impl VisualRenderer {
         self.last_stage_size = None;
         self.last_artwork_revision = None;
         self.last_material_revision = 0;
+        self.last_vfx_revision = 0;
         self.stage_material.clear();
         self.has_painted = false;
         self.last_geometry = None;
@@ -538,6 +540,7 @@ impl VisualRenderer {
         self.cached_stage = None;
         self.cached_scene = None;
         self.last_stage_size = None;
+        self.last_vfx_revision = 0;
     }
 
     /// Prepares GPU material textures (when `device` is available) and returns
@@ -600,8 +603,11 @@ impl VisualRenderer {
 
         let size_key = (vw.to_bits(), vh.to_bits());
         let art_revision = artwork.map(|(_, revision)| revision);
+        let vfx_revision = self.vfx.state_revision();
         let needs_dispatch = self.cached_stage.is_none()
             || force_redraw
+            || self.last_vfx_revision != vfx_revision
+            || self.vfx.load_failure().is_some()
             || self.vfx.has_pending_lyric_raster()
             || self.vfx.needs_interaction_redraw()
             || self.last_stage_size != Some(size_key)
@@ -638,6 +644,7 @@ impl VisualRenderer {
                 self.stage_revision = self.stage_revision.wrapping_add(1).max(1);
                 self.last_stage_size = Some(size_key);
                 self.last_artwork_revision = art_revision;
+                self.last_vfx_revision = self.vfx.state_revision();
                 self.has_painted = true;
                 self.last_geometry = Some((vw, vh));
                 return self.cached_stage.as_ref().map(|l| (l, self.stage_revision));
@@ -646,6 +653,7 @@ impl VisualRenderer {
 
         self.cached_stage = None;
         self.cached_scene = None;
+        self.last_vfx_revision = self.vfx.state_revision();
         None
     }
 

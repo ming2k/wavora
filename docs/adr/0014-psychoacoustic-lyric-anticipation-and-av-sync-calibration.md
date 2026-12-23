@@ -42,9 +42,9 @@ After ADR-0013 eliminated staircase clock jitter and per-frame lyric rasterizati
   - **Bluetooth Low-Latency (`aptX LL` / `FastStream` / `LC3` / `Opus`)**: `+35 ms`
   - **Bluetooth `aptX` / `aptX HD` / `aptX Adaptive`**: `+70 ms`
   - **Bluetooth `LDAC`**: `+90 ms`
-  - **Bluetooth `SBC` / `SBC-XQ` (or unspecified `BlueZ5`)**: `+100 ms`
+  - **Bluetooth `SBC` / `SBC-XQ` (or unspecified `BlueZ5`)**: `+0 ms`
   - **Bluetooth `AAC`**: `+115 ms`
-  An event-driven `PipeWire` monitor (`pw-dump -m -N`, 0% idle CPU, cleanly terminated on `AudioController::drop`) runs from startup and wakes immediately whenever the user hot-switches default audio outputs (Speakers ↔ Bluetooth ↔ HDMI), connects/disconnects a headset, or changes codecs—updating the shared `live_sink_latency_ns` (rounded cleanly to the 10 ms grid, e.g. `320 ms` for SBC) and waking the UI even while paused or idle. The live breakdown (`OutputLatencySnapshot`) is displayed in **Settings → VFX** (`vfx_inspector`) right beside the live VFX preview viewport.
+  An event-driven `PipeWire` monitor (`pw-dump -m -N`, 0% idle CPU, cleanly terminated on `AudioController::drop`) runs from startup and wakes immediately whenever the user hot-switches default audio outputs (Speakers ↔ Bluetooth ↔ HDMI), connects/disconnects a headset, or changes codecs—updating the shared `live_sink_latency_ns` (rounded cleanly to the 10 ms grid, e.g. `220 ms` for SBC) and waking the UI even while paused or idle. The live breakdown (`OutputLatencySnapshot`) is displayed in **Settings → VFX** (`vfx_inspector`) right beside the live VFX preview viewport.
 - **Persisted Additive Visual Trim (`AppConfig::av_sync_offset_ms: i32`)**: Default `0 ms`, clamped to `-400..=600 ms` (`10 ms` step), added strictly on top of the auto-detected protocol offset. The asymmetric `-400..+600 ms` range eliminates dead zones: negative advance cannot exceed the physical `appsrc` (150 ms) + auto-latency lookahead horizon, whereas positive delay cleanly covers high-latency Bluetooth/TV/AVR sinks via `pending_analysis`.
   - **Positive (`+N ms`)**: Delay visuals & lyrics further relative to the audio stream.
   - **Negative (`-N ms`)**: Advance visuals & lyrics relative to the audio stream.

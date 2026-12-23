@@ -117,6 +117,29 @@ const fn devtools_mode() -> DevtoolsMode {
     }
 }
 
+/// Splits CLI path arguments into `(audio_paths, vfx_pack_paths)` so `.wvfx`
+/// archives passed on the command line route directly into the VFX installer
+/// instead of being rejected as unsupported audio files.
+fn partition_cli_paths(
+    paths: Vec<std::path::PathBuf>,
+) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+    let mut audio = Vec::with_capacity(paths.len());
+    let mut vfx = Vec::new();
+    for path in paths {
+        let is_wvfx = path.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("wvfx"));
+        if is_wvfx {
+            vfx.push(path);
+        } else {
+            audio.push(path);
+        }
+    }
+    (audio, vfx)
+}
+
 /// Starts Wavora and runs the Optics event loop until the window closes.
 ///
 /// # Errors
@@ -128,7 +151,7 @@ pub fn run() -> Result<(), UiError> {
     require_supported_optics()?;
     let store = PersistenceStore::discover()?;
     let (mut persistent, recovered_files) = store.load_resilient()?;
-    let paths = command_line_paths();
+    let (paths, cli_vfx_paths) = partition_cli_paths(command_line_paths());
     if persistent
         .config
         .seed_default_music_root(discover_default_music_dir().as_deref(), !paths.is_empty())
@@ -204,17 +227,35 @@ pub fn run() -> Result<(), UiError> {
         .borrow_mut()
         .vfx_mut()
         .apply_config(app.vfx_config());
-    if let Some(crashed_pack) = visual_renderer
+    let startup_notices = visual_renderer
         .borrow_mut()
         .vfx_mut()
-        .take_startup_crash_notice()
-    {
-        app.set_toast(
-            format!(
-                "Quarantined VFX pack `{crashed_pack}` after previous crash; reverted to safe theme"
+        .take_startup_notices();
+    for notice in startup_notices {
+        let msg = match notice {
+            wavora_visuals::vfx::VfxStartupNotice::Quarantined { pack_id } => format!(
+                "{}: `{pack_id}`",
+                text(app.language, Key::VfxStartupQuarantinedToast)
             ),
-            true,
+            wavora_visuals::vfx::VfxStartupNotice::MissingFallback { pack_id } => format!(
+                "{}: `{pack_id}`",
+                text(app.language, Key::VfxStartupMissingToast)
+            ),
+        };
+        app.set_toast(msg, true);
+    }
+    if !cli_vfx_paths.is_empty() {
+        let language = app.language;
+        let installed = crate::ui::install_vfx_paths(
+            &mut app,
+            visual_renderer.borrow_mut().vfx_mut(),
+            &cli_vfx_paths,
+            language,
         );
+        if installed {
+            let exported = visual_renderer.borrow().vfx().export_config();
+            app.set_vfx_config(exported);
+        }
     }
     let build_visual_renderer = Rc::clone(&visual_renderer);
     let stop_visual_renderer = Rc::clone(&visual_renderer);
@@ -582,5 +623,21 @@ mod tests {
         assert_eq!(shortcut_action(i32::from(b'x')), None);
         assert_eq!(shortcut_action(key::RETURN), None);
         assert_eq!(shortcut_action(key::TAB), None);
+    }
+
+    #[test]
+    fn partition_cli_paths_separates_wvfx_packs_from_audio_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let audio = dir.path().join("track.flac");
+        let pack = dir.path().join("nebula.wvfx");
+        let upper_pack = dir.path().join("aurora.WVFX");
+        std::fs::write(&audio, b"flac").expect("write audio");
+        std::fs::write(&pack, b"zip").expect("write pack");
+        std::fs::write(&upper_pack, b"zip").expect("write upper pack");
+
+        let (audio_paths, vfx_paths) =
+            partition_cli_paths(vec![audio.clone(), pack.clone(), upper_pack.clone()]);
+        assert_eq!(audio_paths, vec![audio]);
+        assert_eq!(vfx_paths, vec![pack, upper_pack]);
     }
 }

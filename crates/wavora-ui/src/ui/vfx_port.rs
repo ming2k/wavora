@@ -8,9 +8,58 @@
 use std::cell::RefCell;
 use std::time::Instant;
 
-use wavora_visuals::vfx::normalize_loudness_db;
+use wavora_visuals::vfx::{VfxFailureStage, VfxLoadFailure, normalize_loudness_db};
 
 use super::*;
+
+/// Localized human-readable title for a [`VfxFailureStage`], shared across
+/// VFX Studio, the viewport port, and stage notifications.
+pub(super) const fn vfx_failure_stage_label(
+    language: Language,
+    stage: VfxFailureStage,
+) -> &'static str {
+    let key = match stage {
+        VfxFailureStage::Quarantined => Key::VfxStageQuarantined,
+        VfxFailureStage::Missing => Key::VfxStageMissing,
+        VfxFailureStage::Manifest => Key::VfxStageManifest,
+        VfxFailureStage::ShaderCompile => Key::VfxStageShaderCompile,
+        VfxFailureStage::GpuPipeline => Key::VfxStageGpuPipeline,
+        VfxFailureStage::RuntimeDispatch => Key::VfxStageRuntimeDispatch,
+    };
+    text(language, key)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum VfxRecoveryAction {
+    Retry,
+    ClearQuarantine(String),
+    UseDefault,
+}
+
+/// Applies a unified VFX recovery action across both the viewport port and
+/// the VFX Studio inspector so both surfaces share identical state transitions.
+pub(super) fn apply_vfx_recovery_action(
+    app: &mut App,
+    vfx: &mut wavora_visuals::vfx::VfxManager,
+    action: VfxRecoveryAction,
+) {
+    match action {
+        VfxRecoveryAction::Retry => vfx.retry_active_pack(),
+        VfxRecoveryAction::ClearQuarantine(pack_id) => {
+            if let Err(err) = vfx.clear_quarantine_and_select(&pack_id) {
+                app.set_toast(err, true);
+            } else {
+                app.set_vfx_config(vfx.export_config());
+            }
+        }
+        VfxRecoveryAction::UseDefault => {
+            app.apply_visual_theme(0);
+            let _ = vfx.select_pack(None);
+            app.set_vfx_config(vfx.export_config());
+        }
+    }
+    app.request_animation_frame();
+}
 
 const EQ_BAR_COUNT: usize = 5;
 const EQ_BAR_WIDTH: f32 = 3.0;
@@ -280,11 +329,15 @@ pub(super) fn vfx_viewport(
                     };
                     vfx_anim_pending = h_ctx.renderer.vfx().needs_animation_frame();
                     if !rendered {
-                        let err = h_ctx.renderer.vfx().last_error();
-                        vfx_unavailable_state(frame, w, h, language, err);
+                        let failure = h_ctx.renderer.vfx().load_failure().cloned();
+                        if let Some(action) =
+                            vfx_unavailable_state(frame, w, h, language, failure.as_ref())
+                        {
+                            apply_vfx_recovery_action(app, h_ctx.renderer.vfx_mut(), action);
+                        }
                     }
                 } else {
-                    vfx_unavailable_state(frame, w, h, language, None);
+                    let _ = vfx_unavailable_state(frame, w, h, language, None);
                 }
             });
 
@@ -307,33 +360,24 @@ fn vfx_unavailable_state(
     width: f32,
     height: f32,
     language: Language,
-    error: Option<&str>,
-) {
+    failure: Option<&VfxLoadFailure>,
+) -> Option<VfxRecoveryAction> {
     let p = palette();
-    let zh = matches!(language, Language::SimplifiedChinese);
     let card_w = (width - space::XL * 2.0).clamp(180.0, 440.0);
 
-    let (title, subtitle) = if error.is_some() {
-        if zh {
-            (
-                "当前视觉效果无法渲染",
-                "着色器编译或管线初始化失败，已暂停预览。",
-            )
-        } else {
-            (
-                "Visual Effect Failed to Render",
-                "The active shader could not be compiled or initialized.",
-            )
-        }
-    } else if zh {
-        ("视觉渲染器未就绪", "正在等待 GPU 渲染上下文初始化。")
+    let (title, subtitle) = if let Some(f) = failure {
+        (
+            vfx_failure_stage_label(language, f.stage),
+            text(language, Key::VfxPortPausedSubtitle),
+        )
     } else {
         (
-            "Visual Renderer Unavailable",
-            "Waiting for the GPU rendering context to initialize.",
+            text(language, Key::VfxRendererNotReadyTitle),
+            text(language, Key::VfxRendererNotReadySubtitle),
         )
     };
 
+    let mut action = None;
     frame
         .column()
         .width(width)
@@ -356,7 +400,7 @@ fn vfx_unavailable_state(
                         .text(title)
                         .size(type_scale::BODY)
                         .weight(650.0)
-                        .color(if error.is_some() { p.danger } else { p.text })
+                        .color(if failure.is_some() { p.danger } else { p.text })
                         .wrap(true)
                         .show();
                     frame
@@ -365,7 +409,7 @@ fn vfx_unavailable_state(
                         .color(p.text_secondary)
                         .wrap(true)
                         .show();
-                    if let Some(detail) = error {
+                    if let Some(f) = failure {
                         frame
                             .column()
                             .padding(space::MD)
@@ -373,17 +417,55 @@ fn vfx_unavailable_state(
                             .corner_radii(radius::MD)
                             .show(|frame| {
                                 frame
-                                    .text(detail)
+                                    .text(&f.message)
                                     .size(type_scale::MICRO)
                                     .color(p.text_secondary)
                                     .wrap(true)
                                     .show();
                             });
+                        frame.row().gap(space::SM).items_center().show(|frame| {
+                            if f.stage == VfxFailureStage::Quarantined {
+                                if kit::button_sm(
+                                    frame,
+                                    "vfx-port-clear-quarantine",
+                                    text(language, Key::VfxClearQuarantineRetry),
+                                    None,
+                                    kit::Tone::Primary,
+                                )
+                                .clicked
+                                {
+                                    action =
+                                        Some(VfxRecoveryAction::ClearQuarantine(f.pack_id.clone()));
+                                }
+                            } else if kit::button_sm(
+                                frame,
+                                "vfx-port-retry",
+                                text(language, Key::VfxRetry),
+                                None,
+                                kit::Tone::Primary,
+                            )
+                            .clicked
+                            {
+                                action = Some(VfxRecoveryAction::Retry);
+                            }
+                            if kit::button_sm(
+                                frame,
+                                "vfx-port-use-default",
+                                text(language, Key::VfxUseDefault),
+                                None,
+                                kit::Tone::Filled,
+                            )
+                            .clicked
+                            {
+                                action = Some(VfxRecoveryAction::UseDefault);
+                            }
+                        });
                     }
                 });
             frame.flex(1.0);
             frame.spacer(0.0);
         });
+    action
 }
 
 /// Top-left translucent audio telemetry HUD overlaid on the VFX viewport.

@@ -99,12 +99,11 @@ impl OutputTransportProfile {
     #[must_use]
     pub const fn unreported_headroom_ms(self) -> u32 {
         match self {
-            Self::Wired => 0,
+            Self::Wired | Self::BluetoothSbc => 0,
             Self::Hdmi => 20,
             Self::BluetoothLowLatency => 35,
             Self::BluetoothAptx => 70,
             Self::BluetoothLdac => 90,
-            Self::BluetoothSbc => 100,
             Self::BluetoothAac => 115,
         }
     }
@@ -1759,7 +1758,7 @@ fn parse_pipewire_dump_latency(json: &str, pid: u32) -> Option<(u64, OutputLaten
             .saturating_add(PSYCHOACOUSTIC_SWEET_SPOT_NS)
             .min(MAX_REPORTED_SINK_LATENCY_NS);
         // Round automatic total cleanly to the 10 ms grid matching the UI trim
-        // step (e.g. 321 ms -> 320 ms) so values read crisply without ±1 ms noise.
+        // step (e.g. 221 ms -> 220 ms) so values read crisply without ±1 ms noise.
         let rounded_total_ms = ((raw_total_ns / 1_000_000) + 5) / 10 * 10;
         let total_ns = rounded_total_ms
             .saturating_mul(1_000_000)
@@ -2408,18 +2407,18 @@ mod tests {
             }
         ]"#;
 
-        // Own PID on BlueZ5 SBC: 164.854 ms + 21.333 ms + 100 ms + 35 ms = 321.187 ms -> rounds cleanly to 320 ms.
+        // Own PID on BlueZ5 SBC: 164.854 ms + 21.333 ms + 0 ms + 35 ms = 221.187 ms -> rounds cleanly to 220 ms.
         let (own_ns, own_snap) =
             parse_pipewire_dump_latency(dump, 4242).expect("own stream latency");
         assert_eq!(own_snap.profile, OutputTransportProfile::BluetoothSbc);
-        assert_eq!(own_ns, 320_000_000);
-        assert_eq!(own_snap.total_ms, 320);
-        assert_eq!(own_snap.headroom_ms, 100);
+        assert_eq!(own_ns, 220_000_000);
+        assert_eq!(own_snap.total_ms, 220);
+        assert_eq!(own_snap.headroom_ms, 0);
 
-        // Unknown PID falls back cleanly to default.audio.sink + 1 quantum + SBC + sweet spot (320 ms).
+        // Unknown PID falls back cleanly to default.audio.sink + 1 quantum + SBC + sweet spot (220 ms).
         let (fallback_ns, _) =
             parse_pipewire_dump_latency(dump, 9999).expect("default sink fallback");
-        assert_eq!(fallback_ns, 320_000_000);
+        assert_eq!(fallback_ns, 220_000_000);
 
         // Bluetooth AAC receives +115 ms headroom (336 ms -> rounds to 340 ms).
         let aac_dump = dump.replace("\"sbc\"", "\"aac\"");

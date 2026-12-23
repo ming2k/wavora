@@ -80,7 +80,7 @@ The following environment variables influence behavior on Linux:
 | `XDG_CONFIG_HOME` | Overrides the platform configuration directory |
 | `XDG_STATE_HOME` | Overrides the platform state directory |
 | `XDG_DATA_HOME` | Overrides the platform data directory |
-| `XDG_CACHE_HOME` | Overrides the platform cache directory (used for cover thumbnails) |
+| `XDG_CACHE_HOME` | Overrides the platform cache directory (cover thumbnails and compiled `vfx-spirv` cache) |
 | `WAVORA_VFX_DIR` | Extra visual pack root with highest priority |
 | `XDG_DATA_DIRS` | Additional system visual pack roots |
 | `XDG_MUSIC_DIR` | Default user music directory discovered once on first launch (`~/.config/user-dirs.dirs`) |

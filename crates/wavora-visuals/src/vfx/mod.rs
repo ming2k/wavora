@@ -43,7 +43,9 @@ pub use lyrics_raster::{
     AsyncLyricRasterizer, LYRIC_TEX_HEIGHT, LYRIC_TEX_WIDTH, RasterizedLyric, RasterizedTrackInfo,
     TRACK_INFO_TEX_HEIGHT, TRACK_INFO_TEX_WIDTH, VfxLyricRasterizer,
 };
-pub use manager::VfxManager;
+pub use manager::{
+    VfxFailureStage, VfxInstallOutcome, VfxLoadFailure, VfxLoadState, VfxManager, VfxStartupNotice,
+};
 pub use manifest::{
     AiryDeckConfig, AlignX, AlignY, DOCK_DECK_DEFAULT_OPACITY, DOCK_DECK_MIN_OPACITY, DeckSpec,
     DeckStyle, DockDeckConfig, LyricsSpec, LyricsStyle, MAX_SHADER_SOURCE_BYTES,
@@ -52,9 +54,9 @@ pub use manifest::{
     PRESENTATION_DEFAULT_DOCK_WIDTH, PRESENTATION_MAX_OFFSET_X, PRESENTATION_MAX_OFFSET_Y,
     PRESENTATION_MAX_WIDTH, PRESENTATION_MIN_WIDTH, PlacementSpec, PresentationLayout,
     ResolvedPresentation, ResolvedSlot, ShaderFormat, SlotPlacement, VFX_MANIFEST_SCHEMA,
-    VFX_SHADER_ABI_VERSION, VfxConfig, VfxManifest, VfxPack, VfxPackSource, VfxParamSpec,
-    VfxParticlesSpec, VfxPaths, VfxPresentationSpec, VfxShaderAsset, WAVORA_VFX_DIR_ENV,
-    discover_packs,
+    VFX_SHADER_ABI_VERSION, VfxConfig, VfxDiagnostic, VfxManifest, VfxPack, VfxPackOrigin,
+    VfxPackSource, VfxParamSpec, VfxParticlesSpec, VfxPaths, VfxPresentationSpec, VfxShaderAsset,
+    WAVORA_VFX_DIR_ENV, discover_packs, expand_import_path,
 };
 pub use sentinel::{STABLE_FRAME_THRESHOLD, VfxSentinel};
 
@@ -1587,5 +1589,270 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
         }
         validate_vfx_spirv(&spv_bytes)
             .expect("interactive holographic card SPIR-V must pass ABI v1 validation");
+    }
+
+    #[test]
+    fn manager_installs_validates_replaces_and_uninstalls_packs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = VfxPaths::isolated(dir.path());
+        let staging = dir.path().join("staging");
+        fs::create_dir_all(&staging).expect("mkdir staging");
+
+        // 1. Broken pack (invalid WGSL) must be rejected before touching data_dir.
+        let broken_dir = staging.join("broken");
+        fs::create_dir_all(&broken_dir).expect("mkdir broken");
+        fs::write(
+            broken_dir.join("manifest.toml"),
+            "schema = 1\nid = \"broken-pack\"\nname = \"Broken\"\nentry = \"main.wgsl\"\n",
+        )
+        .expect("write broken manifest");
+        fs::write(broken_dir.join("main.wgsl"), "fn main_image( -> broken {}")
+            .expect("write broken wgsl");
+
+        let mut mgr = VfxManager::new(paths.clone());
+        let err = mgr
+            .install_pack(&broken_dir)
+            .expect_err("broken WGSL must be rejected on install");
+        assert!(err.contains("WGSL"), "unexpected install error: {err}");
+        assert!(
+            !paths.data_dir.join("broken-pack").exists(),
+            "failed install must not leave artifacts in data_dir"
+        );
+
+        // 2. Valid .wvfx archive installs cleanly and activates immediately.
+        let wvfx_path = staging.join("neon.wvfx");
+        {
+            let file = fs::File::create(&wvfx_path).expect("create zip");
+            let mut writer = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            writer
+                .start_file("manifest.toml", opts)
+                .expect("start manifest");
+            writer
+                .write_all(
+                    b"schema = 1\nid = \"neon-pulse\"\nname = \"Neon Pulse\"\nentry = \"main.wgsl\"\n",
+                )
+                .expect("write manifest");
+            writer.start_file("main.wgsl", opts).expect("start shader");
+            writer
+                .write_all(
+                    b"fn main_image(frag_coord: vec2<f32>) -> vec4<f32> { return i_accent(); }",
+                )
+                .expect("write shader");
+            writer.finish().expect("finish zip");
+        }
+
+        let installed = mgr
+            .install_pack(&wvfx_path)
+            .expect("valid .wvfx should install");
+        assert_eq!(installed.pack_id, "neon-pulse");
+        assert_eq!(installed.pack_name, "Neon Pulse");
+        assert!(!installed.replaced);
+        assert_eq!(mgr.active_pack_id(), Some("neon-pulse"));
+        assert!(mgr.active_pack().is_some_and(VfxPack::is_uninstallable));
+
+        // 3. Re-installing same ID replaces cleanly and clears any quarantine.
+        let replaced = mgr
+            .install_pack(&wvfx_path)
+            .expect("re-install should replace");
+        assert!(replaced.replaced);
+
+        // 4. Uninstall removes from data_dir and falls back to built-in Chroma Wave.
+        mgr.uninstall_pack("neon-pulse")
+            .expect("user pack should uninstall");
+        assert_eq!(mgr.active_pack_id(), None);
+        assert_eq!(mgr.packs(), []);
+        assert!(!paths.data_dir.join("neon-pulse.wvfx").exists());
+    }
+
+    #[test]
+    fn manager_surfaces_structured_quarantine_missing_and_discovery_diagnostics() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut paths = VfxPaths::isolated(dir.path());
+        let dev = dir.path().join("dev");
+        paths.dev_dir = Some(dev.clone());
+        fs::create_dir_all(&paths.data_dir).expect("mkdir data_dir");
+        fs::create_dir_all(&dev).expect("mkdir dev");
+
+        // Corrupt manifest in data_dir produces a structured VfxDiagnostic.
+        let bad_dir = paths.data_dir.join("corrupt-pack");
+        fs::create_dir_all(&bad_dir).expect("mkdir bad_dir");
+        fs::write(bad_dir.join("manifest.toml"), "schema = 999\n").expect("write bad manifest");
+
+        // Valid dev pack (non-uninstallable).
+        let dev_pack = dev.join("dev-aurora");
+        fs::create_dir_all(&dev_pack).expect("mkdir dev_pack");
+        fs::write(
+            dev_pack.join("manifest.toml"),
+            "schema = 1\nid = \"dev-aurora\"\nname = \"Dev Aurora\"\nentry = \"main.wgsl\"\n",
+        )
+        .expect("write dev manifest");
+        fs::write(
+            dev_pack.join("main.wgsl"),
+            "fn main_image(frag_coord: vec2<f32>) -> vec4<f32> { return vec4<f32>(1.0); }",
+        )
+        .expect("write dev shader");
+
+        // Simulate crash on dev-aurora before opening VfxManager.
+        {
+            let (mut sentinel, _) = VfxSentinel::open(&paths.state_dir);
+            sentinel.begin_activation("dev-aurora");
+        }
+
+        let mut mgr = VfxManager::new(paths);
+        assert_eq!(mgr.diagnostics().len(), 1);
+        assert_eq!(mgr.diagnostics()[0].path, bad_dir);
+        assert!(mgr.is_quarantined("dev-aurora"));
+
+        // Dev pack cannot be uninstalled from UI.
+        assert!(mgr.uninstall_pack("dev-aurora").is_err());
+
+        // Applying config referencing missing pack falls back and queues MissingFallback notice.
+        mgr.apply_config(&VfxConfig {
+            active_pack_id: Some("ghost-pack".to_owned()),
+            ..VfxConfig::default()
+        });
+        assert_eq!(mgr.active_pack_id(), None);
+        let notices = mgr.take_startup_notices();
+        assert!(notices.contains(&VfxStartupNotice::Quarantined {
+            pack_id: "dev-aurora".to_owned()
+        }));
+        assert!(notices.contains(&VfxStartupNotice::MissingFallback {
+            pack_id: "ghost-pack".to_owned()
+        }));
+
+        // Selecting quarantined pack populates structured VfxLoadFailure(Quarantined).
+        assert!(mgr.select_pack(Some("dev-aurora")).is_err());
+        let failure = mgr.load_failure().expect("quarantine failure recorded");
+        assert_eq!(failure.stage, VfxFailureStage::Quarantined);
+        assert_eq!(failure.pack_id, "dev-aurora");
+        assert!(mgr.failure_seq() >= 1);
+
+        // One-click clear_quarantine_and_select recovers cleanly.
+        mgr.clear_quarantine_and_select("dev-aurora")
+            .expect("clear quarantine and select should succeed");
+        assert!(!mgr.is_quarantined("dev-aurora"));
+        assert_eq!(mgr.active_pack_id(), Some("dev-aurora"));
+        assert_eq!(mgr.load_state(), &VfxLoadState::Ready);
+    }
+
+    #[test]
+    fn manager_tracks_state_revision_ignores_hidden_tmp_and_isolates_quarantine() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = VfxPaths::isolated(dir.path());
+        fs::create_dir_all(&paths.data_dir).expect("mkdir data_dir");
+
+        // Hidden temp files left behind by an abrupt crash must not surface as diagnostics.
+        fs::write(
+            paths.data_dir.join(".tmp-install-leftover.wvfx"),
+            b"partial",
+        )
+        .expect("write hidden tmp");
+
+        let pack_dir = paths.data_dir.join("calm-prism");
+        fs::create_dir_all(&pack_dir).expect("mkdir pack");
+        fs::write(
+            pack_dir.join("manifest.toml"),
+            "schema = 1\nid = \"calm-prism\"\nname = \"Calm Prism\"\nentry = \"main.wgsl\"\n\n[[params]]\nid = \"gain\"\nlabel = \"Gain\"\ndefault = 0.5\nmin = 0.0\nmax = 1.0\n",
+        )
+        .expect("write manifest");
+        fs::write(
+            pack_dir.join("main.wgsl"),
+            "fn main_image(frag_coord: vec2<f32>) -> vec4<f32> { return i_accent(); }",
+        )
+        .expect("write shader");
+
+        // Crash sentinel quarantines calm-prism.
+        {
+            let (mut s, _) = VfxSentinel::open(&paths.state_dir);
+            s.begin_activation("calm-prism");
+        }
+
+        let mut mgr = VfxManager::new(paths.clone());
+        assert_eq!(mgr.diagnostics(), []);
+        let r0 = mgr.state_revision();
+
+        // Selecting quarantined pack updates active_pack_id + revision + Quarantined state.
+        assert!(mgr.select_pack(Some("calm-prism")).is_err());
+        assert_eq!(mgr.active_pack_id(), Some("calm-prism"));
+        assert_eq!(
+            mgr.load_failure().map(|f| f.stage),
+            Some(VfxFailureStage::Quarantined)
+        );
+        let r1 = mgr.state_revision();
+        assert!(r1 > r0);
+
+        // Switching back to built-in default clears failure cleanly and advances revision.
+        mgr.select_pack(None).expect("fallback to builtin");
+        assert_eq!(mgr.active_pack_id(), None);
+        assert_eq!(mgr.load_state(), &VfxLoadState::Ready);
+        let r2 = mgr.state_revision();
+        assert!(r2 > r1);
+
+        // Clear quarantine, activate, tune param & scale -> revision advances every time.
+        mgr.clear_quarantine_and_select("calm-prism")
+            .expect("clear and select");
+        let r3 = mgr.state_revision();
+        assert!(r3 > r2);
+
+        mgr.set_param(0, 0.85);
+        let r4 = mgr.state_revision();
+        assert!(r4 > r3);
+
+        mgr.set_render_scale(0.5);
+        let r5 = mgr.state_revision();
+        assert!(r5 > r4);
+
+        // Nested directory install (subdirectory inside installed pack) must be rejected.
+        let nested = pack_dir.join("nested");
+        fs::create_dir_all(&nested).expect("mkdir nested");
+        fs::write(
+            nested.join("manifest.toml"),
+            "schema = 1\nid = \"calm-prism\"\nname = \"Nested\"\nentry = \"main.wgsl\"\n",
+        )
+        .expect("write nested manifest");
+        fs::write(
+            nested.join("main.wgsl"),
+            "fn main_image(frag_coord: vec2<f32>) -> vec4<f32> { return i_accent(); }",
+        )
+        .expect("write nested shader");
+        assert!(
+            mgr.install_pack(&nested).is_err(),
+            "installing a nested subdirectory into its parent pack must be rejected"
+        );
+    }
+
+    #[test]
+    fn expand_import_path_handles_single_pack_and_collection_directories() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // 1. Archive collection directory (like `wavora-vfx/dist`).
+        let dist = dir.path().join("dist");
+        fs::create_dir_all(&dist).expect("mkdir dist");
+        let a = dist.join("a.wvfx");
+        let b = dist.join("b.zip");
+        fs::write(&a, b"zip").expect("write a");
+        fs::write(&b, b"zip").expect("write b");
+        fs::write(dist.join("README.md"), b"doc").expect("write readme");
+        fs::write(dist.join(".hidden.wvfx"), b"hidden").expect("write hidden");
+        assert_eq!(expand_import_path(&dist), vec![a, b]);
+
+        // 2. Effects collection directory (like `wavora-vfx/effects`).
+        let effects = dir.path().join("effects");
+        let p1 = effects.join("holo-card");
+        let p2 = effects.join("vinyl-halo");
+        let empty = effects.join("notes");
+        fs::create_dir_all(&p1).expect("mkdir p1");
+        fs::create_dir_all(&p2).expect("mkdir p2");
+        fs::create_dir_all(&empty).expect("mkdir empty");
+        fs::write(p1.join("manifest.toml"), "schema = 1\n").expect("write m1");
+        fs::write(p2.join("manifest.toml"), "schema = 1\n").expect("write m2");
+        assert_eq!(expand_import_path(&effects), vec![p1.clone(), p2]);
+
+        // 3. Single pack directory returns itself without expanding.
+        assert_eq!(expand_import_path(&p1), vec![p1]);
+
+        // 4. Empty unrelated directory returns itself so installer surfaces a clear error.
+        assert_eq!(expand_import_path(&empty), vec![empty]);
     }
 }

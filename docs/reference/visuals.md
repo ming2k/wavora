@@ -6,10 +6,22 @@ gradient, stars and a light that responds to audio energy.
 
 ## Installing packs
 
-Place each pack directory, `.wvfx` file or `.zip` file under
-`$XDG_DATA_HOME/wavora/vfx/` (normally `~/.local/share/wavora/vfx/`).
-Each pack has a root `manifest.toml` and a shader entry file. Use the
-rescan control after adding packs.
+Wavora supports three equivalent ways to install external VFX packs:
+
+- **In-app import (recommended)**: In **Settings → VFX**, use the toolbar
+  actions to **Import VFX pack (`.wvfx`/`.zip`)**, **Import VFX folder**,
+  **Open VFX folder**, **Uninstall** a user-installed pack, or **Rescan**.
+  Packs are validated (manifest + all declared WGSL/SPIR-V passes) before
+  atomic installation into `$XDG_DATA_HOME/wavora/vfx/`.
+- **Command line**: Pass one or more `.wvfx` files directly to Wavora
+  (for example `wavora ./aurora.wvfx`) to validate, install, and activate
+  them on launch.
+- **Manual placement**: Place each pack directory or `.wvfx`/`.zip` archive
+  under `$XDG_DATA_HOME/wavora/vfx/` (normally `~/.local/share/wavora/vfx/`)
+  and click **Rescan**. `.wvfx` archives are stored as-is without unpacking
+  and read directly from memory on load.
+
+Each pack has a root `manifest.toml` and a shader entry file.
 
 ### Supported shader formats
 
@@ -132,8 +144,25 @@ and subject effect index is 0. Tuning values are clamped on load.
 
 ## Recovery
 
-Wavora caches compiled shader data under `$XDG_CACHE_HOME/wavora/vfx-spirv`.
-If startup detects an interrupted pack activation, it quarantines the
-recorded ID. Missing or quarantined packs leave the built-in effect
-available. A shader compilation check verifies the shader source. Actual
-GPU output and frame rate depend on the driver and hardware.
+Wavora caches compiled WGSL SPIR-V under `$XDG_CACHE_HOME/wavora/vfx-spirv`
+and crash-sentinel state under `$XDG_STATE_HOME/wavora/`.
+
+- **Crash quarantine**: If startup detects an interrupted pack activation
+  (fewer than 3 presented frames), Wavora quarantines the recorded pack ID,
+  falls back to **Chroma Wave**, and shows a localized startup toast.
+  Quarantined packs are marked in the effect picker and can be recovered
+  in-app with **Clear quarantine & retry** (or automatically cleared by
+  re-installing/updating the pack).
+- **Structured failure latching & diagnostics**: Invalid packs skipped during
+  discovery appear in the **Settings → VFX** diagnostics card rather than
+  vanishing silently. Active pack failures (`Manifest`, `ShaderCompile`,
+  `GpuPipeline`, `RuntimeDispatch`, `Quarantined`, `Missing`) latch until
+  hot-reload detects a file change or the user clicks **Retry**, avoiding
+  per-frame recompilation loops.
+- **Consistent stage degradation**: Both **Settings → VFX** and the **Lyrics
+  Curtain** share the same load state: if Pass 3 (`overlay_pass`) fails,
+  Pass 1+2 continue rendering; if the full effect fails, the Lyrics Curtain
+  restores native scrolling lyrics and the Airy deck and emits a single
+  localized notice toast.
+
+Actual GPU output and frame rate depend on the driver and hardware.

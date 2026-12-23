@@ -3,11 +3,14 @@
 //! (ADR-0010 & ADR-0011), with scrollable dropdown pack pickers and
 //! self-explanatory descriptions for every setting.
 
-use super::vfx_port::{VfxPortHost, vfx_viewport};
+use super::vfx_port::{
+    VfxPortHost, VfxRecoveryAction, apply_vfx_recovery_action, vfx_failure_stage_label,
+    vfx_viewport,
+};
 use super::*;
 use wavora_app::{DEFAULT_AV_SYNC_OFFSET_MS, MAX_AV_SYNC_OFFSET_MS, MIN_AV_SYNC_OFFSET_MS};
 use wavora_visuals::VisualTuning;
-use wavora_visuals::vfx::AudioConditioningConfig;
+use wavora_visuals::vfx::{AudioConditioningConfig, VfxDiagnostic, VfxFailureStage};
 
 const HEADER_HEIGHT: f32 = control::SM;
 const INSPECTOR_WIDTH: f32 = 320.0;
@@ -172,7 +175,7 @@ fn vfx_inspector(
     let builtin_copy = builtin_theme_text(language);
 
     // Snapshot pack metadata so closures never fight borrows.
-    let all_packs: Vec<(String, String, String)> = vfx
+    let all_packs: Vec<(String, String, String, bool)> = vfx
         .as_deref()
         .map(|m| {
             m.packs()
@@ -182,11 +185,24 @@ fn vfx_inspector(
                         pk.manifest.id.clone(),
                         pk.manifest.name.clone(),
                         pk.manifest.description.clone(),
+                        m.is_quarantined(&pk.manifest.id),
                     )
                 })
                 .collect()
         })
         .unwrap_or_default();
+    let diagnostics: Vec<VfxDiagnostic> = vfx
+        .as_deref()
+        .map(|m| m.diagnostics().to_vec())
+        .unwrap_or_default();
+    let active_failure = vfx
+        .as_deref()
+        .and_then(wavora_visuals::vfx::VfxManager::load_failure)
+        .cloned();
+    let active_uninstallable = vfx
+        .as_deref()
+        .and_then(wavora_visuals::vfx::VfxManager::active_pack)
+        .is_some_and(wavora_visuals::vfx::VfxPack::is_uninstallable);
 
     let active_vfx_id = vfx
         .as_deref()
@@ -207,19 +223,22 @@ fn vfx_inspector(
         .map_or(0.75, wavora_visuals::vfx::VfxManager::render_scale);
 
     // Build unified dropdown options for all installed VFX packs.
-    let mut effect_items: Vec<(Option<String>, String)> =
-        vec![(None, builtin_copy.name.to_owned())];
-    for (id, name, _) in &all_packs {
-        effect_items.push((Some(id.clone()), name.clone()));
+    let mut effect_items: Vec<(Option<String>, String, bool)> =
+        vec![(None, builtin_copy.name.to_owned(), false)];
+    for (id, name, _, quarantined) in &all_packs {
+        effect_items.push((Some(id.clone()), name.clone(), *quarantined));
     }
     let active_effect_label = active_vfx_id
         .as_deref()
-        .and_then(|id| all_packs.iter().find(|(pid, _, _)| pid == id))
-        .map_or_else(|| builtin_copy.name.to_owned(), |(_, name, _)| name.clone());
+        .and_then(|id| all_packs.iter().find(|(pid, _, _, _)| pid == id))
+        .map_or_else(
+            || builtin_copy.name.to_owned(),
+            |(_, name, _, _)| name.clone(),
+        );
     let active_effect_desc = active_vfx_id
         .as_deref()
-        .and_then(|id| all_packs.iter().find(|(pid, _, _)| pid == id))
-        .map(|(_, _, desc)| desc.as_str())
+        .and_then(|id| all_packs.iter().find(|(pid, _, _, _)| pid == id))
+        .map(|(_, _, desc, _)| desc.as_str())
         .filter(|d| !d.is_empty())
         .unwrap_or(builtin_copy.subtitle);
 
@@ -228,6 +247,11 @@ fn vfx_inspector(
     let mut conditioning_changed = false;
     let mut pack_param_changed = false;
     let mut rescan_clicked = false;
+    let mut import_pack_clicked = false;
+    let mut import_folder_clicked = false;
+    let mut open_folder_clicked = false;
+    let mut uninstall_clicked = false;
+    let mut recovery_req: Option<VfxRecoveryAction> = None;
 
     frame.size_next(width, height);
     kit::card_surface(frame)
@@ -247,7 +271,7 @@ fn vfx_inspector(
                         .gap(space::MD)
                         .cross(Align::Stretch)
                         .show(|frame| {
-                        // 1. Unified Visual Effect Dropdown + Rescan
+                        // 1. Unified Visual Effect Dropdown + Pack Actions
                         frame
                             .column()
                             .gap(space::XS)
@@ -256,6 +280,7 @@ fn vfx_inspector(
                                 frame
                                     .row()
                                     .height(22.0)
+                                    .gap(space::XXS)
                                     .items_center()
                                     .show(|frame| {
                                         frame
@@ -266,15 +291,63 @@ fn vfx_inspector(
                                             .show();
                                         frame.flex(1.0);
                                         frame.spacer(0.0);
-                                        let rescan_label = if zh {
-                                            "重新扫描视觉效果"
-                                        } else {
-                                            "Rescan effects"
-                                        };
+                                        if kit::frameless_icon_button(
+                                            frame,
+                                            "vfx-import-pack",
+                                            text(language, Key::VfxImportPack),
+                                            app_icons.get(Glyph::Plus),
+                                            22.0,
+                                            14.0,
+                                            false,
+                                        )
+                                        .clicked
+                                        {
+                                            import_pack_clicked = true;
+                                        }
+                                        if kit::frameless_icon_button(
+                                            frame,
+                                            "vfx-import-folder",
+                                            text(language, Key::VfxImportFolder),
+                                            app_icons.get(Glyph::FolderPlus),
+                                            22.0,
+                                            14.0,
+                                            false,
+                                        )
+                                        .clicked
+                                        {
+                                            import_folder_clicked = true;
+                                        }
+                                        if kit::frameless_icon_button(
+                                            frame,
+                                            "vfx-open-folder",
+                                            text(language, Key::VfxOpenFolder),
+                                            app_icons.get(Glyph::External),
+                                            22.0,
+                                            14.0,
+                                            false,
+                                        )
+                                        .clicked
+                                        {
+                                            open_folder_clicked = true;
+                                        }
+                                        if active_uninstallable
+                                            && kit::frameless_icon_button(
+                                                frame,
+                                                "vfx-uninstall-pack",
+                                                text(language, Key::VfxUninstall),
+                                                app_icons.get(Glyph::Trash),
+                                                22.0,
+                                                14.0,
+                                                false,
+                                            )
+                                            .clicked
+                                        {
+                                            uninstall_clicked = true;
+                                        }
                                         if kit::frameless_icon_button(
                                             frame,
                                             "vfx-rescan",
-                                            rescan_label,
+                                            text(language, Key::VfxRescan),
                                             app_icons.get(Glyph::Refresh),
                                             22.0,
                                             14.0,
@@ -293,6 +366,7 @@ fn vfx_inspector(
                                     active_vfx_id.as_deref(),
                                     &effect_items,
                                     inner_w,
+                                    language,
                                 ) {
                                     select_req = Some(chosen);
                                 }
@@ -303,6 +377,120 @@ fn vfx_inspector(
                                     .wrap(true)
                                     .show();
                             });
+
+                        // 1b. Active Load Failure Banner (with recovery actions)
+                        if let Some(failure) = &active_failure {
+                            frame
+                                .column()
+                                .padding(space::SM)
+                                .gap(space::XS)
+                                .cross(Align::Stretch)
+                                .bg(p.surface_sunken)
+                                .corner_radii(radius::MD)
+                                .show(|frame| {
+                                    frame
+                                        .text(vfx_failure_stage_label(language, failure.stage))
+                                        .size(type_scale::CAPTION)
+                                        .weight(650.0)
+                                        .color(p.danger)
+                                        .wrap(true)
+                                        .show();
+                                    frame
+                                        .text(&failure.message)
+                                        .size(type_scale::MICRO)
+                                        .color(p.text_secondary)
+                                        .wrap(true)
+                                        .show();
+                                    frame.row().gap(space::XS).items_center().show(|frame| {
+                                        if failure.stage == VfxFailureStage::Quarantined {
+                                            if kit::button_xs(
+                                                frame,
+                                                "vfx-inspector-clear-quarantine",
+                                                text(language, Key::VfxClearQuarantineRetry),
+                                                None,
+                                                kit::Tone::Primary,
+                                            )
+                                            .clicked
+                                            {
+                                                recovery_req =
+                                                    Some(VfxRecoveryAction::ClearQuarantine(
+                                                        failure.pack_id.clone(),
+                                                    ));
+                                            }
+                                        } else if kit::button_xs(
+                                            frame,
+                                            "vfx-inspector-retry",
+                                            text(language, Key::VfxRetry),
+                                            None,
+                                            kit::Tone::Primary,
+                                        )
+                                        .clicked
+                                        {
+                                            recovery_req = Some(VfxRecoveryAction::Retry);
+                                        }
+                                        if active_vfx_id.is_some()
+                                            && kit::button_xs(
+                                                frame,
+                                                "vfx-inspector-use-default",
+                                                text(language, Key::VfxUseDefault),
+                                                None,
+                                                kit::Tone::Filled,
+                                            )
+                                            .clicked
+                                        {
+                                            recovery_req = Some(VfxRecoveryAction::UseDefault);
+                                        }
+                                    });
+                                });
+                        }
+
+                        // 1c. Discovery Diagnostics (invalid manifests / archives)
+                        if !diagnostics.is_empty() {
+                            frame
+                                .column()
+                                .padding(space::SM)
+                                .gap(space::XS)
+                                .cross(Align::Stretch)
+                                .bg(p.surface_sunken)
+                                .corner_radii(radius::MD)
+                                .show(|frame| {
+                                    frame
+                                        .text(&format!(
+                                            "{} ({})",
+                                            text(language, Key::VfxDiagnosticsTitle),
+                                            diagnostics.len()
+                                        ))
+                                        .size(type_scale::CAPTION)
+                                        .weight(650.0)
+                                        .color(p.danger)
+                                        .wrap(true)
+                                        .show();
+                                    for diag in diagnostics.iter().take(4) {
+                                        let name = diag
+                                            .path
+                                            .file_name()
+                                            .and_then(|n| n.to_str())
+                                            .unwrap_or("pack");
+                                        frame
+                                            .text(&format!("{name}: {}", diag.message))
+                                            .size(type_scale::MICRO)
+                                            .color(p.text_secondary)
+                                            .wrap(true)
+                                            .show();
+                                    }
+                                    if diagnostics.len() > 4 {
+                                        let omitted = diagnostics.len() - 4;
+                                        frame
+                                            .text(&format!(
+                                                "… +{omitted} {}",
+                                                text(language, Key::VfxDiagnosticsMore)
+                                            ))
+                                            .size(type_scale::MICRO)
+                                            .color(p.text_secondary)
+                                            .show();
+                                    }
+                                });
+                        }
 
                         // 3. VFX Timing Offset (auto-detected audio transport + additive -400..+600 ms user trim)
                         let current_offset_ms = app.av_sync_offset_ms();
@@ -496,25 +684,7 @@ fn vfx_inspector(
                                     .show();
                             });
 
-                        // 5. Active Effect Error Banner (any layer) & Parameters
-                        if let Some(mgr) = vfx.as_deref()
-                            && let Some(err) = mgr.last_error()
-                        {
-                            frame
-                                .column()
-                                .padding(space::SM)
-                                .bg(p.surface_control)
-                                .corner_radii(radius::MD)
-                                .show(|frame| {
-                                    frame
-                                        .text(err)
-                                        .size(type_scale::MICRO)
-                                        .color(p.danger)
-                                        .wrap(true)
-                                        .show();
-                                });
-                        }
-
+                        // 5. Active Effect Parameters
                         if let Some(mgr) = vfx.as_deref_mut()
                             && let Some(pack) = mgr.active_pack().cloned()
                         {
@@ -593,8 +763,76 @@ fn vfx_inspector(
 
     if let Some(mgr) = vfx {
         let mut config_dirty = pack_param_changed;
+        if import_pack_clicked
+            && let Ok(uris) = optics_window::pick_files(Some(text(language, Key::VfxImportPack)))
+        {
+            let paths: Vec<std::path::PathBuf> = uris
+                .iter()
+                .map(|uri| {
+                    wavora_media::file_uri_to_path(uri)
+                        .unwrap_or_else(|| std::path::PathBuf::from(uri))
+                })
+                .collect();
+            if install_vfx_paths(app, mgr, &paths, language) {
+                config_dirty = true;
+            }
+        }
+        if import_folder_clicked
+            && let Some(uri) =
+                optics_window::pick_folder(Some(text(language, Key::VfxImportFolder)))
+        {
+            let path = wavora_media::file_uri_to_path(&uri)
+                .unwrap_or_else(|| std::path::PathBuf::from(&uri));
+            if install_vfx_paths(app, mgr, &[path], language) {
+                config_dirty = true;
+            }
+        }
+        if open_folder_clicked {
+            let dir = mgr.paths().data_dir.clone();
+            if let Err(err) = open_vfx_directory(&dir) {
+                app.set_toast(
+                    format!("{}: {err}", text(language, Key::VfxOpenFolderFailedToast)),
+                    true,
+                );
+            }
+        }
+        if uninstall_clicked && let Some(id) = active_vfx_id.as_deref() {
+            let removed_name = active_effect_label.clone();
+            match mgr.uninstall_pack(id) {
+                Ok(()) => {
+                    app.apply_visual_theme(0);
+                    app.set_toast(
+                        format!(
+                            "{}: {removed_name}",
+                            text(language, Key::VfxUninstalledToast)
+                        ),
+                        false,
+                    );
+                    config_dirty = true;
+                }
+                Err(err) => app.set_toast(err, true),
+            }
+        }
         if rescan_clicked {
-            mgr.rescan();
+            let (valid_count, diag_count) = mgr.rescan();
+            if diag_count > 0 {
+                app.set_toast(
+                    format!("{}: {diag_count}", text(language, Key::VfxDiagnosticsTitle)),
+                    true,
+                );
+            } else {
+                app.set_toast(
+                    format!(
+                        "{valid_count} {}",
+                        text(language, Key::VfxScannedCountToast)
+                    ),
+                    false,
+                );
+            }
+            app.request_animation_frame();
+        }
+        if let Some(action) = recovery_req {
+            apply_vfx_recovery_action(app, mgr, action);
         }
         if let Some(index) = select_req {
             let req = &effect_items[index].0;
@@ -607,6 +845,7 @@ fn vfx_inspector(
                 } else {
                     config_dirty = true;
                 }
+                app.request_animation_frame();
             }
         }
         if let Some(scale) = scale_req {
@@ -621,6 +860,112 @@ fn vfx_inspector(
             app.set_vfx_config(mgr.export_config());
         }
     }
+}
+
+/// Installs one or more VFX pack paths (archives or folders), emitting a
+/// single non-overwriting toast summarizing single or batch outcomes.
+/// Returns `true` if at least one pack was installed and activated.
+pub(crate) fn install_vfx_paths(
+    app: &mut App,
+    mgr: &mut wavora_visuals::vfx::VfxManager,
+    paths: &[std::path::PathBuf],
+    language: Language,
+) -> bool {
+    let expanded: Vec<std::path::PathBuf> = paths
+        .iter()
+        .flat_map(|p| wavora_visuals::vfx::expand_import_path(p))
+        .collect();
+    if expanded.is_empty() {
+        return false;
+    }
+    let mut installed_count = 0usize;
+    let mut last_outcome = None;
+    let mut failed_count = 0usize;
+    let mut first_error = None;
+
+    for path in &expanded {
+        match mgr.install_pack(path) {
+            Ok(outcome) => {
+                installed_count += 1;
+                last_outcome = Some(outcome);
+            }
+            Err(err) => {
+                failed_count += 1;
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+            }
+        }
+    }
+
+    if expanded.len() == 1 {
+        if let Some(outcome) = last_outcome {
+            let prefix = if outcome.replaced {
+                text(language, Key::VfxUpdatedToast)
+            } else {
+                text(language, Key::VfxInstalledToast)
+            };
+            app.set_toast(format!("{prefix}: {}", outcome.pack_name), false);
+        } else if let Some(err) = first_error {
+            app.set_toast(
+                format!("{}: {err}", text(language, Key::VfxInstallFailedToast)),
+                true,
+            );
+        }
+    } else if failed_count == 0 {
+        app.set_toast(
+            format!(
+                "{}: {installed_count}",
+                text(language, Key::VfxBatchInstallSummary)
+            ),
+            false,
+        );
+    } else {
+        let detail = first_error.as_deref().unwrap_or("");
+        let summary = if matches!(language, Language::SimplifiedChinese) {
+            format!(
+                "{}：成功 {installed_count}，失败 {failed_count}（{detail}）",
+                text(language, Key::VfxBatchInstallSummary)
+            )
+        } else {
+            format!(
+                "{}: {installed_count} installed, {failed_count} failed ({detail})",
+                text(language, Key::VfxBatchInstallSummary)
+            )
+        };
+        app.set_toast(summary, true);
+    }
+
+    if installed_count > 0 {
+        app.request_animation_frame();
+        true
+    } else {
+        false
+    }
+}
+
+fn open_vfx_directory(dir: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|err| format!("failed to create {}: {err}", dir.display()))?;
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(dir);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(dir);
+        c
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(dir);
+        c
+    };
+    cmd.spawn().map(|_| ()).map_err(|err| err.to_string())
 }
 
 /// Computes the exact popup height for `item_count` rows, clamped to `max_h`.
@@ -654,8 +999,9 @@ fn vfx_dropdown(
     id: &str,
     current_label: &str,
     current_id: Option<&str>,
-    items: &[(Option<String>, String)],
+    items: &[(Option<String>, String, bool)],
     fallback_width: f32,
+    language: Language,
 ) -> Option<usize> {
     let p = palette();
     let trigger_id = format!("{id}-trigger");
@@ -757,10 +1103,17 @@ fn vfx_dropdown(
                     .gap(space::XXS)
                     .cross(Align::Stretch)
                     .show(|frame| {
-                        for (idx, (item_id, name)) in items.iter().enumerate() {
+                        for (idx, (item_id, name, quarantined)) in items.iter().enumerate() {
                             let selected = item_id.as_deref() == current_id;
                             let item_widget_id = format!("{id}-item-{idx}");
-                            if effect_row(frame, &item_widget_id, name, selected) {
+                            if effect_row(
+                                frame,
+                                &item_widget_id,
+                                name,
+                                selected,
+                                *quarantined,
+                                language,
+                            ) {
                                 chosen = Some(idx);
                                 frame.place_close(&popup_id);
                             }
@@ -772,7 +1125,14 @@ fn vfx_dropdown(
     chosen
 }
 
-fn effect_row(frame: &mut Frame, id: &str, name: &str, selected: bool) -> bool {
+fn effect_row(
+    frame: &mut Frame,
+    id: &str,
+    name: &str,
+    selected: bool,
+    quarantined: bool,
+    language: Language,
+) -> bool {
     let p = palette();
     let motion = frame.motion(id);
     let bg = if selected {
@@ -782,7 +1142,9 @@ fn effect_row(frame: &mut Frame, id: &str, name: &str, selected: bool) -> bool {
             .lerp(p.hover, motion.hover_t)
             .lerp(p.pressed, motion.active_t)
     };
-    let label_color = if selected {
+    let label_color = if quarantined {
+        p.danger
+    } else if selected {
         p.accent_ink
     } else {
         p.text_secondary.lerp(p.text, motion.hover_t)
@@ -794,6 +1156,7 @@ fn effect_row(frame: &mut Frame, id: &str, name: &str, selected: bool) -> bool {
         // `space::XS` popup padding + `space::SM` row padding == `space::MD` trigger padding
         // so dropdown labels align flush with the trigger label.
         .padding_xy(space::SM, 0.0)
+        .gap(space::XS)
         .items_center()
         .bg(bg)
         // Concentric with the popup's `radius::MD` (12px) minus `space::XS` (4px) padding.
@@ -807,6 +1170,13 @@ fn effect_row(frame: &mut Frame, id: &str, name: &str, selected: bool) -> bool {
                 .flex(1.0)
                 .ellipsis()
                 .show();
+            if quarantined {
+                frame
+                    .text(text(language, Key::VfxQuarantinedTag))
+                    .size(type_scale::MICRO)
+                    .color(p.danger)
+                    .show();
+            }
         });
     response.clicked
 }

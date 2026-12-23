@@ -743,7 +743,9 @@ impl VfxGpuState {
             } else {
                 backdrop_size
             };
-            return self.render_overlay_pass(
+            // Match Lyrics Curtain degradation: if Pass 3 overlay dispatch
+            // fails, preserve the already-rendered Pass 1+2 scene image.
+            if let Ok(post_img) = self.render_overlay_pass(
                 device,
                 ov_w,
                 ov_h,
@@ -751,7 +753,9 @@ impl VfxGpuState {
                 scene_img,
                 cover_image,
                 lyric_cue_gen,
-            );
+            ) {
+                return Ok(post_img);
+            }
         }
         Ok(scene_img)
     }

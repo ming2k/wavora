@@ -1273,6 +1273,25 @@ fn validate_relative_shader_path(path: &str, field: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// Origin tier where a discovered VFX pack resides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VfxPackOrigin {
+    /// Installed in user `$XDG_DATA_HOME/wavora/vfx` (uninstallable).
+    User,
+    /// Read-only system package in `$XDG_DATA_DIRS/wavora/vfx`.
+    System,
+    /// Local development override via `WAVORA_VFX_DIR`.
+    Dev,
+}
+
+/// Non-fatal discovery diagnostic emitted when a candidate VFX directory or
+/// archive fails manifest loading or validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VfxDiagnostic {
+    pub path: PathBuf,
+    pub message: String,
+}
+
 /// Where a discovered VFX pack lives on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VfxPackSource {
@@ -1287,9 +1306,70 @@ pub enum VfxPackSource {
 pub struct VfxPack {
     pub manifest: VfxManifest,
     pub source: VfxPackSource,
+    pub origin: VfxPackOrigin,
 }
 
 impl VfxPack {
+    /// Loads and validates a single VFX pack from either an unpacked directory
+    /// (containing `manifest.toml`) or a `.wvfx`/`.zip` archive.
+    ///
+    /// # Errors
+    /// Returns a diagnostic string if the path is not a valid pack or its
+    /// `manifest.toml` fails validation.
+    pub fn load_from_path(path: &Path, origin: VfxPackOrigin) -> Result<Self, String> {
+        if path.is_dir() {
+            let manifest_path = path.join("manifest.toml");
+            if !manifest_path.is_file() {
+                return Err(format!(
+                    "no manifest.toml or VFX packs found in directory {}",
+                    path.display()
+                ));
+            }
+            let text = fs::read_to_string(&manifest_path)
+                .map_err(|err| format!("failed to read {}: {err}", manifest_path.display()))?;
+            let manifest = VfxManifest::parse_toml(&text)?;
+            return Ok(Self {
+                manifest,
+                source: VfxPackSource::Directory(path.to_path_buf()),
+                origin,
+            });
+        }
+        if path.is_file()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("wvfx") || ext.eq_ignore_ascii_case("zip")
+                })
+        {
+            let text = read_zip_entry_text(path, "manifest.toml")?;
+            let manifest = VfxManifest::parse_toml(&text)?;
+            return Ok(Self {
+                manifest,
+                source: VfxPackSource::Archive(path.to_path_buf()),
+                origin,
+            });
+        }
+        Err(format!(
+            "unsupported VFX pack path {} (expected a directory with manifest.toml or a .wvfx/.zip archive)",
+            path.display()
+        ))
+    }
+
+    /// Underlying filesystem path of the pack directory or archive.
+    #[must_use]
+    pub fn source_path(&self) -> &Path {
+        match &self.source {
+            VfxPackSource::Directory(p) | VfxPackSource::Archive(p) => p.as_path(),
+        }
+    }
+
+    /// Whether this pack was installed in the user's writable VFX directory
+    /// and can be safely uninstalled from the UI.
+    #[must_use]
+    pub const fn is_uninstallable(&self) -> bool {
+        matches!(self.origin, VfxPackOrigin::User)
+    }
     /// Re-parses `manifest.toml` from disk for unpacked directory packs so live
     /// hot-reload picks up updated `[particles]` counts and `[[params]]`.
     ///
@@ -1539,11 +1619,52 @@ impl VfxPaths {
     }
 }
 
-/// Scans `$XDG_DATA_DIRS/wavora/vfx/`, `paths.data_dir`, and `paths.dev_dir`
-/// (which takes precedence on ID collision) for valid VFX packs across the
-/// role-tiered subdirectories (`backdrop/`, `lyrics/`, `stage/`) and flat root.
+/// Resolves a user-selected import path into concrete VFX pack paths:
+/// - A single file or a directory containing `manifest.toml` returns itself.
+/// - A collection directory without a root `manifest.toml` (such as
+///   `wavora-vfx/dist` or `wavora-vfx/effects`) expands to all direct child
+///   `.wvfx`/`.zip` archives and subdirectories containing `manifest.toml`.
 #[must_use]
-pub fn discover_packs(paths: &VfxPaths) -> (Vec<VfxPack>, Vec<String>) {
+pub fn expand_import_path(path: &Path) -> Vec<PathBuf> {
+    if !path.is_dir() || path.join("manifest.toml").is_file() {
+        return vec![path.to_path_buf()];
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return vec![path.to_path_buf()];
+    };
+    let mut children: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|child| {
+            !child
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.starts_with('.'))
+        })
+        .filter(|child| {
+            (child.is_dir() && child.join("manifest.toml").is_file())
+                || (child.is_file()
+                    && child
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| {
+                            ext.eq_ignore_ascii_case("wvfx") || ext.eq_ignore_ascii_case("zip")
+                        }))
+        })
+        .collect();
+    children.sort();
+    if children.is_empty() {
+        vec![path.to_path_buf()]
+    } else {
+        children
+    }
+}
+
+/// Scans `$XDG_DATA_DIRS/wavora/vfx/`, `paths.data_dir`, and `paths.dev_dir`
+/// (which takes precedence on ID collision) for valid VFX packs in the root
+/// directory and 1-level organizational subdirectories.
+#[must_use]
+pub fn discover_packs(paths: &VfxPaths) -> (Vec<VfxPack>, Vec<VfxDiagnostic>) {
     let mut by_id: BTreeMap<String, VfxPack> = BTreeMap::new();
     let mut diagnostics = Vec::new();
 
@@ -1552,14 +1673,24 @@ pub fn discover_packs(paths: &VfxPaths) -> (Vec<VfxPack>, Vec<String>) {
         for base in xdg_dirs.split(':').filter(|s| !s.is_empty()) {
             let sys_vfx = PathBuf::from(base).join("wavora/vfx");
             if sys_vfx != paths.data_dir {
-                scan_vfx_tree(&sys_vfx, &mut by_id, &mut diagnostics);
+                scan_vfx_tree(
+                    &sys_vfx,
+                    VfxPackOrigin::System,
+                    &mut by_id,
+                    &mut diagnostics,
+                );
             }
         }
     }
 
-    scan_vfx_tree(&paths.data_dir, &mut by_id, &mut diagnostics);
+    scan_vfx_tree(
+        &paths.data_dir,
+        VfxPackOrigin::User,
+        &mut by_id,
+        &mut diagnostics,
+    );
     if let Some(dev_dir) = &paths.dev_dir {
-        scan_vfx_tree(dev_dir, &mut by_id, &mut diagnostics);
+        scan_vfx_tree(dev_dir, VfxPackOrigin::Dev, &mut by_id, &mut diagnostics);
     }
 
     (by_id.into_values().collect(), diagnostics)
@@ -1567,17 +1698,19 @@ pub fn discover_packs(paths: &VfxPaths) -> (Vec<VfxPack>, Vec<String>) {
 
 fn scan_vfx_tree(
     root: &Path,
+    origin: VfxPackOrigin,
     by_id: &mut BTreeMap<String, VfxPack>,
-    diagnostics: &mut Vec<String>,
+    diagnostics: &mut Vec<VfxDiagnostic>,
 ) {
-    scan_root(root, true, by_id, diagnostics);
+    scan_root(root, origin, true, by_id, diagnostics);
 }
 
 fn scan_root(
     root: &Path,
+    origin: VfxPackOrigin,
     recurse_groups: bool,
     by_id: &mut BTreeMap<String, VfxPack>,
-    diagnostics: &mut Vec<String>,
+    diagnostics: &mut Vec<VfxDiagnostic>,
 ) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
@@ -1589,47 +1722,37 @@ fn scan_root(
     paths.sort();
 
     for path in paths {
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.starts_with('.'))
+        {
+            continue;
+        }
         if path.is_dir() {
             let manifest_path = path.join("manifest.toml");
             if !manifest_path.is_file() {
                 if recurse_groups {
-                    scan_root(&path, false, by_id, diagnostics);
+                    scan_root(&path, origin, false, by_id, diagnostics);
                 }
                 continue;
             }
-            match fs::read_to_string(&manifest_path)
-                .map_err(|err| format!("failed to read {}: {err}", manifest_path.display()))
-                .and_then(|text| VfxManifest::parse_toml(&text))
-            {
-                Ok(manifest) => {
-                    by_id.insert(
-                        manifest.id.clone(),
-                        VfxPack {
-                            manifest,
-                            source: VfxPackSource::Directory(path),
-                        },
-                    );
+            match VfxPack::load_from_path(&path, origin) {
+                Ok(pack) => {
+                    by_id.insert(pack.manifest.id.clone(), pack);
                 }
-                Err(err) => diagnostics.push(format!("{}: {err}", path.display())),
+                Err(message) => diagnostics.push(VfxDiagnostic { path, message }),
             }
         } else if path
             .extension()
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("wvfx") || ext.eq_ignore_ascii_case("zip"))
         {
-            match read_zip_entry_text(&path, "manifest.toml")
-                .and_then(|text| VfxManifest::parse_toml(&text))
-            {
-                Ok(manifest) => {
-                    by_id.insert(
-                        manifest.id.clone(),
-                        VfxPack {
-                            manifest,
-                            source: VfxPackSource::Archive(path),
-                        },
-                    );
+            match VfxPack::load_from_path(&path, origin) {
+                Ok(pack) => {
+                    by_id.insert(pack.manifest.id.clone(), pack);
                 }
-                Err(err) => diagnostics.push(format!("{}: {err}", path.display())),
+                Err(message) => diagnostics.push(VfxDiagnostic { path, message }),
             }
         }
     }

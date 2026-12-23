@@ -20,6 +20,7 @@ pub(crate) mod stage_compositor;
 pub mod style;
 mod vfx_port;
 mod visuals;
+pub(crate) use visuals::install_vfx_paths;
 
 #[cfg(test)]
 mod tests;
@@ -513,6 +514,7 @@ pub fn build(
 
         let mut vfx_lyric_frame = None;
         let mut full_scene_post_composited = false;
+        let mut stage_failure: Option<(wavora_visuals::vfx::VfxLoadFailure, u64)> = None;
         let stage_display = if let Some(host) = stage_host.as_mut() {
             if host.renderer.vfx().active_uses_lyrics() {
                 vfx_lyric_frame = build_vfx_lyric_frame(app);
@@ -542,7 +544,7 @@ pub fn build(
                 vfx.set_track_meta(build_vfx_track_meta(app));
             }
 
-            if overlay_post_active {
+            let display = if overlay_post_active {
                 // Full-scene post-processing (ADR-0011):
                 // 1. Run Pass 1 (Backdrop) + Pass 2 (optional GPU Lyrics) only.
                 // 2. Render Pass 1+2 + veil + native UI Cover/Track/Lyrics into
@@ -700,6 +702,14 @@ pub fn build(
                     is_playing,
                     vfx_lyric_frame.as_ref(),
                 )
+            };
+            if let Some(d) = display {
+                Some(d)
+            } else {
+                if let Some(failure) = host.renderer.vfx().load_failure() {
+                    stage_failure = Some((failure.clone(), host.renderer.vfx().failure_seq()));
+                }
+                None
             }
         } else {
             None
@@ -707,8 +717,35 @@ pub fn build(
 
         // If GPU VFX failed to render, never leave the Lyrics curtain blank:
         // gracefully restore native scrolling lyrics and airy deck for any
-        // `custom` (pack-owned) slots while respecting explicit `hidden` slots.
+        // `custom` (pack-owned) slots while respecting explicit `hidden` slots,
+        // and emit a single localized toast per distinct load failure so stage
+        // degradation is never silent.
         if stage_display.is_none() {
+            if let Some((failure, seq)) = stage_failure {
+                thread_local! {
+                    static LAST_NOTIFIED_VFX_FAILURE_SEQ: std::cell::Cell<u64> =
+                        const { std::cell::Cell::new(0) };
+                }
+                let should_notify = LAST_NOTIFIED_VFX_FAILURE_SEQ.with(|cell| {
+                    if cell.get() == seq {
+                        false
+                    } else {
+                        cell.set(seq);
+                        true
+                    }
+                });
+                if should_notify {
+                    app.set_toast(
+                        format!(
+                            "{} — {} ({})",
+                            text(language, Key::VfxFallbackNoticeToast),
+                            failure.pack_name,
+                            vfx_port::vfx_failure_stage_label(language, failure.stage),
+                        ),
+                        true,
+                    );
+                }
+            }
             if presentation.lyrics.style == wavora_visuals::vfx::LyricsStyle::Custom {
                 presentation.lyrics.style = wavora_visuals::vfx::LyricsStyle::Scroll;
             }
