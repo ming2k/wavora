@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.12] - 2026-12-23
+
+### Changed
+
+- Upgraded the audio equalizer from 10 to 15 two-thirds-octave peaking bands
+  (`25 Hz`–`16 kHz`) with configuration schema version 11 and automatic
+  logarithmic dB migration from 10-band settings while preserving custom edits
+  and preamp values.
+- Expanded `wavora-audio-analysis` to 38 analyzer frequency bins (`20 Hz`–`20 kHz`)
+  including sub-bass and upper-treble measurements while preserving the 32-band
+  visual spectrum order and exposing the analysis sample rate.
+- Redesigned the Equalizer analyzer view with a shared logarithmic frequency
+  axis, continuous response curve including preamp gain, 28-row segmented
+  spectrum plot, and responsive two-group deck layout.
+
+### Added
+
+- Added brand SVG artwork (`assets/brand/wavora-bounce.svg` and
+  `assets/brand/wavora-bounce-small.svg`) and updated architecture,
+  configuration, and UI design documentation for the 15-band equalizer.
+
 ## [0.0.11] - 2026-12-23
 
 ### Changed
@@ -193,7 +214,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.11...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.12...HEAD
+[0.0.12]: https://github.com/ming2k/wavora/releases/tag/v0.0.12
 [0.0.11]: https://github.com/ming2k/wavora/releases/tag/v0.0.11
 [0.0.10]: https://github.com/ming2k/wavora/releases/tag/v0.0.10
 [0.0.9]: https://github.com/ming2k/wavora/releases/tag/v0.0.9

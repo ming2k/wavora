@@ -2233,7 +2233,7 @@ dependencies = [
 
 [[package]]
 name = "wavora"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "optics-app",
  "serde",
@@ -2248,7 +2248,7 @@ dependencies = [
 
 [[package]]
 name = "wavora-app"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "directories",
  "serde",
@@ -2264,11 +2264,11 @@ dependencies = [
 
 [[package]]
 name = "wavora-audio-analysis"
-version = "0.0.11"
+version = "0.0.12"
 
 [[package]]
 name = "wavora-domain"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "serde",
  "uuid",
@@ -2276,14 +2276,14 @@ dependencies = [
 
 [[package]]
 name = "wavora-i18n"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "wavora-library"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "rusqlite",
  "thiserror",
@@ -2294,7 +2294,7 @@ dependencies = [
 
 [[package]]
 name = "wavora-media"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "blake3",
  "crossbeam-channel",
@@ -2318,7 +2318,7 @@ dependencies = [
 
 [[package]]
 name = "wavora-ui"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "crossbeam-channel",
  "image",
@@ -2340,7 +2340,7 @@ dependencies = [
 
 [[package]]
 name = "wavora-visuals"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "blake3",
  "cosmic-text",
