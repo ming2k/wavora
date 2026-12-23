@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.11] - 2026-12-23
+
+### Changed
+
+- Refined Settings, Equalizer, Lyrics, Folders, and Visuals views with unified
+  surface cards, clearer section headings, and cleaner responsive layouts.
+- Improved audio seeking and command coalescing so rapid seek/playback updates
+  settle cleanly without audio pipeline glitches, and isolated cross-crate
+  audio tests behind the `wavora-media` `test-audio` feature.
+- Enabled cover art by default in the visual stage dock deck configuration and
+  preserved saved A/V sync offset defaults (`-400..=600 ms`).
+- Consolidated build, architecture, and development documentation and removed
+  stale inspector widget and cross-repository doc files.
+
 ## [0.0.10] - 2026-12-23
 
 ### Fixed
@@ -179,7 +193,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.10...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.11...HEAD
+[0.0.11]: https://github.com/ming2k/wavora/releases/tag/v0.0.11
 [0.0.10]: https://github.com/ming2k/wavora/releases/tag/v0.0.10
 [0.0.9]: https://github.com/ming2k/wavora/releases/tag/v0.0.9
 [0.0.8]: https://github.com/ming2k/wavora/releases/tag/v0.0.8
