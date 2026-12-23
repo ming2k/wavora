@@ -2082,9 +2082,11 @@ fn render_lyrics_stream(
                     // lyric — dragging previews position without prematurely
                     // enlarging unconfirmed lines.
                     let start_ms = document.effective_cue_start_ms(index).unwrap_or(0);
-                    let end_ms = document
-                        .effective_cue_end_ms(index)
-                        .unwrap_or_else(|| start_ms.saturating_add(4_000));
+                    let end_ms = document.effective_cue_end_ms(index).unwrap_or_else(|| {
+                        start_ms.saturating_add(
+                            wavora_domain::LyricsDocument::DEFAULT_CUE_FALLBACK_DURATION_MS,
+                        )
+                    });
                     let w = cue_animation_weight_for_span(start_ms, end_ms, position_ms);
                     let weight = if is_active { w.max(0.15) } else { w };
 
@@ -2175,9 +2177,10 @@ pub(super) fn lyrics_edge_fade(cue_top_y: f32, cue_height: f32, viewport_h: f32)
 /// ([`App::LYRIC_CUE_RELEASE_MS`]) (ADR-0014 `INV-SYNC-05`).
 #[cfg(test)]
 pub(super) fn cue_animation_weight(cue: &wavora_domain::LyricCue, position_ms: u64) -> f32 {
-    let end_ms = cue
-        .end_ms
-        .unwrap_or_else(|| cue.start_ms.saturating_add(4_000));
+    let end_ms = cue.end_ms.unwrap_or_else(|| {
+        cue.start_ms
+            .saturating_add(wavora_domain::LyricsDocument::DEFAULT_CUE_FALLBACK_DURATION_MS)
+    });
     cue_animation_weight_for_span(cue.start_ms, end_ms, position_ms)
 }
 

@@ -144,7 +144,9 @@ impl App {
         let pos = self.smooth_position_ms();
         (0..doc.cues.len()).any(|idx| {
             let start_ms = doc.effective_cue_start_ms(idx).unwrap_or(0);
-            let end_ms = doc.effective_cue_end_ms(idx).unwrap_or(start_ms + 4_000);
+            let end_ms = doc.effective_cue_end_ms(idx).unwrap_or_else(|| {
+                start_ms.saturating_add(LyricsDocument::DEFAULT_CUE_FALLBACK_DURATION_MS)
+            });
             let in_attack = pos >= start_ms && pos < start_ms + Self::LYRIC_CUE_ATTACK_MS;
             let in_release = pos >= end_ms && pos < end_ms + Self::LYRIC_CUE_RELEASE_MS;
             in_attack || in_release

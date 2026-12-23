@@ -972,9 +972,10 @@ pub(super) fn build_vfx_lyric_frame(app: &App) -> Option<wavora_visuals::vfx::Vf
             .find(|t| t.kind == "translation" && !t.text.trim().is_empty())
             .map(|t| t.text.clone());
         let eff_start = doc.effective_cue_start_ms(idx).unwrap_or(cue.start_ms);
-        let eff_end = doc
-            .effective_cue_end_ms(idx)
-            .unwrap_or_else(|| eff_start.saturating_add(4_000));
+        let eff_end = doc.effective_cue_end_ms(idx).unwrap_or_else(|| {
+            eff_start
+                .saturating_add(wavora_domain::LyricsDocument::DEFAULT_CUE_FALLBACK_DURATION_MS)
+        });
         let span_ms = eff_end.saturating_sub(eff_start).max(1) as f32;
         let segments = orig
             .map(|t| {

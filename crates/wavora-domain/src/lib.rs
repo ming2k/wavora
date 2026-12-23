@@ -954,6 +954,10 @@ impl LyricsDocument {
         Ok(())
     }
 
+    /// Default fallback duration (ms) for a cue that omits both `end_ms`,
+    /// timed segments, and a subsequent cue on the same track.
+    pub const DEFAULT_CUE_FALLBACK_DURATION_MS: u64 = 4_000;
+
     /// Returns the offset-adjusted start time (ms) of cue `index`.
     #[must_use]
     pub fn effective_cue_start_ms(&self, index: usize) -> Option<u64> {
@@ -962,21 +966,44 @@ impl LyricsDocument {
             .map(|cue| cue.start_ms.saturating_add_signed(self.offset_ms))
     }
 
-    /// Returns the offset-adjusted end time (ms) of cue `index`, falling back
-    /// to the next cue's effective start or `start + 4000 ms` when omitted.
+    /// Returns the offset-adjusted end time (ms) of cue `index`.
+    ///
+    /// Resolution order (single source of truth for active-cue lifetime, 2D
+    /// fades, and GPU VFX lyric windows):
+    /// 1. Explicit `cue.end_ms` (offset-adjusted).
+    /// 2. Latest timed segment `end_ms` within the cue's texts (offset-adjusted),
+    ///    capped by the next cue's effective start on the same `track_id` if present.
+    /// 3. Next cue's effective start time on the **same `track_id`**.
+    /// 4. `effective_start + DEFAULT_CUE_FALLBACK_DURATION_MS`.
     #[must_use]
     pub fn effective_cue_end_ms(&self, index: usize) -> Option<u64> {
         let cue = self.cues.get(index)?;
         let start = cue.start_ms.saturating_add_signed(self.offset_ms);
+        let next_same_track_start = (index + 1..self.cues.len())
+            .find(|&next| self.cues[next].track_id == cue.track_id)
+            .and_then(|next| self.effective_cue_start_ms(next));
         let end = cue
             .end_ms
             .map(|end| end.saturating_add_signed(self.offset_ms))
-            .or_else(|| self.effective_cue_start_ms(index + 1))
-            .unwrap_or_else(|| start.saturating_add(4_000));
+            .or_else(|| {
+                let seg_end = cue
+                    .texts
+                    .iter()
+                    .flat_map(|t| t.segments.iter())
+                    .map(|seg| seg.end_ms.saturating_add_signed(self.offset_ms))
+                    .max()?;
+                Some(next_same_track_start.map_or(seg_end, |next_start| seg_end.min(next_start)))
+            })
+            .or(next_same_track_start)
+            .unwrap_or_else(|| start.saturating_add(Self::DEFAULT_CUE_FALLBACK_DURATION_MS));
         Some(end.max(start))
     }
 
     /// Returns one active cue per track in stable document order.
+    ///
+    /// Uses [`Self::effective_cue_end_ms`] as the single source of truth so
+    /// cues without an explicit `end_ms` (including the final cue) expire
+    /// deterministically instead of remaining active indefinitely.
     #[must_use]
     pub fn active_cue_indices(&self, position_ms: u64) -> Vec<usize> {
         let cutoff = self.cues.partition_point(|cue| {
@@ -987,10 +1014,9 @@ impl LyricsDocument {
         for index in (0..cutoff).rev() {
             let cue = &self.cues[index];
             if seen_tracks.insert(cue.track_id.as_str())
-                && cue
-                    .end_ms
-                    .map(|end| end.saturating_add_signed(self.offset_ms))
-                    .is_none_or(|end| position_ms < end)
+                && self
+                    .effective_cue_end_ms(index)
+                    .is_some_and(|end| position_ms < end)
             {
                 active.push(index);
             }
@@ -1007,21 +1033,37 @@ impl LyricsDocument {
         if self.cues.is_empty() {
             return None;
         }
-        let current = self.active_cue_indices(position_ms).first().copied();
-        let (prev, next) = if let Some(ci) = current {
-            (
-                ci.checked_sub(1),
-                (ci + 1 < self.cues.len()).then_some(ci + 1),
-            )
-        } else {
-            let cutoff = self.cues.partition_point(|cue| {
-                cue.start_ms.saturating_add_signed(self.offset_ms) <= position_ms
-            });
-            (
-                cutoff.checked_sub(1),
-                (cutoff < self.cues.len()).then_some(cutoff),
-            )
-        };
+        let active = self.active_cue_indices(position_ms);
+        let current = active
+            .iter()
+            .copied()
+            .find(|&idx| {
+                let track_id = self.cues[idx].track_id.as_str();
+                self.tracks
+                    .iter()
+                    .find(|t| t.id == track_id)
+                    .is_some_and(|t| t.role == "main")
+            })
+            .or_else(|| active.first().copied());
+        let cutoff = self.cues.partition_point(|cue| {
+            cue.start_ms.saturating_add_signed(self.offset_ms) <= position_ms
+        });
+        // `prev` is the most recently *ended* cue at or before `position_ms`
+        // (excluding `current`), breaking ties by latest effective end time
+        // and then document index. This guarantees overlapping multi-track cues
+        // (e.g. a short backing vocal finishing inside a longer lead line)
+        // never hijack `prev` once the lead line finishes.
+        let prev = (0..cutoff)
+            .filter(|&i| Some(i) != current)
+            .filter_map(|i| {
+                let end = self.effective_cue_end_ms(i)?;
+                (end <= position_ms).then_some((end, i))
+            })
+            .max()
+            .map(|(_, i)| i);
+        // `next` is strictly the first upcoming cue whose effective start is
+        // after `position_ms` (never an already-ended or already-active cue).
+        let next = (cutoff < self.cues.len()).then_some(cutoff);
 
         let (current_progress, current_age_sec) = if let Some(ci) = current {
             let start = self.effective_cue_start_ms(ci).unwrap_or(0);
@@ -2020,5 +2062,214 @@ mod tests {
         assert_eq!(gap.next, Some(1));
         assert!((gap.prev_age_sec - 1.0).abs() < 1e-4);
         assert!((gap.next_eta_sec - 1.0).abs() < 1e-4);
+
+        // After final cue (at 8500 ms): prev = 1 (age 1.0s), current = None, next = None.
+        let after = doc.resolve_lyric_window(8_500).expect("window");
+        assert_eq!(after.prev, Some(1));
+        assert_eq!(after.current, None);
+        assert_eq!(after.next, None);
+        assert!((after.prev_age_sec - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn open_ended_final_cue_expires_via_effective_end_and_transitions_to_prev() {
+        let doc = LyricsDocument {
+            offset_ms: 0,
+            media: None,
+            metadata: LyricsMetadata::default(),
+            tracks: vec![
+                LyricTrack {
+                    id: "main".into(),
+                    role: "main".into(),
+                    label: None,
+                    language: None,
+                    direction: None,
+                },
+                LyricTrack {
+                    id: "bg".into(),
+                    role: "background".into(),
+                    label: None,
+                    language: None,
+                    direction: None,
+                },
+            ],
+            cues: vec![
+                // Open-ended main cue followed by a background cue on another track,
+                // then the next main cue at 6000 ms.
+                LyricCue {
+                    id: "m1".into(),
+                    track_id: "main".into(),
+                    start_ms: 1_000,
+                    end_ms: None,
+                    texts: vec![LyricText {
+                        kind: "original".into(),
+                        language: None,
+                        direction: None,
+                        text: "Lead 1".into(),
+                        segments: Vec::new(),
+                    }],
+                },
+                LyricCue {
+                    id: "b1".into(),
+                    track_id: "bg".into(),
+                    start_ms: 2_000,
+                    end_ms: Some(3_500),
+                    texts: vec![LyricText {
+                        kind: "original".into(),
+                        language: None,
+                        direction: None,
+                        text: "Backing".into(),
+                        segments: Vec::new(),
+                    }],
+                },
+                // Final cue with omitted end_ms -> falls back to start + 4000 ms (10_000 ms).
+                LyricCue {
+                    id: "m2".into(),
+                    track_id: "main".into(),
+                    start_ms: 6_000,
+                    end_ms: None,
+                    texts: vec![LyricText {
+                        kind: "original".into(),
+                        language: None,
+                        direction: None,
+                        text: "Final line".into(),
+                        segments: Vec::new(),
+                    }],
+                },
+            ],
+        };
+
+        // Main cue 0 must NOT be truncated by intervening bg cue at 2000 ms;
+        // its effective end is the next main cue at 6000 ms.
+        assert_eq!(doc.effective_cue_end_ms(0), Some(6_000));
+        assert_eq!(doc.active_cue_indices(2_500), vec![0, 1]);
+        assert_eq!(doc.active_cue_indices(4_500), vec![0]);
+
+        // Final cue (index 2) is active during [6000, 10000) and expires at 10000 ms.
+        assert_eq!(doc.effective_cue_end_ms(2), Some(10_000));
+        assert_eq!(doc.active_cue_indices(9_999), vec![2]);
+        assert_eq!(doc.active_cue_indices(10_000), Vec::<usize>::new());
+
+        let after_final = doc.resolve_lyric_window(11_200).expect("window");
+        assert_eq!(after_final.prev, Some(2));
+        assert_eq!(after_final.current, None);
+        assert_eq!(after_final.next, None);
+        assert!((after_final.prev_age_sec - 1.2).abs() < 1e-4);
+    }
+
+    #[test]
+    fn open_ended_cue_with_timed_segments_uses_latest_segment_end() {
+        let doc = LyricsDocument {
+            offset_ms: 0,
+            media: None,
+            metadata: LyricsMetadata::default(),
+            tracks: vec![LyricTrack {
+                id: "main".into(),
+                role: "main".into(),
+                label: None,
+                language: None,
+                direction: None,
+            }],
+            cues: vec![LyricCue {
+                id: "c1".into(),
+                track_id: "main".into(),
+                start_ms: 10_000,
+                end_ms: None,
+                texts: vec![LyricText {
+                    kind: "original".into(),
+                    language: None,
+                    direction: None,
+                    text: "Hello world".into(),
+                    segments: vec![
+                        LyricSegment {
+                            start_ms: 10_000,
+                            end_ms: 11_000,
+                            text: "Hello ".into(),
+                        },
+                        LyricSegment {
+                            start_ms: 11_000,
+                            end_ms: 12_500,
+                            text: "world".into(),
+                        },
+                    ],
+                }],
+            }],
+        };
+
+        assert_eq!(doc.effective_cue_end_ms(0), Some(12_500));
+        assert_eq!(doc.active_cue_indices(12_499), vec![0]);
+        assert_eq!(doc.active_cue_indices(12_500), Vec::<usize>::new());
+        let after = doc.resolve_lyric_window(13_000).expect("window");
+        assert_eq!(after.prev, Some(0));
+        assert_eq!(after.current, None);
+        assert!((after.prev_age_sec - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn resolve_lyric_window_handles_overlapping_multitrack_cues_without_stale_prev_or_next() {
+        let doc = LyricsDocument {
+            offset_ms: 0,
+            media: None,
+            metadata: LyricsMetadata::default(),
+            tracks: vec![
+                LyricTrack {
+                    id: "main".into(),
+                    role: "main".into(),
+                    label: None,
+                    language: None,
+                    direction: None,
+                },
+                LyricTrack {
+                    id: "bg".into(),
+                    role: "background".into(),
+                    label: None,
+                    language: None,
+                    direction: None,
+                },
+            ],
+            cues: vec![
+                LyricCue {
+                    id: "m1".into(),
+                    track_id: "main".into(),
+                    start_ms: 1_000,
+                    end_ms: Some(5_000),
+                    texts: vec![LyricText {
+                        kind: "original".into(),
+                        language: None,
+                        direction: None,
+                        text: "Long lead".into(),
+                        segments: Vec::new(),
+                    }],
+                },
+                LyricCue {
+                    id: "b1".into(),
+                    track_id: "bg".into(),
+                    start_ms: 2_000,
+                    end_ms: Some(3_000),
+                    texts: vec![LyricText {
+                        kind: "original".into(),
+                        language: None,
+                        direction: None,
+                        text: "Short echo".into(),
+                        segments: Vec::new(),
+                    }],
+                },
+            ],
+        };
+
+        // At 4000 ms: lead (0) is still active, bg (1) already ended at 3000 ms.
+        // `next` must be None (never the already-ended bg cue), and `prev` is bg (1).
+        let during_lead = doc.resolve_lyric_window(4_000).expect("window");
+        assert_eq!(during_lead.current, Some(0));
+        assert_eq!(during_lead.prev, Some(1));
+        assert_eq!(during_lead.next, None);
+
+        // At 5500 ms: lead (0) just ended at 5000 ms (more recent than bg's 3000 ms).
+        // `prev` must be lead (0) with prev_age_sec = 0.5s, NOT stale bg (1).
+        let after_lead = doc.resolve_lyric_window(5_500).expect("window");
+        assert_eq!(after_lead.current, None);
+        assert_eq!(after_lead.prev, Some(0));
+        assert_eq!(after_lead.next, None);
+        assert!((after_lead.prev_age_sec - 0.5).abs() < 1e-4);
     }
 }

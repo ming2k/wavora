@@ -39,7 +39,7 @@ pub enum UiError {
 }
 
 /// The VFX compute pipeline requires the adopted Optics graphics ABI.
-const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 120);
+const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 122);
 
 /// Refuses to start on an Optics older than [`MINIMUM_LINKED_OPTICS`].
 fn require_supported_optics() -> Result<(), UiError> {
@@ -561,7 +561,7 @@ mod tests {
         assert!(message.contains("liboptics_ui"), "{message}");
         assert!(message.contains("0.0.95"), "{message}");
         assert!(
-            message.contains("needs Optics 0.0.120 or newer"),
+            message.contains("needs Optics 0.0.122 or newer"),
             "the message must name the floor it enforces: {message}"
         );
     }
