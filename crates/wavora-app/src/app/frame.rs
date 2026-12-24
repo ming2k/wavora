@@ -129,7 +129,7 @@ impl App {
     /// Gates the *cadence*: while true, `App::tick` keeps re-arming the host
     /// animation request (`animation_callback`) so the platform holds the
     /// active frame rate (smooth hover/caret/input handling) and the stage
-    /// clock advances at its 60 fps cap. This is about *when frames run*, not
+    /// clock follows the active host cadence. This is about *when frames run*, not
     /// whether this particular frame presents — see
     /// [`App::presentation_decision`], which is what the render loop acts on.
     #[must_use]
@@ -453,6 +453,7 @@ impl App {
             self.handle_audio_event(event);
         }
 
+        self.poll_playback_io();
         self.update_transport_advance();
 
         let now = Instant::now();
@@ -510,7 +511,7 @@ impl App {
                     self.audio_features,
                 );
                 // One-shot: this stage tick changed pixels whenever the stage
-                // is actively animating (smooth 60 fps time-driven motion for
+                // is actively animating (time-driven motion for
                 // Chroma Wave and external GPU VFX packs) or when audio
                 // envelopes are still settling.
                 visual_frame_changed =
@@ -952,11 +953,27 @@ mod tests {
         assert!(app.audio_analysis_needed());
         assert!(app.audio.is_analysis_enabled());
 
-        // Feed a non-zero analysis snapshot, then leave SFX -> must disable and clear stale data.
+        // A late analysis event must not restore the spectrum after a seek.
         let mut features = AudioFeatures::default();
         features.spectrum[0] = 0.75;
-        app.handle_audio_event(AudioEvent::Analysis(features));
+        app.handle_audio_event(AudioEvent::Analysis {
+            epoch: app.position_epoch,
+            features,
+        });
         assert!(app.live_audio_features().spectrum[0] > 0.5);
+
+        let before_seek = app.position_epoch;
+        app.seek_to_ms(10);
+        app.handle_audio_event(AudioEvent::Analysis {
+            epoch: before_seek,
+            features,
+        });
+        assert_eq!(app.live_audio_features().spectrum[0], 0.0);
+        app.handle_audio_event(AudioEvent::Analysis {
+            epoch: app.position_epoch,
+            features,
+        });
+        assert_eq!(app.live_audio_features().spectrum[0], 0.75);
 
         app.view = View::Library;
         app.tick();
@@ -979,12 +996,19 @@ mod tests {
         assert!(app.audio_analysis_needed());
         assert!(app.audio.is_analysis_enabled());
 
-        app.handle_audio_event(AudioEvent::Analysis(features));
+        app.handle_audio_event(AudioEvent::Analysis {
+            epoch: app.position_epoch,
+            features,
+        });
         assert!(app.live_audio_features().spectrum[0] > 0.5);
 
         app.set_settings_category(SettingsCategory::System);
         assert!(!app.audio_analysis_needed());
         assert!(!app.audio.is_analysis_enabled());
+        app.handle_audio_event(AudioEvent::Analysis {
+            epoch: app.position_epoch,
+            features,
+        });
         assert_eq!(app.live_audio_features().spectrum[0], 0.0);
     }
 

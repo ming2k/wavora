@@ -6,7 +6,7 @@ audio-reactive Visual Stage.
 
 ## Prerequisites
 
-Wavora runs on Linux under a native Wayland session with Vulkan 1.3 and
+Wavora runs on Linux under a native Wayland session with libopus, Vulkan 1.3 and
 GStreamer 1.20+ (plus the PipeWire/ALSA audio sink plugins). X11 is not
 supported.
 
@@ -19,7 +19,7 @@ the `wavora` binary is available.
 ## 1. Launch Wavora with a Music Directory
 
 Pass a local folder containing supported audio files (`.aac`, `.flac`, `.m4a`,
-`.mp3`, `.oga`, `.ogg`, or `.wav`):
+`.mp3`, `.oga`, `.ogg`, `.opus`, or `.wav`):
 
 ```bash
 wavora ~/Music
@@ -33,7 +33,11 @@ additions, renames, and deletions.
 
 ## 2. Play a Track and Control Playback
 
-Select any track in **Library** to begin playback. While playing:
+Select any track in **Library** to begin playback. Open **Settings → SFX**
+to compare the source and output sample rates. The output describes the
+GStreamer sink. Your system mixer may process the signal further.
+
+While playing:
 
 - Press `Space` to pause or resume.
 - Press `Left` or `Right` to step to the previous or next track.

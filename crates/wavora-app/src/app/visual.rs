@@ -219,8 +219,10 @@ impl App {
     }
 
     #[must_use]
-    pub const fn analysis_sample_rate(&self) -> u32 {
-        self.audio_features.sample_rate
+    pub fn analysis_sample_rate(&self) -> u32 {
+        self.diagnostics
+            .as_ref()
+            .map_or(self.audio_features.sample_rate, |d| d.source.sample_rate)
     }
 
     #[must_use]

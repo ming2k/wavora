@@ -5,8 +5,6 @@ use optics_ui::{MouseButton, TextBuf, key};
 use optics_window::{record_mark_static, request_frame_skip_render};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use wavora_app::{
@@ -15,6 +13,58 @@ use wavora_app::{
 };
 use wavora_i18n::{Key, text};
 use wavora_visuals::{VisualRenderer, shared_state};
+
+/// Opt-in host present decisions, not compositor or GPU completion times.
+/// No timer thread or wakeups are needed while the window is static.
+struct PresentLog {
+    since: Instant,
+    previous: Option<Instant>,
+    count: u64,
+    intervals: Vec<u128>,
+}
+
+impl PresentLog {
+    fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            previous: None,
+            count: 0,
+            intervals: Vec::with_capacity(1200),
+        }
+    }
+
+    fn record(&mut self, now: Instant, streaming: bool) {
+        self.count += 1;
+        if streaming && let Some(previous) = self.previous {
+            self.intervals
+                .push(now.duration_since(previous).as_micros());
+        }
+        self.previous = streaming.then_some(now);
+        let elapsed = now.duration_since(self.since);
+        if elapsed >= Duration::from_secs(5) {
+            self.intervals.sort_unstable();
+            let percentile = |p: usize| {
+                self.intervals
+                    .get(self.intervals.len().saturating_sub(1) * p / 100)
+                    .copied()
+                    .unwrap_or(0)
+            };
+            eprintln!(
+                "[wavora] {} presents in {:.2}s, active intervals (µs) n={} p50={} p95={} p99={} max={}",
+                self.count,
+                elapsed.as_secs_f64(),
+                self.intervals.len(),
+                percentile(50),
+                percentile(95),
+                percentile(99),
+                percentile(100)
+            );
+            self.since = now;
+            self.intervals.clear();
+            self.count = 0;
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum UiError {
@@ -259,25 +309,7 @@ pub fn run() -> Result<(), UiError> {
     let build_icons = Rc::clone(&app_icons);
     let stop_icons = Rc::clone(&app_icons);
     let log_presents = std::env::var_os("WAVORA_LOG_PRESENTS").is_some_and(|v| v != "0");
-    let presents_counter = Arc::new(AtomicU64::new(0));
-    if log_presents {
-        let counter = Arc::clone(&presents_counter);
-        let _ = std::thread::Builder::new()
-            .name("wavora-present-report".into())
-            .spawn(move || {
-                let mut previous = 0_u64;
-                loop {
-                    std::thread::sleep(Duration::from_secs(5));
-                    let total = counter.load(Ordering::Relaxed);
-                    let delta = total - previous;
-                    previous = total;
-                    eprintln!(
-                        "[wavora] presents last 5s: {delta} (~{} fps), total {total}",
-                        delta / 5
-                    );
-                }
-            });
-    }
+    let mut present_log = log_presents.then(PresentLog::new);
 
     let mut search_buf = TextBuf::new(256, &app.search);
     let mut playlist_name_buf = TextBuf::new(128, &app.playlist_name);
@@ -530,10 +562,17 @@ pub fn run() -> Result<(), UiError> {
             );
             match decision {
                 PresentationDecision::Present => {
-                    presents_counter.fetch_add(1, Ordering::Relaxed);
+                    if let Some(log) = &mut present_log {
+                        log.record(Instant::now(), streaming);
+                    }
                 }
                 PresentationDecision::SkipRender => request_frame_skip_render(),
-                PresentationDecision::MarkStatic => record_mark_static(),
+                PresentationDecision::MarkStatic => {
+                    if let Some(log) = &mut present_log {
+                        log.previous = None;
+                    }
+                    record_mark_static();
+                }
             }
         })?;
     Ok(())

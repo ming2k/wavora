@@ -1,5 +1,4 @@
 //! Sidecar lyrics: loading, active-cue resolution and offset adjustment.
-use super::helpers::*;
 use super::*;
 
 impl App {
@@ -9,6 +8,7 @@ impl App {
     }
 
     pub fn set_lyrics(&mut self, document: Option<LyricsDocument>) {
+        self.playback_io.invalidate_lyrics();
         self.lyrics = document;
         self.lyrics_path = None;
         self.lyrics_scroll_current = 0.0;
@@ -154,63 +154,7 @@ impl App {
     }
 
     pub fn refresh_current_lyrics(&mut self) {
-        self.lyrics = None;
-        self.lyrics_path = None;
-        self.lyrics_scroll_current = 0.0;
-        self.lyrics_scroll_target = 0.0;
-        self.reset_lyrics_scroll_anchor();
-        let Some((track_id, uri, duration_ms)) = self
-            .current_track()
-            .map(|track| (track.id, track.uri.clone(), track.duration_ms))
-        else {
-            return;
-        };
-        match load_sidecar_lyrics(&uri) {
-            Ok(Some(loaded)) => {
-                let needs_signature = loaded.document.media.as_ref().is_some_and(|media| {
-                    media
-                        .fingerprints
-                        .iter()
-                        .any(|fingerprint| fingerprint.algorithm == "wavora-pcm-signature-v1")
-                });
-                let signature = if needs_signature {
-                    match self.catalog.audio_signature(track_id) {
-                        Ok(Some(signature)) => Some(hex_bytes(&signature)),
-                        Ok(None) => None,
-                        Err(error) => {
-                            self.set_toast(
-                                format!(
-                                    "{}: {}: {error}",
-                                    text(self.language, Key::LyricsLoadFailed),
-                                    text(self.language, Key::LyricsVerifyBindingFailed),
-                                ),
-                                true,
-                            );
-                            return;
-                        }
-                    }
-                } else {
-                    None
-                };
-                if let Err(error) = loaded
-                    .document
-                    .validate_media_binding(duration_ms, signature.as_deref())
-                {
-                    self.set_toast(
-                        format!("{}: {error}", text(self.language, Key::LyricsLoadFailed)),
-                        true,
-                    );
-                    return;
-                }
-                self.lyrics = Some(loaded.document);
-                self.lyrics_path = Some(loaded.path);
-            }
-            Ok(None) => {}
-            Err(error) => self.set_toast(
-                format!("{}: {error}", text(self.language, Key::LyricsLoadFailed)),
-                true,
-            ),
-        }
+        self.request_playback_io(false);
     }
 
     /// Minimum pointer travel (logical px) before a press turns into a drag.

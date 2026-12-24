@@ -8,7 +8,7 @@ install layout.
 
 Download the latest archive from the
 [Releases](https://github.com/ming2k/wavora/releases) page. Release tarballs
-statically link the Optics graphics libraries; system Vulkan 1.3, Wayland, and
+statically link the Optics graphics libraries; system libopus, Vulkan 1.3, Wayland, and
 GStreamer 1.20+ runtime libraries are still required.
 
 Unpack the tarball and run the install commands from inside the extracted
@@ -43,8 +43,9 @@ For a system-wide installation, override `PREFIX` (for example
 | `libclang` | Required by `bindgen` for Optics FFI generation |
 | Meson & Ninja | Meson 1.8.0 or later |
 | `pkg-config` | Required to locate Optics and system libraries |
-| Graphics & windowing | Vulkan 1.3 (`libvulkan`, `glslang-tools`), Wayland (`libwayland`, `wayland-protocols`, `libxkbcommon`) |
+| Graphics & windowing | Vulkan 1.3 (`libvulkan`), Slang (`slangc`), Wayland (`libwayland`, `wayland-protocols`, `libxkbcommon`) |
 | Text & fonts | `fontconfig`, `freetype2`, `harfbuzz`, `fribidi` |
+| Opus decoding | libopus development files (`libopus-dev` on Ubuntu) |
 | Audio output | GStreamer 1.20+ (`gstreamer-1.0`, `gstreamer-plugins-base`, `gstreamer-plugins-good`, `gstreamer-pipewire`) |
 | System | `libpipewire-0.3`, `libsystemd` |
 
@@ -60,10 +61,11 @@ Build the locked release binary:
 cargo build --workspace --release --locked
 ```
 
-Confirm that no Optics shared library is required at runtime:
+Check runtime libraries and create the archive in `target/stage/`. The
+script fails on missing dependencies or dynamically linked Optics libraries.
 
 ```bash
-ldd target/release/wavora | grep -E 'liboptics_.*\.so' || echo "OK: statically linked"
+scripts/package-release.sh
 ```
 
 ## Run Wavora

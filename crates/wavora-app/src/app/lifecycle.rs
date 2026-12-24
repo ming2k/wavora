@@ -117,6 +117,7 @@ impl App {
         } else {
             View::Library
         };
+        let playback_io = playback_io::PlaybackIo::new(Catalog::open(catalog.path())?)?;
         let audio = AudioController::spawn(volume)?;
         if !config.playback_speed.is_normal() {
             audio.set_speed(config.playback_speed.as_f32());
@@ -145,6 +146,7 @@ impl App {
             duration_ms: 0,
             seek_ratio: 0.0,
             position_epoch: 0,
+            load_epoch: 0,
             volume,
             playback_mode,
             playback_speed: config.playback_speed,
@@ -172,6 +174,9 @@ impl App {
             pending_playlist_delete: None,
             scanner,
             audio,
+            diagnostics: None,
+            playback_io,
+            continuation: None,
             persistence_saver,
             playback_queue,
             queue_source: QueueSource::Library,
@@ -253,6 +258,7 @@ impl App {
     where
         F: Fn() + Send + Sync + Clone + 'static,
     {
+        self.playback_io.wake_with(callback.clone());
         self.audio.set_wakeup_callback(callback.clone());
         self.scanner.set_wakeup_callback(callback);
     }

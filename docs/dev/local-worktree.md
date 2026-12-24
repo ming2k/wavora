@@ -84,9 +84,12 @@ git commit -m "feat(ui): integrate Optics change"
 ```
 
 While `.cargo/config.toml` contains `[patch."https://github.com/ming2k/optics"]`,
-`.githooks/pre-commit` automatically runs the sync guards and unstages
-`Cargo.lock` and `.cargo/config.toml` so local patch state never enters Git
-history. Never bypass the hook with `--no-verify`.
+`.githooks/pre-commit` runs the sync guards and unstages local path
+lockfiles and `.cargo/config.toml`. A staged release lockfile with Git
+sources for all Optics packages is retained. Generate and test it in an
+unpatched checkout. Running Cargo in the linked worktree can rewrite the
+working copy to path dependencies again. Never bypass the hook with
+`--no-verify`.
 
 ## Synchronizing with `main`
 

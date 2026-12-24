@@ -344,6 +344,7 @@ impl App {
         };
         if self.playback_queue.replace_playlist(items) {
             self.derived.invalidate_queue();
+            self.reserve_next();
         }
     }
 

@@ -3,8 +3,8 @@
 ## Build from a clean checkout
 
 Use Rust 1.92 or newer, GCC 15 or Clang 19 with C23 `#embed`, Meson 1.8+,
-Ninja, pkg-config, libclang and glslang. Install development packages for
-Vulkan, Wayland, XKB, GStreamer, PipeWire, systemd and the font stack.
+Ninja, pkg-config, libclang and Slang (`slangc`). Install development packages for
+Vulkan, Wayland, XKB, libopus, GStreamer, PipeWire, systemd and the font stack.
 The [CI workflow](../../.github/workflows/ci.yml) lists Ubuntu packages.
 Install cargo-nextest for unit and integration tests.
 
@@ -47,13 +47,15 @@ scripts/check-packaging-sync.sh
 scripts/check-nfr-sync.sh
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo nextest run --workspace --locked
+cargo nextest run --workspace --locked --all-targets
 cargo test --doc --workspace --locked
 cargo build --workspace --release --locked
-ldd target/release/wavora
+scripts/package-release.sh
 ```
 
-Check for missing libraries and any dynamic `liboptics_*.so` dependencies.
+The packaging script checks dynamic dependencies and writes a tarball and
+SHA-256 file under `target/stage/`. Pass a tag such as `v0.0.16` to check
+it against the binary version. CI publishes the same archive after verification.
 On a Wayland desktop, verify playback, seek, pause, timed lyrics, fullscreen
 transitions and GPU effects. Set `WAVORA_VFX_DIR` to a pack collection
 before testing to include its shaders in the compilation checks.

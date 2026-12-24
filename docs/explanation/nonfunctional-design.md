@@ -8,15 +8,11 @@ states numbers that the reference page does not carry.
 
 ## Stage timing on high-refresh displays
 
-The built-in shader and external packs share a 60 Hz target. Running the
-stage once per display refresh would double the number of GPU submissions
-on a 120 Hz display. A small jitter allowance avoids skipping a frame
-when a 60 Hz refresh arrives slightly early.
-
-At 144 Hz, a single update spans either two or three display frames.
-The scheduler carries fractional time into the next deadline. Animation
-uses the actual elapsed interval so those fractions are counted once.
-Measure GPU load on the intended hardware with representative packs.
+The stage follows the measured host cadence. A fixed 60 Hz deadline on
+a 144 Hz display alternated between two and three display frames. A whole
+stride of two gives evenly spaced 72 Hz updates on that display. Hysteresis
+limits changes near a threshold. Actual elapsed time drives motion even
+when a frame arrives late. Measure GPU load with representative packs.
 
 ## Why the format list lives in code and nothing else
 

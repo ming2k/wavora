@@ -292,6 +292,67 @@ fn sfx_settings(
     });
     mutations.apply(app);
     playback_controls(app, frame, content_width, language);
+    if let Some(stats) = app.playback_diagnostics() {
+        signal_path(frame, language, stats);
+    }
+}
+
+fn signal_path(frame: &mut Frame, language: Language, stats: &wavora_media::PlaybackDiagnostics) {
+    let src = stats.source;
+    let depth = src.bits.map_or_else(String::new, |b| format!(" · {b} bit"));
+    let bitrate = src
+        .average_kbps
+        .map_or_else(String::new, |k| format!(" · ≈{k} kbps"));
+    let resampled = if src.sample_rate == stats.rate {
+        String::new()
+    } else {
+        format!(" · {}", text(language, Key::AudioResampled))
+    };
+    let dropped = stats
+        .dropped
+        .map_or_else(|| "—".to_owned(), |n| n.to_string());
+    let p = palette();
+    kit::card(frame, |frame| {
+        frame
+            .text(text(language, Key::AudioPath))
+            .size(type_scale::HEADLINE)
+            .weight(650.0)
+            .color(p.text)
+            .show();
+        for line in [
+            format!(
+                "{}   {} · {} Hz · {} ch{depth}{bitrate}",
+                text(language, Key::AudioSource),
+                src.codec,
+                src.sample_rate,
+                src.channels
+            ),
+            format!(
+                "{}   {} · {} Hz · {} ch · {}{resampled}",
+                text(language, Key::AudioSink),
+                stats.sink,
+                stats.rate,
+                stats.channels,
+                stats.pcm
+            ),
+            format!(
+                "{} {}  ·  {} {dropped}  ·  {} {}",
+                text(language, Key::AudioGaps),
+                stats.gaps,
+                text(language, Key::AudioDrops),
+                text(language, Key::AnalysisDrops),
+                stats.analysis_drops
+            ),
+            text(language, Key::AudioSinkNote).to_owned(),
+        ] {
+            frame
+                .text(&line)
+                .size(type_scale::CAPTION)
+                .color(p.text_secondary)
+                .wrap(true)
+                .show();
+        }
+    });
 }
 
 fn choices(frame: &mut Frame, id: &str, index: &mut usize, labels: &[&str], width: f32) -> bool {

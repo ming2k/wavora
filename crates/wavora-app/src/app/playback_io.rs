@@ -1,0 +1,198 @@
+//! Playlist selection stays on the UI thread. An ordered worker owns its
+//! SQLite connection, commits every accepted play and reads the sidecar.
+use super::*;
+use std::sync::{Arc, Mutex, mpsc};
+use wavora_media::LoadedLyrics;
+
+type Wake = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
+struct Request {
+    serial: u64,
+    id: TrackId,
+    uri: String,
+    duration_ms: u64,
+    record: bool,
+}
+
+type History = Result<(Vec<Track>, Vec<MostPlayedTrack>), CatalogError>;
+
+struct Response {
+    serial: u64,
+    id: TrackId,
+    lyrics: Result<Option<LoadedLyrics>, String>,
+    history: Option<History>,
+}
+
+pub(super) struct PlaybackIo {
+    requests: Option<mpsc::Sender<Request>>,
+    results: mpsc::Receiver<Response>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    wake: Wake,
+    serial: u64,
+}
+
+fn load(catalog: &Catalog, request: &Request) -> Result<Option<LoadedLyrics>, String> {
+    let Some(loaded) = load_sidecar_lyrics(&request.uri).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let signature = if loaded.document.pcm_signature_binding().is_some() {
+        catalog
+            .audio_signature(request.id)
+            .map_err(|e| e.to_string())?
+            .map(|s| helpers::hex_bytes(&s))
+    } else {
+        None
+    };
+    loaded
+        .document
+        .validate_media_binding(request.duration_ms, signature.as_deref())
+        .map_err(|e| e.to_string())?;
+    Ok(Some(loaded))
+}
+
+impl PlaybackIo {
+    pub(super) fn new(mut catalog: Catalog) -> io::Result<Self> {
+        let (tx, rx) = mpsc::channel::<Request>();
+        let (results_tx, results) = mpsc::channel();
+        let wake: Wake = Arc::default();
+        let notify = Arc::clone(&wake);
+        let worker = std::thread::Builder::new()
+            .name("wavora-history".into())
+            .spawn(move || {
+                for request in rx {
+                    let history = request.record.then(|| {
+                        catalog.record_played(request.id)?;
+                        Ok((
+                            catalog.recent_tracks(RECENT_TRACK_LIMIT)?,
+                            catalog.most_played_tracks(MOST_PLAYED_LIMIT, MOST_PLAYED_MIN_PLAYS)?,
+                        ))
+                    });
+                    let lyrics = load(&catalog, &request);
+                    if results_tx
+                        .send(Response {
+                            serial: request.serial,
+                            id: request.id,
+                            history,
+                            lyrics,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    let callback = notify
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
+                    if let Some(callback) = callback {
+                        callback();
+                    }
+                }
+            })?;
+        Ok(Self {
+            requests: Some(tx),
+            results,
+            worker: Some(worker),
+            wake,
+            serial: 0,
+        })
+    }
+
+    pub(super) fn wake_with(&self, callback: impl Fn() + Send + Sync + 'static) {
+        *self
+            .wake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(callback));
+    }
+
+    pub(super) fn invalidate_lyrics(&mut self) {
+        self.serial = self.serial.wrapping_add(1);
+    }
+}
+
+impl Drop for PlaybackIo {
+    fn drop(&mut self) {
+        self.requests.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl App {
+    pub(super) fn request_playback_io(&mut self, record: bool) {
+        self.set_lyrics(None);
+        let Some(track) = self.current_track() else {
+            return;
+        };
+        let request = Request {
+            serial: self.playback_io.serial,
+            id: track.id,
+            uri: track.uri.clone(),
+            duration_ms: track.duration_ms,
+            record,
+        };
+        if self
+            .playback_io
+            .requests
+            .as_ref()
+            .expect("worker live")
+            .send(request)
+            .is_err()
+        {
+            self.set_toast(
+                text(self.language, Key::UpdatePlaybackHistoryFailed).to_owned(),
+                true,
+            );
+        }
+    }
+
+    pub(super) fn poll_playback_io(&mut self) {
+        while let Ok(response) = self.playback_io.results.try_recv() {
+            match response.history {
+                Some(Ok((recent, mut most))) => {
+                    // Apply order/counts from SQLite but resolve metadata against
+                    // the live index in case a scan or favorite edit intervened.
+                    self.recent = recent
+                        .into_iter()
+                        .filter_map(|t| {
+                            self.track_index.get(&t.id).map(|&i| self.tracks[i].clone())
+                        })
+                        .collect();
+                    most.retain_mut(|entry| {
+                        let Some(&i) = self.track_index.get(&entry.track.id) else {
+                            return false;
+                        };
+                        entry.track = self.tracks[i].clone();
+                        true
+                    });
+                    self.most_played = most;
+                    self.transport_changed = true;
+                }
+                Some(Err(e)) => self.set_toast(
+                    format!(
+                        "{}: {e}",
+                        text(self.language, Key::UpdatePlaybackHistoryFailed)
+                    ),
+                    true,
+                ),
+                None => {}
+            }
+            if response.serial != self.playback_io.serial
+                || self.current_track().map(|t| t.id) != Some(response.id)
+            {
+                continue;
+            }
+            match response.lyrics {
+                Ok(Some(loaded)) => {
+                    self.lyrics = Some(loaded.document);
+                    self.lyrics_path = Some(loaded.path);
+                    self.transport_changed = true;
+                }
+                Ok(None) => {}
+                Err(e) => self.set_toast(
+                    format!("{}: {e}", text(self.language, Key::LyricsLoadFailed)),
+                    true,
+                ),
+            }
+        }
+    }
+}

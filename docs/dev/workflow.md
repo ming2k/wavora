@@ -44,7 +44,7 @@ in `.githooks/pre-commit`):
 | Optics pin | `cargo nextest run --locked --test optics_pin` | Single release tag, `features = ["static"]`, 9-package lockfile parity |
 | Unit & integration tests | `cargo nextest run --profile ci --workspace --all-targets` | Full workspace test suite |
 | Doc tests | `cargo test --doc --workspace` | Inline Rust documentation examples |
-| Release build & static link | `OPTICS_STATIC=1 cargo build --workspace --release --locked` + `ldd` check | Verifies zero `liboptics_*.so` runtime dependencies |
+| Release build & static link | `cargo build --workspace --release --locked` + `scripts/package-release.sh` | Checks native libraries, verifies the release tag when supplied and packages the tested binary |
 
 ### Gate B: Reasoning Gates (Reviewer-Verified)
 
@@ -63,8 +63,9 @@ in `.githooks/pre-commit`):
 
 1. **Commit messages**: Use concise scoped messages (`feat(media): ...`,
    `fix(ui): ...`, `docs(reference): ...`, `build: adopt Optics vX.Y.Z`).
-2. **Canonical lockfile**: Release and dependency-bump commits must be made
-   with local Optics mode disabled (`.cargo/config.toml` absent) and verified
-   with `cargo nextest run --locked --test optics_pin`.
+2. **Canonical lockfile**: Resolve and verify release and dependency
+   updates in a checkout without `.cargo/config.toml`. Run
+   `cargo nextest run --locked --test optics_pin` there and stage that
+   checkout’s lockfile with the manifest changes.
 3. **Changelog**: Record user-visible changes in `CHANGELOG.md` under
    `## [Unreleased]`.

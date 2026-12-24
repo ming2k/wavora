@@ -1,7 +1,7 @@
 use crate::artwork::{ArtworkData, ArtworkDiskCache, artwork_from_revision, sidecar_artwork};
+use crate::decoder::FileDecoder;
 use crate::path_to_file_uri;
 use crossbeam_channel::{Receiver, Sender};
-use rodio::{Decoder, Source};
 use rusty_chromaprint::{Configuration, Fingerprinter, match_fingerprints};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -12,10 +12,8 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use std::thread;
-use symphonia::core::formats::FormatOptions;
-use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
-use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTagKey, Tag, Value};
-use symphonia::core::probe::Hint;
+use symphonia::core::meta::{MetadataRevision, StandardTagKey, Tag, Value};
+use symphonia::core::probe::{Hint, ProbeResult};
 use walkdir::WalkDir;
 use wavora_domain::{Track, TrackId};
 
@@ -26,7 +24,8 @@ use wavora_domain::{Track, TrackId};
 /// user-facing format documentation. Add or remove an entry here first;
 /// `tests/packaging_sync.rs` and `scripts/check-packaging-sync.sh` fail
 /// the build when any other surface drifts from this list.
-pub const SUPPORTED_AUDIO_EXTENSIONS: &[&str] = &["aac", "flac", "m4a", "mp3", "oga", "ogg", "wav"];
+pub const SUPPORTED_AUDIO_EXTENSIONS: &[&str] =
+    &["aac", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav"];
 
 /// Shared-desktop MIME types matching [`SUPPORTED_AUDIO_EXTENSIONS`], used
 /// for packaging registration. Derived by hand-mapping each extension; the
@@ -39,6 +38,7 @@ pub const SUPPORTED_AUDIO_MIME_TYPES: &[&str] = &[
     "audio/mp4",
     "audio/mpeg",
     "audio/ogg",
+    "audio/opus",
     "audio/wav",
     "audio/x-m4a",
 ];
@@ -53,6 +53,7 @@ pub fn mime_types_for_extension(extension: &str) -> &'static [&'static str] {
         "flac" => &["audio/flac"],
         "m4a" => &["audio/mp4", "audio/x-m4a"],
         "mp3" => &["audio/mpeg"],
+        "opus" => &["audio/opus", "audio/ogg"],
         "oga" | "ogg" => &["audio/ogg"],
         "wav" => &["audio/wav"],
         _ => &[],
@@ -981,7 +982,7 @@ fn scan_path(
             .unwrap_or_else(PoisonError::into_inner);
         cache.lookup_evidence(&canonical, identity)
     };
-    match evidence_lookup {
+    let cached = match evidence_lookup {
         EvidenceLookup::ExactUnchanged(..) => {
             // Truly unchanged on-disk evidence: decoding and re-reading tags would
             // reproduce the catalog row, so the scan only reports its presence.
@@ -993,76 +994,34 @@ fn scan_path(
         EvidenceLookup::Moved {
             audio_signature,
             acoustic_fingerprint,
-        } => {
-            // Moved or renamed file: identity and audio match cached evidence,
-            // but its path and URI changed. We MUST emit a full Track observation
-            // so the catalog updates its URI and path. We reuse the cached audio
-            // evidence to avoid a redundant 30s PCM decode.
-            let probed = probe_media_metadata(&canonical);
-            let duration_ms = if let Some(duration) = probed.duration_ms {
-                duration
-            } else {
-                let Ok(file) = File::open(&canonical) else {
-                    return ScanResult::Rejected;
-                };
-                let Ok(decoder) = Decoder::try_from(file) else {
-                    return ScanResult::Rejected;
-                };
-                decoder
-                    .total_duration()
-                    .and_then(|duration| u64::try_from(duration.as_millis()).ok())
-                    .unwrap_or_default()
-            };
-            let mut track = Track::from_path(TrackId::new(), uri, &canonical);
-            track.duration_ms = duration_ms;
-            codec_label(&canonical).clone_into(&mut track.codec);
-            apply_probed_metadata(&probed, &mut track);
-            track.artwork_hash = cache_artwork(probed.artwork.as_ref(), artwork_cache);
-            audio_evidence_cache
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(CachedAudioEvidence {
-                    path: canonical.clone(),
-                    file: identity,
-                    audio_signature,
-                    acoustic_fingerprint: Some(acoustic_fingerprint.clone()),
-                });
-            let scanned = ScannedTrack {
-                track,
-                path: canonical,
-                file: identity,
-                audio_signature,
-                acoustic_fingerprint,
-            };
-            if shutdown.load(Ordering::Acquire) {
-                return ScanResult::Ignored;
-            }
-            return if events.send(LibraryEvent::Track(Box::new(scanned))).is_ok() {
-                ScanResult::Added
-            } else {
-                ScanResult::Ignored
-            };
-        }
-        EvidenceLookup::Miss => {}
-    }
-    let probed = probe_media_metadata(&canonical);
-    let Ok(file) = File::open(&canonical) else {
+        } => Some((audio_signature, acoustic_fingerprint)),
+        EvidenceLookup::Miss => None,
+    };
+    // Consume the same open container for tags and PCM. A rename needs
+    // fresh metadata but can reuse both signatures without decoding again.
+    let Some(mut probed) = probe_file(&canonical) else {
         return ScanResult::Rejected;
     };
-    let Ok(mut decoder) = Decoder::try_from(file) else {
+    let Some(stream) = probed.format.default_track() else {
         return ScanResult::Rejected;
     };
     let mut track = Track::from_path(TrackId::new(), uri, &canonical);
-    track.duration_ms = probed.duration_ms.unwrap_or_else(|| {
-        decoder
-            .total_duration()
-            .and_then(|duration| u64::try_from(duration.as_millis()).ok())
-            .unwrap_or_default()
-    });
-    codec_label(&canonical).clone_into(&mut track.codec);
-    apply_probed_metadata(&probed, &mut track);
-    track.artwork_hash = cache_artwork(probed.artwork.as_ref(), artwork_cache);
-    let (audio_signature, acoustic_fingerprint) = decoded_audio_evidence(&mut decoder);
+    crate::decoder::codec_name(stream.codec_params.codec).clone_into(&mut track.codec);
+    track.duration_ms = crate::decoder::probed_duration_ms(probed.format.as_ref()).unwrap_or(0);
+    let tags = read_metadata(&mut probed, &canonical);
+    apply_probed_metadata(&tags, &mut track);
+    let (audio_signature, acoustic_fingerprint) = if let Some(evidence) = cached {
+        evidence
+    } else {
+        let Ok(mut decoder) = FileDecoder::from_probe(probed, Some(identity.size_bytes)) else {
+            return ScanResult::Rejected;
+        };
+        let Ok(evidence) = decoded_audio_evidence(&mut decoder) else {
+            return ScanResult::Rejected;
+        };
+        evidence
+    };
+    track.artwork_hash = cache_artwork(tags.artwork.as_ref(), artwork_cache);
     audio_evidence_cache
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -1123,62 +1082,38 @@ fn cached_audio_evidence(
 #[derive(Default)]
 struct ProbedMetadata {
     embedded: EmbeddedMetadata,
-    duration_ms: Option<u64>,
     artwork: Option<ArtworkData>,
 }
 
-/// Extracts container tags, container-reported duration, and embedded cover art
-/// in a single Symphonia probe pass, falling back to sidecar artwork when no
-/// embedded visual is present.
-fn probe_media_metadata(path: &Path) -> ProbedMetadata {
+fn probe_file(path: &Path) -> Option<ProbeResult> {
+    let file = File::open(path).ok()?;
+    let mut hint = Hint::new();
+    if let Some(extension) = path.extension().and_then(|value| value.to_str()) {
+        hint.with_extension(extension);
+    }
+    crate::decoder::probe(Box::new(file), &hint).ok()
+}
+
+fn read_metadata(probed: &mut ProbeResult, path: &Path) -> ProbedMetadata {
     let mut out = ProbedMetadata::default();
-    if let Ok(file) = File::open(path) {
-        let stream = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
-        let mut hint = Hint::new();
-        if let Some(extension) = path.extension().and_then(|value| value.to_str()) {
-            hint.with_extension(extension);
+    let mut absorb = |revision: &MetadataRevision| {
+        out.embedded.absorb(revision);
+        if out.artwork.is_none() {
+            out.artwork = artwork_from_revision(revision);
         }
-        if let Ok(mut probed) = symphonia::default::get_probe().format(
-            &hint,
-            stream,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        ) {
-            out.duration_ms = probed_duration_ms(probed.format.as_ref());
-            if let Some(mut metadata) = probed.metadata.get()
-                && let Some(revision) = metadata.skip_to_latest()
-            {
-                out.embedded.absorb(revision);
-                if out.artwork.is_none() {
-                    out.artwork = artwork_from_revision(revision);
-                }
-            }
-            if let Some(revision) = probed.format.metadata().skip_to_latest() {
-                out.embedded.absorb(revision);
-                if out.artwork.is_none() {
-                    out.artwork = artwork_from_revision(revision);
-                }
-            }
-        }
+    };
+    if let Some(mut metadata) = probed.metadata.get()
+        && let Some(revision) = metadata.skip_to_latest()
+    {
+        absorb(revision);
+    }
+    if let Some(revision) = probed.format.metadata().skip_to_latest() {
+        absorb(revision);
     }
     if out.artwork.is_none() {
         out.artwork = sidecar_artwork(path);
     }
     out
-}
-
-fn probed_duration_ms(format: &dyn symphonia::core::formats::FormatReader) -> Option<u64> {
-    let track = format.default_track()?;
-    let n_frames = track.codec_params.n_frames?;
-    if let Some(time_base) = track.codec_params.time_base {
-        let time = time_base.calc_time(n_frames);
-        let secs_ms = time.seconds.checked_mul(1_000)?;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let frac_ms = (time.frac * 1_000.0).round() as u64;
-        return Some(secs_ms.saturating_add(frac_ms));
-    }
-    let sample_rate = u64::from(track.codec_params.sample_rate?);
-    (sample_rate > 0).then(|| n_frames.saturating_mul(1_000) / sample_rate)
 }
 
 fn apply_probed_metadata(probed: &ProbedMetadata, track: &mut Track) {
@@ -1195,7 +1130,7 @@ fn apply_probed_metadata(probed: &ProbedMetadata, track: &mut Track) {
 
 #[cfg(test)]
 fn apply_embedded_metadata(path: &Path, track: &mut Track) {
-    let probed = probe_media_metadata(path);
+    let probed = read_metadata(&mut probe_file(path).unwrap(), path);
     apply_probed_metadata(&probed, track);
 }
 
@@ -1255,17 +1190,16 @@ fn non_empty_tag(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-fn decoded_audio_evidence<R>(decoder: &mut Decoder<R>) -> ([u8; 32], AcousticFingerprint)
-where
-    R: std::io::Read + std::io::Seek,
-{
-    let sample_rate = decoder.sample_rate().get();
-    let channels = decoder.channels().get();
+fn decoded_audio_evidence(
+    decoder: &mut FileDecoder,
+) -> Result<([u8; 32], AcousticFingerprint), crate::AudioError> {
+    let sample_rate = decoder.format.sample_rate;
+    let channels = decoder.format.channels;
     let sample_limit = u64::from(sample_rate)
         .saturating_mul(u64::from(channels))
         .saturating_mul(SIGNATURE_SECONDS);
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"wavora-pcm-signature-v1");
+    hasher.update(wavora_domain::PCM_SIGNATURE_ALGORITHM.as_bytes());
     hasher.update(&sample_rate.to_le_bytes());
     hasher.update(&channels.to_le_bytes());
     let configuration = Configuration::preset_test2();
@@ -1275,32 +1209,33 @@ where
         .is_ok();
     let chunk_samples = FINGERPRINT_FRAMES_PER_CHUNK.saturating_mul(usize::from(channels));
     let mut fingerprint_buffer = Vec::with_capacity(chunk_samples);
-    for sample in decoder
-        .by_ref()
-        .take(usize::try_from(sample_limit).unwrap_or(usize::MAX))
-    {
-        hasher.update(&sample.to_bits().to_le_bytes());
+    let mut samples = Vec::with_capacity(chunk_samples);
+    let mut left = usize::try_from(sample_limit).unwrap_or(usize::MAX);
+    while left > 0 {
+        decoder.read_into(&mut samples, chunk_samples.min(left))?;
+        if samples.is_empty() {
+            break;
+        }
+        left -= samples.len();
+        for &sample in &samples {
+            hasher.update(&sample.to_bits().to_le_bytes());
+        }
         if fingerprinting {
-            fingerprint_buffer.push(pcm_i16(sample));
-            if fingerprint_buffer.len() == chunk_samples {
-                fingerprinter.consume(&fingerprint_buffer);
-                fingerprint_buffer.clear();
-            }
+            fingerprint_buffer.clear();
+            fingerprint_buffer.extend(samples.iter().copied().map(pcm_i16));
+            fingerprinter.consume(&fingerprint_buffer);
         }
     }
     let fingerprint = if fingerprinting {
-        if !fingerprint_buffer.is_empty() {
-            fingerprinter.consume(&fingerprint_buffer);
-        }
         fingerprinter.finish();
         fingerprinter.fingerprint().to_vec()
     } else {
         Vec::new()
     };
-    (
+    Ok((
         *hasher.finalize().as_bytes(),
         AcousticFingerprint::current(fingerprint),
-    )
+    ))
 }
 
 #[allow(clippy::cast_possible_truncation)]
@@ -1334,22 +1269,6 @@ fn unix_file_identity(metadata: &std::fs::Metadata) -> (Option<u64>, Option<u64>
 #[cfg(not(unix))]
 fn unix_file_identity(_metadata: &std::fs::Metadata) -> (Option<u64>, Option<u64>) {
     (None, None)
-}
-
-fn codec_label(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("flac") => "FLAC",
-        Some("mp3") => "MP3",
-        Some("m4a" | "aac") => "AAC",
-        Some("ogg" | "oga") => "Ogg Vorbis",
-        Some("wav") => "WAV",
-        _ => "Audio",
-    }
 }
 
 #[must_use]
@@ -1387,7 +1306,7 @@ mod tests {
     fn recognizes_supported_extensions_case_insensitively() {
         assert!(is_supported_audio(Path::new("track.FLAC")));
         assert!(!is_supported_audio(Path::new("cover.png")));
-        assert!(!is_supported_audio(Path::new("unsupported.opus")));
+        assert!(is_supported_audio(Path::new("supported.opus")));
     }
 
     #[test]
@@ -1452,15 +1371,17 @@ mod tests {
 
     #[test]
     fn decoded_fingerprints_tolerate_amplitude_changes() {
-        let mut original_decoder = Decoder::try_from(std::io::Cursor::new(synthetic_wav(12_000)))
-            .expect("original decoder");
-        let mut normalized_decoder = Decoder::try_from(std::io::Cursor::new(synthetic_wav(8_000)))
-            .expect("normalized decoder");
+        let mut original_decoder =
+            FileDecoder::from_source(Box::new(std::io::Cursor::new(synthetic_wav(12_000))))
+                .expect("original decoder");
+        let mut normalized_decoder =
+            FileDecoder::from_source(Box::new(std::io::Cursor::new(synthetic_wav(8_000))))
+                .expect("normalized decoder");
 
         let (original_signature, original_fingerprint) =
-            decoded_audio_evidence(&mut original_decoder);
+            decoded_audio_evidence(&mut original_decoder).unwrap();
         let (normalized_signature, normalized_fingerprint) =
-            decoded_audio_evidence(&mut normalized_decoder);
+            decoded_audio_evidence(&mut normalized_decoder).unwrap();
 
         assert_ne!(original_signature, normalized_signature);
         assert_ne!(original_fingerprint.items(), [] as [u32; 0]);
@@ -1665,6 +1586,49 @@ mod tests {
         assert_eq!(metadata.title.as_deref(), Some("Title"));
         assert_eq!(metadata.artist.as_deref(), Some("Artist"));
         assert_eq!(metadata.album.as_deref(), Some("Album"));
+    }
+
+    #[test]
+    fn scan_preserves_codec_and_evidence_across_renames() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let sink = LibraryEventSink {
+            tx,
+            wakeup: Arc::default(),
+        };
+        let cache = Mutex::new(AudioEvidenceCache::default());
+        let scan = |path: &Path| {
+            scan_path(
+                path.to_owned(),
+                &cache,
+                None,
+                &sink,
+                &AtomicBool::new(false),
+            );
+            let LibraryEvent::Track(track) = rx.try_recv().unwrap() else {
+                panic!("expected a full track observation");
+            };
+            track
+        };
+        for (ext, codec) in [("opus", "Opus"), ("m4a", "ALAC")] {
+            let name = format!("silence.{ext}");
+            let path = dir.path().join(&name);
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(name);
+            std::fs::copy(fixture, &path).unwrap();
+            let original = scan(&path);
+            let renamed = dir.path().join(format!("renamed.{ext}"));
+            std::fs::rename(path, &renamed).unwrap();
+            let moved = scan(&renamed);
+            for item in [&original, &moved] {
+                assert_eq!(item.track.codec, codec);
+                assert_eq!(item.track.duration_ms, 250);
+            }
+            assert_ne!(original.track.uri, moved.track.uri);
+            assert_eq!(original.audio_signature, moved.audio_signature);
+            assert_eq!(original.acoustic_fingerprint, moved.acoustic_fingerprint);
+        }
     }
 
     #[test]

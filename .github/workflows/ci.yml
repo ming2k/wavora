@@ -53,9 +53,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential gcc-15 g++-15 ninja-build pkg-config \
-            libvulkan-dev vulkan-tools glslang-tools \
+            libvulkan-dev vulkan-tools \
             libwayland-dev libxkbcommon-dev wayland-protocols \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libopus-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
             gstreamer1.0-pipewire gstreamer1.0-tools \
             libpipewire-0.3-dev libsystemd-dev \
@@ -64,6 +64,18 @@ jobs:
 
       - name: Install Meson ≥ 1.8 (Optics needs the stable wayland module)
         run: sudo python3 -m pip install --break-system-packages 'meson>=1.8.0'
+
+      - name: Install the Slang shader compiler for Optics
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 -o slang.tar.gz \
+            https://github.com/shader-slang/slang/releases/download/v2026.21/slang-2026.21-linux-x86_64.tar.gz
+          echo '691f9341e5bec099eec97ee30a83bcbef541cee7fe3b4de68a821d42f9506c2f  slang.tar.gz' | sha256sum -c -
+          mkdir -p slang
+          tar -xzf slang.tar.gz -C slang
+          "$RUNNER_TEMP/slang/bin/slangc" -version
+          echo "$RUNNER_TEMP/slang/bin" >> "$GITHUB_PATH"
 
       - name: Cache cargo registry
         uses: actions/cache@v4
@@ -98,11 +110,16 @@ jobs:
       - name: cargo build (release, locked)
         run: cargo build --workspace --release --locked
 
-      - name: Verify Optics libraries are statically linked
-        run: |
-          set -e
-          if ldd target/release/wavora | grep -E 'liboptics_.*\.so'; then
-            echo "::error::Optics shared libraries found in runtime deps — expected static linking"
-            exit 1
-          fi
-          echo "OK: no liboptics_*.so in runtime deps"
+      - name: Check runtime dependencies and package the verified binary
+        env:
+          WAVORA_STAGE_DIR: ${{ runner.temp }}/wavora-stage
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: scripts/package-release.sh "${SOURCE_REF#refs/tags/}"
+
+      - name: Upload release archive
+        if: inputs.source_ref != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: wavora-x86_64-linux
+          path: ${{ runner.temp }}/wavora-stage/
+          if-no-files-found: error

@@ -40,11 +40,11 @@ install -Dm644 share/metainfo/com.hihusky.wavora.metainfo.xml \
 ```
 
 系统安装可覆盖 `PREFIX`（如 `PREFIX=/usr/local sudo -E`）。
-运行时仍需系统提供 Vulkan/Wayland/GStreamer 1.20+。
+运行时仍需系统提供 libopus/Vulkan/Wayland/GStreamer 1.20+。
 
 ## 构建
 
-需要 Rust ≥ 1.92、GCC 15+（或 Clang 19+）、Meson ≥ 1.8、Ninja、libclang、glslang、Vulkan 1.3、Wayland 和 GStreamer 1.20+。
+需要 Rust ≥ 1.92、GCC 15+（或 Clang 19+）、Meson ≥ 1.8、Ninja、libclang、Slang (`slangc`)、Vulkan 1.3、Wayland、libopus 和 GStreamer 1.20+。
 
 ```bash
 git clone https://github.com/ming2k/wavora.git

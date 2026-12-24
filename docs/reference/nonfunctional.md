@@ -19,15 +19,15 @@ The packaging guard checks MIME registrations against the media crate.
 
 | Constant | Value | File |
 |---|---|---|
-| `VISUAL_STAGE_MIN_INTERVAL` | `1.0 / 60.0` | `crates/wavora-app/src/app/mod.rs` |
-| `FRAMES_PER_BUFFER` | `1_024` | crates/wavora-media/src/audio.rs |
+| `STAGE_TARGET_HZ` | `60.0` | `crates/wavora-app/src/app/helpers.rs` |
+| `BLOCKS_PER_SECOND` | `50` | crates/wavora-media/src/audio/analysis.rs |
 | `SPECTRUM_BANDS` | `32` | crates/wavora-audio-analysis/src/lib.rs |
 | `SIGNATURE_SECONDS` | `30` | crates/wavora-media/src/library.rs |
 | `MIN_FUZZY_MATCH_SECONDS` | `20.0` | crates/wavora-media/src/library.rs |
 | `MIN_FUZZY_MATCH_COVERAGE` | `0.8` | crates/wavora-media/src/library.rs |
 | `MAX_FUZZY_MATCH_SCORE` | `6.0` | crates/wavora-media/src/library.rs |
-| `SUPPORTED_AUDIO_EXTENSIONS` | `["aac", "flac", "m4a", "mp3", "oga", "ogg", "wav"]` | crates/wavora-media/src/library.rs |
-| `SUPPORTED_AUDIO_MIME_TYPES` | `["audio/aac", "audio/flac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/x-m4a"]` | crates/wavora-media/src/library.rs |
+| `SUPPORTED_AUDIO_EXTENSIONS` | `["aac", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav"]` | crates/wavora-media/src/library.rs |
+| `SUPPORTED_AUDIO_MIME_TYPES` | `["audio/aac", "audio/flac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/opus", "audio/wav", "audio/x-m4a"]` | crates/wavora-media/src/library.rs |
 
 ## Format Support
 
@@ -41,27 +41,31 @@ direction.
 |---|---|
 | `.aac` | `audio/aac` |
 | `.flac` | `audio/flac` |
-| `.m4a` | `audio/mp4`, `audio/x-m4a` (legacy alias) |
+| `.m4a` | `audio/mp4`, `audio/x-m4a` (AAC or ALAC) |
 | `.mp3` | `audio/mpeg` |
 | `.oga` / `.ogg` | `audio/ogg` |
 | `.wav` | `audio/wav` |
-| `.opus` | not supported — symphonia 0.5.x has no Opus decoder |
+| `.opus` | `audio/opus`, `audio/ogg` (mono and stereo) |
 
 ## Performance
 
-**Rendering.** The stage targets 60 updates per second with 1 ms of
-scheduling tolerance. The clock carries timing error between frames and
-passes only the time since the previous tick to the renderer. The
-`visual_stage_gate_preserves_elapsed_time_at_different_refresh_rates` test
-checks cadence and accumulated time. GPU throughput depends on hardware,
-resolution, render scale and the selected pack.
+**Rendering.** When the stage is visible the app chooses a whole number
+of host frames per update, targeting 60 Hz. Stable host rates of 60, 75,
+90, 120, 144, 165 and 240 Hz yield 60, 75, 90, 60, 72, 82.5 and 60 updates
+per second. The clock re-evaluates every 24 frames and uses actual elapsed
+time. Set `WAVORA_LOG_PRESENTS=1` to log active present-decision intervals
+in microseconds (median, p95, p99 and maximum) every five active seconds.
+These describe host decisions. The compositor and GPU can still miss frames.
 
 **Library events.** `drain_library_events` drains pending events without
 a fixed event limit. `apply_library_events` groups observations at scan
 session boundaries so each page shares one catalog reconciliation pass.
 
-**Audio I/O granularity.** The media crate submits buffers of 1,024 frames
-(`FRAMES_PER_BUFFER`). A stop command drops the playback pipeline.
+**Audio I/O granularity.** Source reads target 20 ms at the decoded
+sample rate. A bounded analysis worker processes a rolling 40 ms window
+at up to 50 updates per second. A stop command drops the playback pipeline.
+See [ADR-0017](../adr/0017-playback-pipeline.md) for the transition conditions
+and the counters in Settings → SFX.
 
 **Scan politeness.** Scan workers drop to background CPU and I/O priority:
 `nice(10)` on POSIX plus `IOPRIO_CLASS_IDLE` on Linux (the media crate).
@@ -84,12 +88,12 @@ persistent only when reconciliation finds no existing identity
 ([Track Identity](track-identity.md)), so library UUIDs do not churn.
 
 **Degenerate inputs.** Corrupt or unsupported files are skipped during
-scans; playback never faults on them. The scanner rejects non-audio
+scans. Playback reports open or decode errors through the UI. The scanner rejects non-audio
 extensions before decode (`is_supported_audio`).
 
-**Env absence.** Missing Optics/Vulkan/GStreamer plugin situations surface
-as typed errors, not panics. GStreamer is optional for decode tests
-(controller_decodes_plays_and_analyses_wav_without_gstreamer_decoder_plugins).
+**Runtime dependencies.** The binary links libopus and GStreamer. Playback
+tests use a GStreamer fake sink. Symphonia handles decoding without
+GStreamer decoder plugins.
 
 ## Security and Privacy
 
@@ -102,7 +106,7 @@ local exceptions at the native boundaries, including image dimensions,
 buffer lengths and ownership of handles passed to Optics.
 
 **Packaging integrity.** The desktop MIME registration is guarded against
-over-claiming; `audio/opus` is explicitly rejected by regression test.
+over-claiming. The Opus and ALAC tests decode real containers and verify the sample count before and after seeking.
 
 ## Portability and Internationalization
 

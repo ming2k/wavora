@@ -67,7 +67,7 @@ impl Catalog {
         name: &str,
         tracks: &[TrackId],
     ) -> Result<Playlist, CatalogError> {
-        let tx = self.connection.savepoint()?;
+        let tx = self.write_scope()?;
         if let Some(existing) = validate(&tx, id, name, tracks)? {
             return Ok(existing);
         }
@@ -173,7 +173,7 @@ impl Catalog {
         entry: i64,
         destination: Option<usize>,
     ) -> Result<(), CatalogError> {
-        let tx = self.connection.savepoint()?;
+        let tx = self.write_scope()?;
         let playlist = tx
             .query_row(
                 "SELECT playlist_id FROM playlist_items WHERE id=?1",

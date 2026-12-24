@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.16] - 2026-12-24
+
+### Added
+
+- Play mono and stereo Ogg Opus and ALAC in M4A files. Linux builds and
+  installations now require libopus.
+- Inspect the source format, negotiated sink format and playback counters
+  in Settings → SFX.
+
+### Changed
+
+- Prepare the next queue entry during playback. Compatible tracks can
+  share an output stream at normal speed. Other transitions reload at EOS.
+- Read sidecar lyrics and update listening history on an ordered worker.
+- Adapt visual stage updates to the host refresh rate and discard stale
+  spectrum frames after seeks.
+
+### Fixed
+
+- Install the Slang compiler required by Optics v0.0.122 on Linux CI
+  runners and check the release ELF for shared Optics dependencies.
+- Package the binary verified by CI and write the release version into
+  the AppStream release list.
+
 ## [0.0.15] - 2026-12-24
 
 ### Fixed
@@ -271,7 +295,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.15...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.16...HEAD
+[0.0.16]: https://github.com/ming2k/wavora/releases/tag/v0.0.16
 [0.0.15]: https://github.com/ming2k/wavora/releases/tag/v0.0.15
 [0.0.14]: https://github.com/ming2k/wavora/releases/tag/v0.0.14
 [0.0.13]: https://github.com/ming2k/wavora/releases/tag/v0.0.13

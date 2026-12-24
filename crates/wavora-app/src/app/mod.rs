@@ -138,11 +138,6 @@ const FULLSCREEN_CHROME_OPACITY_EPSILON: f32 = 0.005;
 /// granularity; anything finer is invisible and must not cost a present
 /// (ADR-0007).
 const TRANSPORT_TEXT_QUANTUM_MS: u64 = 1_000;
-/// Minimum interval between Visual Stage ticks (~60 fps cap so both the
-/// minimal built-in default and GPU VFX packs animate smoothly on 60 Hz+
-/// displays while keeping high-refresh 120/144 Hz GPUs bounded).
-const VISUAL_STAGE_MIN_INTERVAL: f32 = 1.0 / 60.0;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TableActivationTarget {
     Library {
@@ -203,11 +198,11 @@ pub struct App {
     pub position_ms: u64,
     pub duration_ms: u64,
     pub seek_ratio: f32,
-    /// Monotonic timeline epoch returned by `AudioController::{load, seek}`.
-    /// Any `Position` or `EndOfStream` event carrying an older epoch was
-    /// emitted before the latest load/seek and is discarded so the playhead
-    /// never flashes back to a pre-seek position.
+    /// Only this timeline can update position, analysis and EOS. A prepared
+    /// successor becomes current once its audible transition is accepted.
     position_epoch: u64,
+    /// State changes from the current load remain valid across seeks.
+    load_epoch: u64,
     pub volume: f32,
     pub playback_mode: PlaybackMode,
     pub playback_speed: PlaybackSpeed,
@@ -235,6 +230,9 @@ pub struct App {
     pending_playlist_delete: Option<(PlaylistId, Instant)>,
     scanner: LibraryScanner,
     audio: AudioController,
+    playback_io: playback_io::PlaybackIo,
+    diagnostics: Option<wavora_media::PlaybackDiagnostics>,
+    continuation: Option<(u64, TrackId)>,
     persistence_saver: crate::persistence::PersistenceSaver,
     playback_queue: PlaybackQueue,
     queue_source: QueueSource,
@@ -707,6 +705,7 @@ mod menu;
 mod page;
 mod persist;
 mod playback;
+mod playback_io;
 mod playlists;
 mod queue;
 mod toast;

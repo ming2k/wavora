@@ -1093,6 +1093,7 @@ impl App {
             .or_else(|| self.current_track().map(|track| track.id));
         if self.playback_queue.replace(tracks, preferred) {
             self.derived.invalidate_queue();
+            self.reserve_next();
         }
     }
 }
@@ -1322,15 +1323,11 @@ mod watcher_event_tests {
         );
     }
 
-    #[test]
-    fn rescan_library_reconciles_loose_tracks_even_without_roots() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut app = test_app(dir.path());
-        let kept_path = dir.path().join("keep.wav");
+    fn write_silent_wav(path: &Path, declared_bytes: u32) {
         // Write a tiny valid PCM WAV file so `scan_paths_parallel` succeeds on it.
         let mut wav = Vec::new();
         wav.extend_from_slice(b"RIFF");
-        wav.extend_from_slice(&44u32.to_le_bytes());
+        wav.extend_from_slice(&(36 + declared_bytes).to_le_bytes());
         wav.extend_from_slice(b"WAVEfmt ");
         wav.extend_from_slice(&16u32.to_le_bytes());
         wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
@@ -1340,9 +1337,85 @@ mod watcher_event_tests {
         wav.extend_from_slice(&2u16.to_le_bytes());
         wav.extend_from_slice(&16u16.to_le_bytes());
         wav.extend_from_slice(b"data");
-        wav.extend_from_slice(&8u32.to_le_bytes());
+        wav.extend_from_slice(&declared_bytes.to_le_bytes());
         wav.extend_from_slice(&[0u8; 8]);
-        std::fs::write(&kept_path, &wav).expect("write keep wav");
+        std::fs::write(path, &wav).expect("write silent wav");
+    }
+
+    #[test]
+    fn shuffle_eos_loads_the_next_visible_queue_entry_across_cycles() {
+        check_shuffle_transitions(false);
+    }
+
+    #[test]
+    fn shuffle_continuation_commits_the_visible_queue_entry() {
+        check_shuffle_transitions(true);
+    }
+
+    fn check_shuffle_transitions(continuous: bool) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(dir.path());
+        for i in 1..=3 {
+            let title = format!("Track {i}");
+            let path = dir.path().join(format!("{i}.wav"));
+            if continuous {
+                // Give the loader enough runway for a real preroll.
+                write_silent_wav(&path, 70_560);
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_len(44 + 70_560)
+                    .unwrap();
+            } else {
+                // The header advertises three seconds but the file ends after
+                // four samples. A duration-based watchdog cannot advance this.
+                write_silent_wav(&path, 3 * 88_200);
+            }
+            let scanned = scanned_track(path.to_str().unwrap(), &title, i);
+            app.apply_library_events([
+                LibraryEvent::Track(Box::new(scanned)),
+                LibraryEvent::WatchBatchFinished { updated: 1 },
+            ]);
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        app.audio.set_wakeup_callback(move || {
+            let _ = tx.try_send(());
+        });
+        app.play_random();
+        for _ in 0..if continuous { 2 } else { 5 } {
+            let reservation = app.continuation;
+            let (position, index) = app.queue_items()[1];
+            let expected = app.tracks()[index].id;
+            let epoch = app.position_epoch;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while app.position_epoch == epoch && Instant::now() < deadline {
+                if let Ok(event) = app.audio.try_recv() {
+                    app.handle_audio_event(event);
+                } else {
+                    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .expect("audio worker did not wake the app");
+                }
+            }
+            if continuous {
+                assert_eq!(reservation, Some((app.position_epoch, expected)));
+                assert_eq!(app.playback_state, PlaybackState::Playing);
+            }
+            assert_eq!(app.playback_queue_position(), Some(position));
+            assert_eq!(app.current_track().unwrap().id, expected);
+            assert_eq!(
+                app.loaded_uri.as_deref(),
+                Some(app.tracks()[index].uri.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn rescan_library_reconciles_loose_tracks_even_without_roots() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(dir.path());
+        let kept_path = dir.path().join("keep.wav");
+        write_silent_wav(&kept_path, 8);
         let gone_path = dir.path().join("gone.flac");
 
         let gone = scanned_track(gone_path.to_str().unwrap(), "Gone", 1);

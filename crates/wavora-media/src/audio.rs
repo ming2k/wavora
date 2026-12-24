@@ -1,3 +1,4 @@
+use crate::decoder::FileDecoder;
 use crate::dsp::DspChain;
 use crate::file_uri_to_path;
 use crate::stretcher::{MAX_SPEED, MIN_SPEED, TimeStretcher};
@@ -5,25 +6,30 @@ use crossbeam_channel::{Receiver, Sender};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
-use rodio::{Decoder, Source};
 use std::collections::VecDeque;
-use std::fs::File;
+
+#[cfg(not(any(test, feature = "test-audio")))]
 use std::io::BufReader;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use thiserror::Error;
-use wavora_audio_analysis::{Analyzer, AudioFeatures};
+use wavora_audio_analysis::AudioFeatures;
 use wavora_domain::{AudioEffects, PlaybackState, TimeStretchMode};
 
-const FRAMES_PER_BUFFER: usize = 1_024;
-const ANALYSIS_WINDOW_FRAMES: usize = 2_048;
+mod analysis;
+mod continuation;
+mod diagnostics;
+use crate::StreamFormat;
+pub use diagnostics::PlaybackDiagnostics;
 /// Interleaved PCM headroom queued inside `GStreamer`'s `appsrc` (ADR-0013 `INV-SYNC-02`).
 /// 150 ms halves real-time SFX/speed control latency vs. 300 ms while keeping
-/// >3× headroom over the 2,048-frame (~46 ms) analysis window.
+/// >3× headroom over the 40 ms analysis window.
 const APPSRC_BUFFER_MS: u64 = 150;
 /// Safety cap for OS/PipeWire-reported hardware sink latency (1 s).
 const MAX_REPORTED_SINK_LATENCY_NS: u64 = 1_000_000_000;
@@ -186,7 +192,8 @@ struct TimedAnalysis {
 }
 
 struct AnalysisJob {
-    samples: Vec<f32>,
+    buffer: gst::Buffer,
+    start_frame: u64,
     position_ns: u64,
     generation: u64,
 }
@@ -201,14 +208,19 @@ struct TimeAnchor {
 
 /// Maps `GStreamer`'s monotonic output stream clock back to the original track's
 /// source timeline across dynamic speed changes and seeks.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct TimelineMap {
+    boundary: Option<continuation::Boundary>,
+    exhausted: bool,
+    audible_generation: u64,
     anchors: VecDeque<TimeAnchor>,
 }
 
 impl TimelineMap {
     fn reset(&mut self, generation: u64, position_ns: u64, speed: f32) {
         self.anchors.clear();
+        self.audible_generation = generation;
+        self.exhausted = false;
         self.anchors.push_back(TimeAnchor {
             generation,
             stream_ns: position_ns,
@@ -221,7 +233,7 @@ impl TimelineMap {
         if self
             .anchors
             .back()
-            .is_some_and(|prev| prev.generation != anchor.generation)
+            .is_some_and(|prev| prev.generation != anchor.generation && self.boundary.is_none())
         {
             self.anchors.clear();
         }
@@ -260,6 +272,11 @@ impl TimelineMap {
 
 #[derive(Debug)]
 enum AudioCommand {
+    Prepare {
+        from: u64,
+        epoch: u64,
+        uri: Option<String>,
+    },
     Load {
         uri: String,
         epoch: u64,
@@ -293,7 +310,11 @@ pub enum AudioError {
     #[error("invalid local file URI")]
     InvalidUri,
     #[error("could not open {path}: {message}")]
-    Open { path: PathBuf, message: String },
+    Open {
+        path: PathBuf,
+        message: String,
+        missing: bool,
+    },
     #[error("this audio stream is not supported: {0}")]
     Decode(String),
     #[error("audio output is unavailable: {0}")]
@@ -306,17 +327,35 @@ pub enum AudioError {
 
 #[derive(Debug, Clone)]
 pub enum AudioEvent {
+    Diagnostics {
+        epoch: u64,
+        snapshot: PlaybackDiagnostics,
+    },
+    /// The next decoder has already taken over the same PCM output stream.
+    Continued {
+        from: u64,
+        epoch: u64,
+    },
     Position {
         position_ms: u64,
         duration_ms: u64,
         epoch: u64,
     },
-    State(PlaybackState),
-    Analysis(AudioFeatures),
+    State {
+        epoch: u64,
+        state: PlaybackState,
+    },
+    Analysis {
+        epoch: u64,
+        features: AudioFeatures,
+    },
     EndOfStream {
         epoch: u64,
     },
-    Error(AudioError),
+    Error {
+        epoch: u64,
+        error: AudioError,
+    },
 }
 
 type WakeupSlot = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
@@ -371,10 +410,15 @@ pub struct AudioController {
     analysis_enabled: Arc<AtomicBool>,
     av_sync_offset_ms: Arc<AtomicI32>,
     output_latency: SharedOutputLatency,
+    wakeup: WakeupSlot,
+    _lifetime: Arc<WorkerLifetime>,
+}
+
+struct WorkerLifetime {
+    commands: Sender<AudioCommand>,
     monitor_shutdown: Arc<AtomicBool>,
     monitor_child: Arc<Mutex<Option<Child>>>,
-    wakeup: WakeupSlot,
-    worker: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 impl AudioController {
@@ -419,16 +463,19 @@ impl AudioController {
                 );
             })?;
         Ok(Self {
-            commands: command_tx,
+            commands: command_tx.clone(),
             events: event_rx,
             timeline_epoch: Arc::new(AtomicU64::new(0)),
             analysis_enabled,
             av_sync_offset_ms,
             output_latency,
-            monitor_shutdown,
-            monitor_child,
             wakeup,
-            worker: Arc::new(Mutex::new(Some(worker))),
+            _lifetime: Arc::new(WorkerLifetime {
+                commands: command_tx,
+                monitor_shutdown,
+                monitor_child,
+                worker: Some(worker),
+            }),
         })
     }
 
@@ -484,6 +531,16 @@ impl AudioController {
             uri: uri.into(),
             epoch,
         });
+        epoch
+    }
+
+    /// Reserve a new timeline identity without changing the audible track.
+    #[must_use]
+    pub fn prepare_next(&self, from: u64, uri: Option<String>) -> u64 {
+        let epoch = self.next_timeline_epoch();
+        let _ = self
+            .commands
+            .send(AudioCommand::Prepare { from, epoch, uri });
         epoch
     }
 
@@ -561,30 +618,21 @@ impl AudioController {
     }
 }
 
-impl Drop for AudioController {
+// Only the final controller handle shuts the workers down.
+impl Drop for WorkerLifetime {
     fn drop(&mut self) {
-        // Only the last handle owns the join: a cloned handle (e.g. held by a
-        // window-stop callback) must not tear the worker down while playback
-        // continues through the original.
-        let worker = self
-            .worker
+        self.monitor_shutdown.store(true, Ordering::Release);
+        if let Some(mut child) = self
+            .monitor_child
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if worker.is_some() {
-            self.monitor_shutdown.store(true, Ordering::Release);
-            if let Some(mut child) = self
-                .monitor_child
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-            {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            let _ = self.commands.send(AudioCommand::Shutdown);
+            .take()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
         }
-        if let Some(worker) = worker {
+        let _ = self.commands.send(AudioCommand::Shutdown);
+        if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
     }
@@ -620,10 +668,14 @@ fn audio_worker(
         emit_event(
             events,
             wakeup,
-            AudioEvent::Error(AudioError::Output(error.to_string())),
+            AudioEvent::Error {
+                epoch: 0,
+                error: AudioError::Output(error.to_string()),
+            },
         );
         return;
     }
+    let loader = continuation::loader();
     let mut playback: Option<Playback> = None;
     let mut volume = initial_volume.clamp(0.0, 1.0);
     let mut speed = 1.0_f32;
@@ -632,11 +684,9 @@ fn audio_worker(
     let mut requested_state = PlaybackState::Stopped;
     let mut pipeline_at_eos = false;
     let mut timeline_epoch = 0_u64;
-    // Watchdog state for the heuristic end-of-stream fallback: only fire once
-    // the position stops advancing near the estimated end, so an
-    // underestimated duration never cuts off audio that is still playing.
+    // Watch the output only after actual decoder exhaustion.
     let mut last_position_ms = 0_u64;
-    let mut stalled_position_ticks = 0_u8;
+    let mut stalled_since = None;
     // Startup watchdog: a pipeline whose playhead never leaves zero while
     // Playing was requested never actually started (sink negotiation hung,
     // output device vanished mid-open, ...). GStreamer surfaces most
@@ -646,6 +696,7 @@ fn audio_worker(
     // the UI can surface the failure instead of pretending to play.
     let mut startup_stalled_ticks = 0_u8;
     let mut tick = 0_u8;
+    let mut last_report: Option<Instant> = None;
     let mut volume_feedback: Option<VolumeFeedback> = None;
     let mut volume_feedback_unavailable = false;
 
@@ -673,15 +724,30 @@ fn audio_worker(
         let mut shutdown_requested = false;
         for command in batch {
             match command {
+                AudioCommand::Prepare { from, epoch, uri } => {
+                    if from == timeline_epoch
+                        && let Some(active) = &playback
+                    {
+                        active.reserve(&loader, epoch, uri.as_deref());
+                    }
+                }
                 AudioCommand::Load { uri, epoch } => {
+                    last_report = None;
                     timeline_epoch = epoch;
                     last_position_ms = 0;
-                    stalled_position_ticks = 0;
+                    stalled_since = None;
                     startup_stalled_ticks = 0;
                     if let Some(feedback) = volume_feedback.as_mut() {
                         feedback.stop();
                     }
-                    emit_event(events, wakeup, AudioEvent::State(PlaybackState::Buffering));
+                    emit_event(
+                        events,
+                        wakeup,
+                        AudioEvent::State {
+                            epoch: timeline_epoch,
+                            state: PlaybackState::Buffering,
+                        },
+                    );
                     match Playback::open(
                         &uri,
                         volume,
@@ -695,12 +761,26 @@ fn audio_worker(
                             playback = Some(new_playback);
                             requested_state = PlaybackState::Playing;
                             pipeline_at_eos = false;
-                            emit_event(events, wakeup, AudioEvent::State(PlaybackState::Playing));
+                            emit_event(
+                                events,
+                                wakeup,
+                                AudioEvent::State {
+                                    epoch: timeline_epoch,
+                                    state: PlaybackState::Playing,
+                                },
+                            );
                         }
                         Err(error) => {
                             playback = None;
                             requested_state = PlaybackState::Stopped;
-                            emit_event(events, wakeup, AudioEvent::Error(error));
+                            emit_event(
+                                events,
+                                wakeup,
+                                AudioEvent::Error {
+                                    epoch: timeline_epoch,
+                                    error,
+                                },
+                            );
                         }
                     }
                 }
@@ -710,40 +790,90 @@ fn audio_worker(
                         // end; restart from the beginning instead of pretending to
                         // play silence.
                         if pipeline_at_eos && let Err(error) = active.seek(0) {
-                            let _ = events.send(AudioEvent::Error(error));
+                            emit_event(
+                                events,
+                                wakeup,
+                                AudioEvent::Error {
+                                    epoch: timeline_epoch,
+                                    error,
+                                },
+                            );
                             continue;
                         }
                         if let Err(error) = active.set_state(gst::State::Playing) {
-                            let _ = events.send(AudioEvent::Error(error));
+                            emit_event(
+                                events,
+                                wakeup,
+                                AudioEvent::Error {
+                                    epoch: timeline_epoch,
+                                    error,
+                                },
+                            );
                         } else {
                             pipeline_at_eos = false;
                             requested_state = PlaybackState::Playing;
-                            let _ = events.send(AudioEvent::State(PlaybackState::Playing));
+                            emit_event(
+                                events,
+                                wakeup,
+                                AudioEvent::State {
+                                    epoch: timeline_epoch,
+                                    state: PlaybackState::Playing,
+                                },
+                            );
                         }
                     }
                 }
                 AudioCommand::Pause => {
+                    stalled_since = None;
                     if let Some(active) = playback.as_ref() {
                         if let Err(error) = active.set_state(gst::State::Paused) {
-                            let _ = events.send(AudioEvent::Error(error));
+                            emit_event(
+                                events,
+                                wakeup,
+                                AudioEvent::Error {
+                                    epoch: timeline_epoch,
+                                    error,
+                                },
+                            );
                         } else {
                             requested_state = PlaybackState::Paused;
-                            let _ = events.send(AudioEvent::State(PlaybackState::Paused));
+                            emit_event(
+                                events,
+                                wakeup,
+                                AudioEvent::State {
+                                    epoch: timeline_epoch,
+                                    state: PlaybackState::Paused,
+                                },
+                            );
                         }
                     }
                 }
                 AudioCommand::Seek { position_ms, epoch } => {
+                    last_report = None;
                     timeline_epoch = epoch;
-                    pipeline_at_eos = false;
-                    stalled_position_ticks = 0;
+                    stalled_since = None;
                     startup_stalled_ticks = 0;
                     if let Some(active) = playback.as_mut() {
                         match active.seek(position_ms) {
                             Ok(()) => {
+                                // A flushing seek can supersede EOS before the app
+                                // consumes it. The sink is still in Playing, but the
+                                // worker had stopped polling and forwarding EOS.
+                                if pipeline_at_eos && requested_state == PlaybackState::Stopped {
+                                    requested_state = PlaybackState::Playing;
+                                }
+                                pipeline_at_eos = false;
                                 last_position_ms = active.held_position_ms;
                             }
                             Err(error) => {
-                                let _ = events.send(AudioEvent::Error(error));
+                                emit_event(
+                                    events,
+                                    wakeup,
+                                    AudioEvent::Error {
+                                        epoch: timeline_epoch,
+                                        error,
+                                    },
+                                );
                             }
                         }
                     }
@@ -818,7 +948,14 @@ fn audio_worker(
                     }
                     if requested_state != PlaybackState::Stopped {
                         requested_state = PlaybackState::Stopped;
-                        let _ = events.send(AudioEvent::State(PlaybackState::Stopped));
+                        emit_event(
+                            events,
+                            wakeup,
+                            AudioEvent::State {
+                                epoch: timeline_epoch,
+                                state: PlaybackState::Stopped,
+                            },
+                        );
                     }
                 }
                 AudioCommand::Shutdown => {
@@ -838,16 +975,9 @@ fn audio_worker(
         if let Some(active) = playback.as_mut() {
             // Drain bus messages before querying position so AsyncDone clears
             // `seek_in_flight` and Eos/Error take effect immediately.
-            while let Some(message) = active.bus.timed_pop_filtered(
-                gst::ClockTime::ZERO,
-                &[
-                    gst::MessageType::Eos,
-                    gst::MessageType::Error,
-                    gst::MessageType::Latency,
-                    gst::MessageType::StateChanged,
-                    gst::MessageType::AsyncDone,
-                ],
-            ) {
+            // A zero timeout on timed_pop_filtered can expire before it
+            // inspects queued messages. Pop without waiting and filter here.
+            while let Some(message) = active.bus.pop() {
                 match message.view() {
                     gst::MessageView::AsyncDone(_) => {
                         active.seek_in_flight = None;
@@ -864,6 +994,12 @@ fn audio_worker(
                         active.refresh_sink_latency();
                     }
                     gst::MessageView::Eos(_) => {
+                        if requested_state == PlaybackState::Playing
+                            && let Some(event) =
+                                active.cross_boundary(u64::MAX, &mut timeline_epoch)
+                        {
+                            emit_event(events, wakeup, event);
+                        }
                         if !pipeline_at_eos {
                             pipeline_at_eos = true;
                             // Only auto-advance while playback is still wanted.
@@ -893,7 +1029,10 @@ fn audio_worker(
                         emit_event(
                             events,
                             wakeup,
-                            AudioEvent::Error(AudioError::Pipeline(detail)),
+                            AudioEvent::Error {
+                                epoch: timeline_epoch,
+                                error: AudioError::Pipeline(detail),
+                            },
                         );
                     }
                     _ => {}
@@ -923,7 +1062,15 @@ fn audio_worker(
             // to the start while the pipeline is parked.
             let playing = requested_state == PlaybackState::Playing;
             let position_ms = if playing {
-                if let Some(live) = active.query_position_ms() {
+                if let Some(audible_ns) = active.audible_position_ns() {
+                    if let Some(event) = active.cross_boundary(audible_ns, &mut timeline_epoch) {
+                        stalled_since = None;
+                        startup_stalled_ticks = 0;
+                        last_report = None;
+                        last_position_ms = 0;
+                        emit_event(events, wakeup, event);
+                    }
+                    let live = active.position_ms(audible_ns);
                     active.held_position_ms = live;
                     live
                 } else {
@@ -932,9 +1079,30 @@ fn audio_worker(
             } else {
                 active.held_position_ms
             };
+            if playing
+                && last_report.is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+                && let Some(snapshot) = active.diagnostics()
+            {
+                last_report = Some(Instant::now());
+                emit_event(
+                    events,
+                    wakeup,
+                    AudioEvent::Diagnostics {
+                        epoch: timeline_epoch,
+                        snapshot,
+                    },
+                );
+            }
             let av_sync_ms = av_sync_offset_ms.load(Ordering::Relaxed);
             if playing && let Some(features) = active.analysis_at(position_ms, av_sync_ms) {
-                emit_event(events, wakeup, AudioEvent::Analysis(features));
+                emit_event(
+                    events,
+                    wakeup,
+                    AudioEvent::Analysis {
+                        epoch: timeline_epoch,
+                        features,
+                    },
+                );
             }
             tick = tick.wrapping_add(1);
             if tick.is_multiple_of(POSITION_POLL_DIVISOR)
@@ -949,24 +1117,26 @@ fn audio_worker(
                         epoch: timeline_epoch,
                     },
                 );
-                // Heuristic EOS fallback. The reported duration is an estimate
-                // for some formats (e.g. VBR MP3), so reaching it is not proof
-                // of stream end; a stalled position is. This keeps audio
-                // playing when the estimate is short while still reporting EOS
-                // when the bus message never arrives.
-                let effective_eos_ms = position_ms
-                    .saturating_add(active.sink_latency_ns.load(Ordering::Relaxed) / 1_000_000);
-                if !pipeline_at_eos
-                    && requested_state == PlaybackState::Playing
-                    && active.duration_ms > 0
-                    && effective_eos_ms >= active.duration_ms.saturating_sub(20)
+                // A clamped or estimated duration cannot prove EOF. Only
+                // recover a missing bus event after the decoder ran dry.
+                if playing
+                    && !pipeline_at_eos
+                    && active
+                        .timeline
+                        .lock()
+                        .is_ok_and(|map| map.exhausted && map.boundary.is_none())
                 {
                     if position_ms == last_position_ms {
-                        stalled_position_ticks = stalled_position_ticks.saturating_add(1);
+                        stalled_since.get_or_insert_with(Instant::now);
                     } else {
-                        stalled_position_ticks = 0;
+                        stalled_since = None;
                     }
-                    if stalled_position_ticks >= 9 {
+                    if stalled_since.is_some_and(|t| {
+                        t.elapsed()
+                            >= Duration::from_millis(300).max(Duration::from_nanos(
+                                active.sink_latency_ns.load(Ordering::Relaxed),
+                            ))
+                    }) {
                         pipeline_at_eos = true;
                         requested_state = PlaybackState::Stopped;
                         emit_event(
@@ -978,7 +1148,7 @@ fn audio_worker(
                         );
                     }
                 } else {
-                    stalled_position_ticks = 0;
+                    stalled_since = None;
                 }
                 // Startup watchdog (see declaration). Runs at ~32 ms cadence;
                 // 156 ticks ≈ 5 s.
@@ -992,9 +1162,12 @@ fn audio_worker(
                         emit_event(
                             events,
                             wakeup,
-                            AudioEvent::Error(AudioError::Output(
-                                "playback never started (audio output unavailable?)".to_owned(),
-                            )),
+                            AudioEvent::Error {
+                                epoch: timeline_epoch,
+                                error: AudioError::Output(
+                                    "playback never started (audio output unavailable?)".to_owned(),
+                                ),
+                            },
                         );
                     }
                 } else {
@@ -1117,9 +1290,9 @@ impl Drop for VolumeFeedback {
     }
 }
 
-type FileDecoder = Decoder<BufReader<File>>;
-
 struct DecodeState {
+    counters: Arc<diagnostics::Counters>,
+    slot: Arc<Mutex<continuation::Slot>>,
     decoder: FileDecoder,
     analysis_enabled: Arc<AtomicBool>,
     stretcher: TimeStretcher,
@@ -1135,7 +1308,7 @@ struct DecodeState {
     stream_frame: u64,
     /// Frame counter on the original decoded track timeline (progress & lyrics).
     source_frame: u64,
-    analysis_window: Vec<f32>,
+    sample_capacity: usize,
     raw_scratch: Vec<f32>,
     out_scratch: Vec<f32>,
     generation: u64,
@@ -1148,6 +1321,10 @@ struct PendingSeek {
 }
 
 struct Playback {
+    counters: Arc<diagnostics::Counters>,
+    sink: gst::Element,
+    slot: Arc<Mutex<continuation::Slot>>,
+    format: StreamFormat,
     pipeline: gst::Pipeline,
     appsrc: gst_app::AppSrc,
     /// `GstPipeWireSink` inherits directly from `GstBaseSink` (not
@@ -1171,13 +1348,22 @@ struct Playback {
     analysis: Receiver<TimedAnalysis>,
     analysis_worker: Option<thread::JoinHandle<()>>,
     pending_analysis: VecDeque<TimedAnalysis>,
-    analysis_generation: u64,
+
     /// Last playhead reported while Playing. Paused/Stopped re-report this
     /// value so the UI progress stays pinned at the pause point instead of
     /// snapping back to zero while the pipeline is parked.
     held_position_ms: u64,
     /// Active flushing seek awaiting `GStreamer`'s `AsyncDone` preroll message.
     seek_in_flight: Option<PendingSeek>,
+}
+
+// Symphonia uses WAVE order. GStreamer inserts LFE2 before the side
+// speakers. Height layouts also require PCM reordering and are unsupported.
+fn gst_channel_mask(mask: u32) -> Result<u64, AudioError> {
+    if mask & !0x7ff != 0 {
+        return Err(AudioError::Decode("unsupported speaker positions".into()));
+    }
+    Ok(u64::from((mask & 0x1ff) | ((mask & 0x600) << 1)))
 }
 
 impl Playback {
@@ -1191,13 +1377,11 @@ impl Playback {
         output_latency: SharedOutputLatency,
     ) -> Result<Self, AudioError> {
         let path = file_uri_to_path(uri).ok_or(AudioError::InvalidUri)?;
-        let decoder = open_decoder(&path)?;
-        let channels = usize::from(decoder.channels().get());
-        let sample_rate = decoder.sample_rate().get();
-        let duration_ms = decoder
-            .total_duration()
-            .and_then(|duration| u64::try_from(duration.as_millis()).ok())
-            .unwrap_or_default();
+        let decoder = FileDecoder::open(&path)?;
+        let format_info = decoder.format;
+        let channels = usize::from(format_info.channels);
+        let sample_rate = format_info.sample_rate;
+        let duration_ms = format_info.duration_ms;
         let clamped_speed = initial_speed.clamp(MIN_SPEED, MAX_SPEED);
         let speed_bits = Arc::new(AtomicU32::new(clamped_speed.to_bits()));
         let stretch_mode = Arc::new(AtomicU8::new(initial_stretch_mode.to_u8()));
@@ -1208,8 +1392,12 @@ impl Playback {
         let mut stretcher = TimeStretcher::with_mode(sample_rate, channels, initial_stretch_mode);
         stretcher.set_speed(clamped_speed);
         let dsp = DspChain::new(sample_rate, channels, initial_effects);
-        let sample_cap = FRAMES_PER_BUFFER.saturating_mul(channels);
+        let sample_cap = analysis::block_frames(sample_rate).saturating_mul(channels);
+        let counters = Arc::new(diagnostics::Counters::default());
+        let slot = Arc::new(Mutex::new(continuation::Slot::default()));
         let state = Arc::new(Mutex::new(DecodeState {
+            counters: Arc::clone(&counters),
+            slot: Arc::clone(&slot),
             decoder,
             analysis_enabled,
             stretcher,
@@ -1223,39 +1411,19 @@ impl Playback {
             sample_rate,
             stream_frame: 0,
             source_frame: 0,
-            analysis_window: Vec::with_capacity(ANALYSIS_WINDOW_FRAMES.saturating_mul(channels)),
+            sample_capacity: sample_cap,
             raw_scratch: Vec::with_capacity(sample_cap),
             out_scratch: Vec::with_capacity(sample_cap),
             generation: 0,
             eos: false,
         }));
-        let (analysis_tx, analysis_rx) = crossbeam_channel::unbounded();
+        let (analysis_tx, analysis_rx) = crossbeam_channel::bounded(32);
         // Dedicated best-effort analysis worker: audio pushes snapshots via
         // non-blocking `try_send` so Goertzel/NSDF DSP can never stall audio.
         let (analysis_job_tx, analysis_job_rx) = crossbeam_channel::bounded::<AnalysisJob>(2);
         let analysis_worker = thread::Builder::new()
             .name("wavora-analysis".to_owned())
-            .spawn(move || {
-                let mut analyzer = Analyzer::new(sample_rate, channels);
-                let mut last_generation = 0_u64;
-                while let Ok(job) = analysis_job_rx.recv() {
-                    if job.generation != last_generation {
-                        analyzer.reset();
-                        last_generation = job.generation;
-                    }
-                    let features = analyzer.analyze(&job.samples);
-                    if analysis_tx
-                        .send(TimedAnalysis {
-                            position_ns: job.position_ns,
-                            generation: job.generation,
-                            features,
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
+            .spawn(move || analysis::run(sample_rate, channels, &analysis_job_rx, &analysis_tx))
             .ok();
 
         let appsrc = gst::ElementFactory::make("appsrc")
@@ -1273,12 +1441,18 @@ impl Playback {
             .map_err(|_| AudioError::Decode("too many audio channels".to_owned()))?;
         let rate_i32 = i32::try_from(sample_rate)
             .map_err(|_| AudioError::Decode("sample rate is too large".to_owned()))?;
-        let caps = gst::Caps::builder("audio/x-raw")
+        let mut caps = gst::Caps::builder("audio/x-raw")
             .field("format", format)
             .field("layout", "interleaved")
             .field("channels", channels_i32)
             .field("rate", rate_i32)
             .build();
+        if channels > 2 {
+            caps.make_mut().set(
+                "channel-mask",
+                gst::Bitmask::new(gst_channel_mask(format_info.mask)?),
+            );
+        }
         appsrc.set_caps(Some(&caps));
         appsrc.set_format(gst::Format::Time);
         appsrc.set_stream_type(gst_app::AppStreamType::Seekable);
@@ -1289,10 +1463,9 @@ impl Playback {
         let bytes_per_sec = u64::from(sample_rate)
             .saturating_mul(u64::try_from(channels).unwrap_or(2))
             .saturating_mul(4);
-        appsrc.set_max_bytes((bytes_per_sec * APPSRC_BUFFER_MS / 1_000).max(16_384));
-        if duration_ms > 0 {
-            appsrc.set_duration(gst::ClockTime::from_mseconds(duration_ms));
-        }
+        appsrc.set_max_bytes(bytes_per_sec * APPSRC_BUFFER_MS / 1_000);
+        // appsrc carries a continuous stream. Per-track durations belong
+        // to the source timeline and must not clip the following track.
 
         let need_state = state.clone();
         let seek_state = state;
@@ -1310,6 +1483,7 @@ impl Playback {
         let volume_element = make_element("volume", "wavora-volume")?;
         volume_element.set_property("volume", f64::from(volume));
         let sink = build_audio_sink()?;
+        counters.observe(&sink);
         let is_pipewire_sink = sink.factory().is_some_and(|f| f.name() == "pipewiresink");
         let pipeline = gst::Pipeline::with_name("wavora-playback");
         pipeline
@@ -1341,6 +1515,10 @@ impl Playback {
             Arc::new(AtomicU64::new(0))
         };
         Ok(Self {
+            counters,
+            sink,
+            slot,
+            format: format_info,
             pipeline,
             appsrc,
             is_pipewire_sink,
@@ -1357,7 +1535,7 @@ impl Playback {
             analysis: analysis_rx,
             analysis_worker,
             pending_analysis: VecDeque::new(),
-            analysis_generation: 0,
+
             held_position_ms: 0,
             seek_in_flight: None,
         })
@@ -1419,34 +1597,38 @@ impl Playback {
         }
     }
 
-    fn query_position_ms(&self) -> Option<u64> {
+    fn audible_position_ns(&self) -> Option<u64> {
         let raw_stream_ns = self
             .pipeline
             .query_position::<gst::ClockTime>()
             .map(gst::ClockTime::nseconds)?;
         let sink_latency = self.sink_latency_ns.load(Ordering::Relaxed);
-        let audible_ns = audible_stream_ns(raw_stream_ns, sink_latency);
-        Some(self.timeline.lock().map_or(audible_ns / 1_000_000, |map| {
+        Some(audible_stream_ns(raw_stream_ns, sink_latency))
+    }
+
+    fn position_ms(&self, audible_ns: u64) -> u64 {
+        self.timeline.lock().map_or(audible_ns / 1_000_000, |map| {
             map.stream_to_source_ms(audible_ns, self.duration_ms)
-        }))
+        })
     }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn analysis_at(&mut self, position_ms: u64, av_sync_offset_ms: i32) -> Option<AudioFeatures> {
         const MAX_PENDING_ANALYSIS_FRAMES: usize = 128;
+        let generation = self.timeline.lock().ok()?.audible_generation;
         while let Ok(frame) = self.analysis.try_recv() {
-            if frame.generation > self.analysis_generation {
-                self.analysis_generation = frame.generation;
-                self.pending_analysis.clear();
-            }
-            if frame.generation == self.analysis_generation {
-                self.pending_analysis.push_back(frame);
-                while self.pending_analysis.len() > MAX_PENDING_ANALYSIS_FRAMES {
-                    self.pending_analysis.pop_front();
-                }
+            self.pending_analysis.push_back(frame);
+            while self.pending_analysis.len() > MAX_PENDING_ANALYSIS_FRAMES {
+                self.pending_analysis.pop_front();
             }
         }
-
+        while self
+            .pending_analysis
+            .front()
+            .is_some_and(|frame| frame.generation < generation)
+        {
+            self.pending_analysis.pop_front();
+        }
         let speed =
             f32::from_bits(self.speed_bits.load(Ordering::Relaxed)).clamp(MIN_SPEED, MAX_SPEED);
         // Strictly causal by default (0 ms speculative lead): visuals must never
@@ -1458,6 +1640,7 @@ impl Playback {
             (-i64::from(av_sync_offset_ms).saturating_mul(1_000_000)) as f64 * f64::from(speed);
         pop_analysis_for_playhead(
             &mut self.pending_analysis,
+            generation,
             position_ms,
             net_lead_ns.round() as i64,
         )
@@ -1793,6 +1976,7 @@ fn parse_pipewire_dump_latency(json: &str, pid: u32) -> Option<(u64, OutputLaten
 
 fn pop_analysis_for_playhead(
     pending: &mut VecDeque<TimedAnalysis>,
+    generation: u64,
     position_ms: u64,
     net_lead_ns: i64,
 ) -> Option<AudioFeatures> {
@@ -1802,7 +1986,7 @@ fn pop_analysis_for_playhead(
     let mut latest = None;
     while pending
         .front()
-        .is_some_and(|frame| frame.position_ns <= target_ns)
+        .is_some_and(|frame| frame.generation == generation && frame.position_ns <= target_ns)
     {
         latest = pending.pop_front().map(|frame| frame.features);
     }
@@ -1825,14 +2009,6 @@ impl Drop for Playback {
     }
 }
 
-fn open_decoder(path: &Path) -> Result<FileDecoder, AudioError> {
-    let file = File::open(path).map_err(|error| AudioError::Open {
-        path: path.to_owned(),
-        message: error.to_string(),
-    })?;
-    Decoder::try_from(file).map_err(|error| AudioError::Decode(error.to_string()))
-}
-
 fn make_element(factory: &str, name: &str) -> Result<gst::Element, AudioError> {
     gst::ElementFactory::make(factory)
         .name(name)
@@ -1844,7 +2020,9 @@ fn build_audio_sink() -> Result<gst::Element, AudioError> {
     #[cfg(any(test, feature = "test-audio"))]
     {
         let sink = make_element("fakesink", "wavora-test-sink")?;
-        sink.set_property("sync", false);
+        // Pace playback like a real sink so EOS cannot race ahead of
+        // position, seek and analysis events in controller tests.
+        sink.set_property("sync", true);
         sink.set_property("async", false);
         Ok(sink)
     }
@@ -1890,20 +2068,25 @@ fn push_decoded_buffer(
         }
     }
 
-    let sample_capacity = FRAMES_PER_BUFFER.saturating_mul(state.channels);
+    let sample_capacity = state.sample_capacity;
     let mut raw_samples = std::mem::take(&mut state.raw_scratch);
     let mut samples = std::mem::take(&mut state.out_scratch);
     samples.clear();
     let mut raw_frames_consumed = 0_u64;
     while samples.is_empty() {
-        raw_samples.clear();
-        for _ in 0..sample_capacity {
-            let Some(sample) = state.decoder.next() else {
-                break;
-            };
-            raw_samples.push(sample);
+        if let Err(error) = state.decoder.read_into(&mut raw_samples, sample_capacity) {
+            state.eos = true;
+            drop(state);
+            gst::element_error!(appsrc, gst::StreamError::Decode, ("{error}"));
+            return;
         }
         if raw_samples.is_empty() {
+            if state.start_next() {
+                continue;
+            }
+            if let Ok(mut map) = state.timeline.lock() {
+                map.exhausted = true;
+            }
             state.stretcher.flush(&mut samples);
             if samples.is_empty() {
                 state.eos = true;
@@ -1946,31 +2129,6 @@ fn push_decoded_buffer(
             speed: effective_speed,
         });
     }
-    let analysis_job = if state.analysis_enabled.load(Ordering::Relaxed) {
-        let analysis_capacity = ANALYSIS_WINDOW_FRAMES.saturating_mul(state.channels);
-        let retained_capacity = analysis_capacity.saturating_sub(samples.len());
-        if state.analysis_window.len() > retained_capacity {
-            let remove = state.analysis_window.len() - retained_capacity;
-            state.analysis_window.drain(..remove);
-        }
-        state.analysis_window.extend_from_slice(&samples);
-        // Stamp with the causal leading edge (newest sample) of the analysis
-        // window rather than its midpoint: onset/bass detectors react as soon
-        // as a transient enters the newest samples, so midpoint stamping would
-        // fire visuals 10–21 ms *before* the sound occurs.
-        let analysis_frame = state.source_frame.saturating_sub(latency_frames);
-        Some(AnalysisJob {
-            samples: state.analysis_window.clone(),
-            position_ns: analysis_frame.saturating_mul(1_000_000_000) / u64::from(sample_rate),
-            generation: state.generation,
-        })
-    } else {
-        if !state.analysis_window.is_empty() {
-            state.analysis_window.clear();
-        }
-        None
-    };
-
     // Write PCM directly into a GStreamer buffer without an intermediate Vec<u8>.
     let byte_len = samples.len().saturating_mul(4);
     let Ok(mut buffer) = gst::Buffer::with_size(byte_len) else {
@@ -1993,20 +2151,48 @@ fn push_decoded_buffer(
         buf_mut.set_pts(gst::ClockTime::from_nseconds(start_stream_ns));
         buf_mut.set_duration(gst::ClockTime::from_nseconds(duration_ns));
     }
+    let analysis_job = state
+        .analysis_enabled
+        .load(Ordering::Relaxed)
+        .then(|| AnalysisJob {
+            buffer: buffer.clone(),
+            start_frame: start_stream_frame,
+            position_ns: state
+                .source_frame
+                .saturating_sub(latency_frames)
+                .saturating_mul(1_000_000_000)
+                / u64::from(sample_rate),
+            generation: state.generation,
+        });
+    if let Some(job) = analysis_job
+        && analysis_jobs.try_send(job).is_err()
+    {
+        state
+            .counters
+            .analysis_drops
+            .fetch_add(1, Ordering::Relaxed);
+    }
+    let final_buffer = state.eos;
     state.raw_scratch = raw_samples;
     state.out_scratch = samples;
     drop(state);
 
-    if let Some(job) = analysis_job {
-        let _ = analysis_jobs.try_send(job);
+    // A non-empty stretcher tail is the last buffer. Queue EOS behind it
+    // because subsequent need-data callbacks return immediately at EOF.
+    if appsrc.push_buffer(buffer).is_ok() && final_buffer {
+        let _ = appsrc.end_of_stream();
     }
-    let _ = appsrc.push_buffer(buffer);
 }
 
 fn seek_decoder(state: &Mutex<DecodeState>, offset_ns: u64) -> bool {
     let Ok(mut state) = state.lock() else {
         return false;
     };
+    // The initial appsrc seek must preserve the decoder's primed packet.
+    if offset_ns == 0 && state.stream_frame == 0 && !state.eos {
+        return true;
+    }
+    state.cancel_boundary();
     match state.decoder.try_seek(Duration::from_nanos(offset_ns)) {
         Ok(()) => {
             let target_frame =
@@ -2016,7 +2202,7 @@ fn seek_decoder(state: &Mutex<DecodeState>, offset_ns: u64) -> bool {
             state.eos = false;
             state.stretcher.reset();
             state.dsp.reset();
-            state.analysis_window.clear();
+
             state.generation = state.generation.wrapping_add(1);
             let current_speed = f32::from_bits(state.speed_bits.load(Ordering::Relaxed));
             if let Ok(mut map) = state.timeline.lock() {
@@ -2046,7 +2232,13 @@ mod tests {
         let mut reached_playing = false;
         while Instant::now() < deadline && !reached_playing {
             for event in controller.try_iter() {
-                if matches!(event, AudioEvent::State(PlaybackState::Playing)) {
+                if matches!(
+                    event,
+                    AudioEvent::State {
+                        state: PlaybackState::Playing,
+                        ..
+                    }
+                ) {
                     reached_playing = true;
                 }
             }
@@ -2065,7 +2257,13 @@ mod tests {
         let mut saw_stopped = false;
         while Instant::now() < deadline && !saw_stopped {
             for event in controller.try_iter() {
-                if matches!(event, AudioEvent::State(PlaybackState::Stopped)) {
+                if matches!(
+                    event,
+                    AudioEvent::State {
+                        state: PlaybackState::Stopped,
+                        ..
+                    }
+                ) {
                     saw_stopped = true;
                 }
             }
@@ -2108,7 +2306,10 @@ mod tests {
             for event in controller.try_iter() {
                 seen.push(format!("{event:?}"));
                 match event {
-                    AudioEvent::State(PlaybackState::Playing) => {
+                    AudioEvent::State {
+                        state: PlaybackState::Playing,
+                        ..
+                    } => {
                         playing = true;
                         if !adjusted_volume {
                             controller.set_volume(0.65);
@@ -2116,9 +2317,11 @@ mod tests {
                             adjusted_volume = true;
                         }
                     }
-                    AudioEvent::Analysis(features) if features.energy > 0.4 => analysed = true,
+                    AudioEvent::Analysis { features, .. } if features.energy > 0.4 => {
+                        analysed = true;
+                    }
                     AudioEvent::EndOfStream { .. } => reached_eos = true,
-                    AudioEvent::Error(error) => panic!("playback failed: {error}"),
+                    AudioEvent::Error { error, .. } => panic!("playback failed: {error}"),
                     _ => {}
                 }
             }
@@ -2205,6 +2408,123 @@ mod tests {
     }
 
     #[test]
+    fn speaker_masks_preserve_rear_and_side_positions() {
+        assert_eq!(super::gst_channel_mask(0x3f).unwrap(), 0x3f);
+        assert_eq!(super::gst_channel_mask(0x60f).unwrap(), 0xc0f);
+        assert_eq!(super::gst_channel_mask(0x63f).unwrap(), 0xc3f);
+        assert!(super::gst_channel_mask(0x800).is_err());
+    }
+
+    #[test]
+    fn continuous_output_obeys_the_latest_reservation_and_preserves_the_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("continuous.wav");
+        write_test_wav_samples(&path, 6400);
+        let uri = path_to_file_uri(&path);
+        let controller = AudioController::spawn(0.).unwrap();
+        drop(controller.clone());
+        let first = controller.load(&uri);
+        let stale = controller.prepare_next(first, Some(uri.clone()));
+        let next = controller.prepare_next(first, Some(uri));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut crossed = false;
+        let mut saw_position = false;
+        let mut reported = false;
+        loop {
+            let event = controller
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("timed out waiting for queue handoff");
+            match event {
+                AudioEvent::Continued { from, epoch } => {
+                    assert!(!crossed);
+                    assert_eq!((from, epoch), (first, next));
+                    assert_ne!(epoch, stale);
+                    crossed = true;
+                }
+                AudioEvent::Position {
+                    epoch, position_ms, ..
+                } if crossed => {
+                    assert_eq!(epoch, next);
+                    if !saw_position {
+                        assert!(position_ms < 400);
+                    }
+                    saw_position = true;
+                }
+                AudioEvent::Diagnostics { epoch, snapshot } if epoch == next => {
+                    assert_eq!(snapshot.gaps, 0);
+                    assert_eq!(snapshot.source.sample_rate, 8000);
+                    reported = true;
+                }
+                AudioEvent::EndOfStream { epoch } => {
+                    assert!(crossed && saw_position && reported);
+                    assert_eq!(epoch, next);
+                    break;
+                }
+                AudioEvent::Error { error, .. } => panic!("{error}"),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn seek_superseding_eos_keeps_the_new_epoch_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("race.wav");
+        write_test_wav(&path);
+        let controller = AudioController::spawn(0.).unwrap();
+        let first = controller.load(path_to_file_uri(&path));
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut sought = None;
+        loop {
+            match controller
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("EOS after seek")
+            {
+                AudioEvent::EndOfStream { epoch } if sought.is_none() => {
+                    assert_eq!(epoch, first);
+                    sought = Some(controller.seek(200));
+                }
+                AudioEvent::EndOfStream { epoch } => {
+                    assert_eq!(Some(epoch), sought);
+                    break;
+                }
+                AudioEvent::Error { error, .. } => panic!("{error}"),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn cancelled_preroll_cannot_advance_playback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cancel.wav");
+        write_test_wav(&path);
+        let controller = AudioController::spawn(0.).unwrap();
+        let uri = path_to_file_uri(&path);
+        let first = controller.load(&uri);
+        let _ = controller.prepare_next(first, Some(uri));
+        let _ = controller.prepare_next(first, None);
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            match controller
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("EOS")
+            {
+                AudioEvent::Continued { .. } => panic!("stale reservation"),
+                AudioEvent::EndOfStream { epoch } => {
+                    assert_eq!(epoch, first);
+                    break;
+                }
+                AudioEvent::Error { error, .. } => panic!("{error}"),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
     fn timeline_map_tracks_source_position_across_speed_changes_and_seeks() {
         let mut map = TimelineMap::default();
         // Start at 1.0x for 10s of stream time -> 10s source time.
@@ -2255,9 +2575,11 @@ mod tests {
             while Instant::now() < deadline && !reached_eos {
                 for event in controller.try_iter() {
                     match event {
-                        AudioEvent::Analysis(features) => max_rms = max_rms.max(features.rms),
+                        AudioEvent::Analysis { features, .. } => {
+                            max_rms = max_rms.max(features.rms);
+                        }
                         AudioEvent::EndOfStream { .. } => reached_eos = true,
-                        AudioEvent::Error(error) => panic!("playback failed: {error}"),
+                        AudioEvent::Error { error, .. } => panic!("playback failed: {error}"),
                         _ => {}
                     }
                 }
@@ -2284,6 +2606,41 @@ mod tests {
     }
 
     #[test]
+    fn pipeline_posts_eos_after_stretcher_tail() {
+        gst::init().expect("initialize GStreamer");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("tail.wav");
+        write_test_wav(&path);
+
+        // Observe the bus directly so the controller's position watchdog
+        // cannot mask a missing EOS from appsrc.
+        for speed in [1.0, 0.75, 1.5] {
+            for mode in TimeStretchMode::ALL {
+                let playback = Playback::open(
+                    &path_to_file_uri(&path),
+                    0.0,
+                    speed,
+                    mode,
+                    AudioEffects::default(),
+                    Arc::new(AtomicBool::new(false)),
+                    SharedOutputLatency::default(),
+                )
+                .expect("open playback");
+                let message = playback.bus.timed_pop_filtered(
+                    gst::ClockTime::from_seconds(2),
+                    &[gst::MessageType::Eos, gst::MessageType::Error],
+                );
+                assert!(
+                    message
+                        .as_ref()
+                        .is_some_and(|msg| msg.type_() == gst::MessageType::Eos),
+                    "expected EOS in {mode:?} at {speed}x, got {message:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn controller_plays_to_eos_across_speeds_and_stretch_modes() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("stretch-e2e.wav");
@@ -2301,7 +2658,7 @@ mod tests {
                 for event in controller.try_iter() {
                     match event {
                         AudioEvent::EndOfStream { .. } => reached_eos = true,
-                        AudioEvent::Error(error) => {
+                        AudioEvent::Error { error, .. } => {
                             panic!("mode {mode:?} playback failed: {error}");
                         }
                         _ => {}
@@ -2333,7 +2690,7 @@ mod tests {
 
         // Strictly causal (0 ms offset): at playhead 100 ms, only frames <= 100 ms pop;
         // future transients (130 ms, 160 ms) never fire before audible sound.
-        let popped = pop_analysis_for_playhead(&mut pending, 100, 0)
+        let popped = pop_analysis_for_playhead(&mut pending, 0, 100, 0)
             .expect("should pop causal frame at 100 ms");
         assert!((popped.energy - 0.2).abs() < 1e-6);
         assert_eq!(pending.len(), 2);
@@ -2341,9 +2698,9 @@ mod tests {
 
         // Positive Bluetooth offset (+150 ms) delays the pop target: at playhead
         // 200 ms, target = 200 - 150 = 50 ms -> holds 130 ms and 160 ms.
-        assert!(pop_analysis_for_playhead(&mut pending, 200, -150_000_000).is_none());
+        assert!(pop_analysis_for_playhead(&mut pending, 0, 200, -150_000_000).is_none());
         // Once playhead reaches 310 ms (target = 160 ms), both 130 ms and 160 ms pop.
-        let delayed = pop_analysis_for_playhead(&mut pending, 310, -150_000_000)
+        let delayed = pop_analysis_for_playhead(&mut pending, 0, 310, -150_000_000)
             .expect("should pop once Bluetooth delay elapses");
         assert!((delayed.energy - 0.5).abs() < 1e-6);
 
@@ -2572,7 +2929,7 @@ mod tests {
                     } if epoch == seek_epoch => {
                         post_seek_positions.push(position_ms);
                     }
-                    AudioEvent::Error(error) => panic!("unexpected audio error: {error}"),
+                    AudioEvent::Error { error, .. } => panic!("unexpected audio error: {error}"),
                     _ => {}
                 }
             }
@@ -2625,7 +2982,13 @@ mod tests {
         let mut paused = false;
         while Instant::now() < pause_deadline && !paused {
             for event in controller.try_iter() {
-                if matches!(event, AudioEvent::State(PlaybackState::Paused)) {
+                if matches!(
+                    event,
+                    AudioEvent::State {
+                        state: PlaybackState::Paused,
+                        ..
+                    }
+                ) {
                     paused = true;
                 }
             }
@@ -2650,7 +3013,7 @@ mod tests {
                     } if epoch == seek_epoch => {
                         resumed_positions.push(position_ms);
                     }
-                    AudioEvent::Error(error) => panic!("unexpected audio error: {error}"),
+                    AudioEvent::Error { error, .. } => panic!("unexpected audio error: {error}"),
                     _ => {}
                 }
             }

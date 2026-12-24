@@ -542,6 +542,24 @@ impl PlaybackQueue {
         self.reset_shuffle_cycle();
     }
 
+    /// Inspect the same successor as natural EOS without consuming a shuffle
+    /// entry, changing history, or cloning a large queue.
+    #[must_use]
+    pub fn peek_on_end(&self, mode: PlaybackMode) -> Option<TrackId> {
+        match mode {
+            PlaybackMode::RepeatOne => self.current(),
+            PlaybackMode::Sequential => self.entries.get(self.cursor.map_or(0, |i| i + 1)).copied(),
+            PlaybackMode::Shuffle if self.entries.len() == 1 => self.entries.first().copied(),
+            PlaybackMode::Shuffle => self
+                .shuffle_remaining
+                .iter()
+                .rev()
+                .find(|&&i| Some(i) != self.cursor)
+                .and_then(|&i| self.entries.get(i))
+                .copied(),
+        }
+    }
+
     /// Advances after a natural end of stream.
     pub fn on_end(&mut self, mode: PlaybackMode) -> Option<TrackId> {
         if mode == PlaybackMode::RepeatOne {
@@ -913,6 +931,17 @@ impl LyricsDocument {
         validate_cues(self, &tracks)
     }
 
+    /// The exact PCM binding, when the sidecar requests one.
+    #[must_use]
+    pub fn pcm_signature_binding(&self) -> Option<&str> {
+        self.media
+            .as_ref()?
+            .fingerprints
+            .iter()
+            .find(|fingerprint| fingerprint.algorithm == PCM_SIGNATURE_ALGORITHM)
+            .map(|fingerprint| fingerprint.value.as_str())
+    }
+
     /// Verifies optional duration and exact-fingerprint bindings.
     ///
     /// # Errors
@@ -935,17 +964,13 @@ impl LyricsDocument {
                 "media.duration_ms differs from the audio by more than 1500 ms ({expected} vs {actual_duration_ms})"
             )));
         }
-        if let Some(expected) = media
-            .fingerprints
-            .iter()
-            .find(|fingerprint| fingerprint.algorithm == "wavora-pcm-signature-v1")
-        {
+        if let Some(expected) = self.pcm_signature_binding() {
             let Some(actual) = actual_pcm_signature else {
                 return Err(lyrics_error(
                     "the selected audio has no verifiable PCM signature",
                 ));
             };
-            if !expected.value.eq_ignore_ascii_case(actual) {
+            if !expected.eq_ignore_ascii_case(actual) {
                 return Err(lyrics_error(
                     "media fingerprint does not match the selected audio",
                 ));
@@ -1142,6 +1167,9 @@ fn validate_metadata(metadata: &LyricsMetadata) -> Result<(), LyricsValidationEr
     Ok(())
 }
 
+/// Shared identifier for catalog PCM signatures and lyric bindings.
+pub const PCM_SIGNATURE_ALGORITHM: &str = "wavora-pcm-signature-v1";
+
 fn validate_media(media: &LyricsMedia) -> Result<(), LyricsValidationError> {
     if media
         .duration_ms
@@ -1173,7 +1201,7 @@ fn validate_media(media: &LyricsMedia) -> Result<(), LyricsValidationError> {
                 fingerprint.algorithm
             )));
         }
-        if fingerprint.algorithm == "wavora-pcm-signature-v1"
+        if fingerprint.algorithm == PCM_SIGNATURE_ALGORITHM
             && (fingerprint.value.len() != 64
                 || !fingerprint
                     .value

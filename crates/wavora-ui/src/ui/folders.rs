@@ -138,11 +138,11 @@ pub(super) fn format_gallery(frame: &mut Frame, app_icons: &Icons, width: f32, l
                 let (ext, glyph, label) = match audio.get(index) {
                     Some(&ext) => {
                         let detail = match ext {
-                            "m4a" => "AAC",
-                            "ogg" | "oga" => "Vorbis",
+                            "m4a" => "AAC · ALAC",
+                            "ogg" | "oga" => "Vorbis · Opus",
                             "wav" => "PCM",
                             "flac" => text(language, Key::LosslessAudio),
-                            "aac" | "mp3" => text(language, Key::LossyAudio),
+                            "aac" | "mp3" | "opus" => text(language, Key::LossyAudio),
                             _ => text(language, Key::AudioFiles),
                         };
                         (ext, Glyph::Waveform, detail)

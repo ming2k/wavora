@@ -4,8 +4,19 @@
 use super::*;
 
 impl App {
+    #[must_use]
+    pub fn playback_diagnostics(&self) -> Option<&wavora_media::PlaybackDiagnostics> {
+        self.diagnostics.as_ref()
+    }
+
     pub(crate) fn handle_audio_event(&mut self, event: AudioEvent) {
         match event {
+            AudioEvent::Diagnostics { epoch, snapshot } => {
+                if epoch == self.position_epoch && self.diagnostics.as_ref() != Some(&snapshot) {
+                    self.diagnostics = Some(snapshot);
+                    self.transport_changed = true;
+                }
+            }
             AudioEvent::Position {
                 position_ms,
                 duration_ms,
@@ -15,7 +26,7 @@ impl App {
                 // clock polls arrive slightly behind display-rate extrapolation
                 // during steady playback, while honoring real seeks immediately.
                 const BACKWARD_JITTER_GUARD_MS: u64 = 40;
-                if epoch < self.position_epoch {
+                if epoch != self.position_epoch {
                     return;
                 }
                 let now = Instant::now();
@@ -39,24 +50,69 @@ impl App {
                     (self.position_ms as f64 / self.duration_ms as f64) as f32
                 };
             }
-            AudioEvent::State(state) => {
+            AudioEvent::State { epoch, state } => {
+                if epoch < self.load_epoch {
+                    return;
+                }
+                if state == PlaybackState::Playing
+                    && self.playback_state == PlaybackState::Buffering
+                    && self.loaded_uri.is_some()
+                {
+                    self.request_playback_io(true);
+                }
                 if self.playback_state != state {
                     self.playback_state = state;
                     self.position_synced_at = Instant::now();
                     self.transport_changed = true;
                 }
             }
-            AudioEvent::Analysis(features) => self.audio_features = features,
-            AudioEvent::EndOfStream { epoch } => {
-                if epoch >= self.position_epoch {
+            AudioEvent::Analysis { epoch, features } => {
+                if epoch == self.position_epoch && self.audio.is_analysis_enabled() {
+                    self.audio_features = features;
+                }
+            }
+            AudioEvent::Continued { from, epoch } => {
+                if from != self.position_epoch {
+                    return;
+                }
+                if let Some((reserved, id)) = self.continuation.take()
+                    && reserved == epoch
+                    && self.playback_queue.peek_on_end(self.playback_mode) == Some(id)
+                    && self.playback_queue.on_end(self.playback_mode) == Some(id)
+                {
+                    self.derived.invalidate_queue();
+                    self.begin_track(id, Some(epoch));
+                } else {
+                    // A queue edit raced PCM already downstream. Discard it
+                    // and resolve the edited successor through normal EOS.
+                    self.audio.stop();
                     self.advance_after_end();
                 }
             }
-            AudioEvent::Error(error) => {
+            AudioEvent::EndOfStream { epoch } => {
+                if epoch == self.position_epoch && self.loaded_uri.is_some() {
+                    self.advance_after_end();
+                }
+            }
+            AudioEvent::Error { epoch, error } => {
+                if epoch != 0 && epoch < self.load_epoch {
+                    return;
+                }
+                if let AudioError::Open {
+                    path,
+                    missing: true,
+                    ..
+                } = &error
+                    && let Some(track) = self.current_track()
+                    && file_uri_to_path(&track.uri).as_ref() == Some(path)
+                {
+                    self.mark_track_unavailable(track.id);
+                }
                 // A decode/load failure stops the transport outright; a
                 // failed seek leaves playback untouched.
                 if !matches!(error, AudioError::Seek(_)) {
                     self.playback_state = PlaybackState::Stopped;
+                    self.diagnostics = None;
                     self.loaded_uri = None;
                     self.transport_changed = true;
                 }
@@ -211,6 +267,28 @@ impl App {
     }
 
     pub(crate) fn play_track(&mut self, track_id: TrackId) {
+        self.begin_track(track_id, None);
+    }
+
+    pub(super) fn reserve_next(&mut self) {
+        self.continuation = None;
+        if self.loaded_uri.is_none() {
+            return;
+        }
+        let next = self
+            .playback_queue
+            .peek_on_end(self.playback_mode)
+            .and_then(|id| {
+                self.track_index
+                    .get(&id)
+                    .map(|&i| (id, self.tracks[i].uri.clone()))
+            });
+        let (id, uri) = next.unzip();
+        let epoch = self.audio.prepare_next(self.position_epoch, uri);
+        self.continuation = id.map(|id| (epoch, id));
+    }
+
+    fn begin_track(&mut self, track_id: TrackId, continued: Option<u64>) {
         // Resolve through the id→index map the app already maintains for
         // exactly this reason: a linear scan here ran on every play, next,
         // previous, and end-of-stream, and a five-digit library made each one
@@ -220,43 +298,28 @@ impl App {
         };
         let track = &self.tracks[index];
         let uri = track.uri.clone();
-        if let Some(path) = file_uri_to_path(&uri)
-            && !path.exists()
-        {
-            self.mark_track_unavailable(track_id);
-            self.playback_state = PlaybackState::Stopped;
-            self.transport_changed = true;
-            self.set_toast(
-                format!(
-                    "{}: {}",
-                    text(self.language, Key::PlaybackFailed),
-                    path.display()
-                ),
-                true,
-            );
-            return;
-        }
         let duration_ms = track.duration_ms;
+        self.audio_features = AudioFeatures::default();
+        self.diagnostics = None;
         self.current_index = Some(index);
         self.position_ms = 0;
         self.position_synced_at = Instant::now();
         self.duration_ms = duration_ms;
         self.seek_ratio = 0.0;
-        self.playback_state = PlaybackState::Buffering;
-        self.transport_changed = true;
-        self.position_epoch = self.audio.load(uri.clone());
-        self.loaded_uri = Some(uri.clone());
-        self.refresh_current_lyrics();
-        if let Err(error) = self.catalog.record_played(track_id) {
-            self.set_toast(
-                format!(
-                    "{}: {error}",
-                    text(self.language, Key::UpdatePlaybackHistoryFailed)
-                ),
-                true,
-            );
+        self.playback_state = if continued.is_some() {
+            PlaybackState::Playing
         } else {
-            self.refresh_recent();
+            PlaybackState::Buffering
+        };
+        self.transport_changed = true;
+        self.position_epoch = continued.unwrap_or_else(|| self.audio.load(uri.clone()));
+        self.load_epoch = self.position_epoch;
+        self.loaded_uri = Some(uri);
+        self.reserve_next();
+        if continued.is_some() {
+            self.request_playback_io(true);
+        } else {
+            self.set_lyrics(None);
         }
     }
 
@@ -316,9 +379,10 @@ impl App {
             self.position_ms = self.duration_ms;
             self.seek_ratio = 1.0;
             self.transport_changed = true;
-            // The worker's pipeline stays parked at end-of-stream; forget the
-            // loaded URI so the next Play reloads the track from the start
-            // instead of "playing" a finished pipeline.
+            // Release the finished pipeline. A later seek must not reactivate
+            // a track after the queue has already accepted its terminal EOS.
+            self.audio.stop();
+            self.continuation = None;
             self.loaded_uri = None;
         }
     }
@@ -355,7 +419,9 @@ impl App {
             0.0
         };
         self.transport_changed = true;
+        self.audio_features = AudioFeatures::default();
         self.position_epoch = self.audio.seek(position);
+        self.reserve_next();
     }
 
     pub fn apply_volume(&mut self) {
@@ -399,6 +465,7 @@ impl App {
                 self.playback_queue.restart_shuffle_cycle();
             }
             self.derived.invalidate_queue();
+            self.reserve_next();
             self.config.playback_mode = mode;
             self.playback_mode_toast = Some((mode, Instant::now()));
             self.request_animation_frame();

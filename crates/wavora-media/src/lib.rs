@@ -8,6 +8,7 @@
 
 mod artwork;
 mod audio;
+mod decoder;
 mod dsp;
 mod library;
 mod lyrics;
@@ -19,7 +20,9 @@ mod watcher;
 pub use artwork::{ArtworkData, ArtworkDiskCache, THUMBNAIL_MAX_EDGE, artwork_hash, load_artwork};
 pub use audio::{
     AudioController, AudioError, AudioEvent, OutputLatencySnapshot, OutputTransportProfile,
+    PlaybackDiagnostics,
 };
+pub use decoder::StreamFormat;
 pub use dsp::DspChain;
 pub use library::{
     AcousticFingerprint, CachedAudioEvidence, FileIdentity, LibraryEvent, LibraryScanner,

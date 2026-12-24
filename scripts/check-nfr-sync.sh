@@ -25,8 +25,8 @@ doc="$repo_root/docs/reference/nonfunctional.md"
 
 # anchor format: file|CONSTANT|value-token
 anchors='
-crates/wavora-app/src/app/mod.rs|VISUAL_STAGE_MIN_INTERVAL|1.0 / 60.0
-crates/wavora-media/src/audio.rs|FRAMES_PER_BUFFER|1_024
+crates/wavora-app/src/app/helpers.rs|STAGE_TARGET_HZ|60.0
+crates/wavora-media/src/audio/analysis.rs|BLOCKS_PER_SECOND|50
 crates/wavora-audio-analysis/src/lib.rs|SPECTRUM_BANDS|32
 crates/wavora-media/src/library.rs|SIGNATURE_SECONDS|30
 crates/wavora-media/src/library.rs|MIN_FUZZY_MATCH_SECONDS|20.0

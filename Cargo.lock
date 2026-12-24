@@ -285,12 +285,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
-name = "dasp_sample"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
-
-[[package]]
 name = "derive_arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1093,16 +1087,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "num-bigint"
-version = "0.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
-dependencies = [
- "num-integer",
- "num-traits",
-]
-
-[[package]]
 name = "num-complex"
 version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1126,7 +1110,6 @@ version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f83d14da390562dca69fc84082e73e548e1ad308d24accdedd2720017cb37824"
 dependencies = [
- "num-bigint",
  "num-integer",
  "num-traits",
 ]
@@ -1265,6 +1248,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aca39cf52b03268400c16eeb9b56382ea3c3353409309b63f5c8f0b1faf42754"
 dependencies = [
  "pastey",
+]
+
+[[package]]
+name = "opusic-sys"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c7b752cb64088a92cecccb3de3a6f23db8c237faa3ed2191f3ba4479af91532"
+dependencies = [
+ "pkg-config",
 ]
 
 [[package]]
@@ -1449,18 +1441,6 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
-
-[[package]]
-name = "rodio"
-version = "0.22.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0a536bb79db59098ef71a4dd4246c02eb87b316deceb1b68e0cde7167ec01eb"
-dependencies = [
- "dasp_sample",
- "num-rational",
- "symphonia",
- "thiserror",
-]
 
 [[package]]
 name = "roxmltree"
@@ -1762,6 +1742,7 @@ dependencies = [
  "symphonia-bundle-flac",
  "symphonia-bundle-mp3",
  "symphonia-codec-aac",
+ "symphonia-codec-alac",
  "symphonia-codec-pcm",
  "symphonia-codec-vorbis",
  "symphonia-core",
@@ -1769,6 +1750,17 @@ dependencies = [
  "symphonia-format-ogg",
  "symphonia-format-riff",
  "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-adapter-libopus"
+version = "0.2.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bfc8e95f95c23ed1b5328eb66920ad28d9968c797f9c7aa755d4b45a5f47a41"
+dependencies = [
+ "log",
+ "opusic-sys",
+ "symphonia-core",
 ]
 
 [[package]]
@@ -1802,6 +1794,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4c263845aa86881416849c1729a54c7f55164f8b96111dba59de46849e73a790"
 dependencies = [
  "lazy_static",
+ "log",
+ "symphonia-core",
+]
+
+[[package]]
+name = "symphonia-codec-alac"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8413fa754942ac16a73634c9dfd1500ed5c61430956b33728567f667fdd393ab"
+dependencies = [
  "log",
  "symphonia-core",
 ]
@@ -2185,7 +2187,7 @@ dependencies = [
 
 [[package]]
 name = "wavora"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "optics-app",
  "serde",
@@ -2200,7 +2202,7 @@ dependencies = [
 
 [[package]]
 name = "wavora-app"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "directories",
  "serde",
@@ -2216,11 +2218,11 @@ dependencies = [
 
 [[package]]
 name = "wavora-audio-analysis"
-version = "0.0.15"
+version = "0.0.16"
 
 [[package]]
 name = "wavora-domain"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "serde",
  "uuid",
@@ -2228,14 +2230,14 @@ dependencies = [
 
 [[package]]
 name = "wavora-i18n"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "wavora-library"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "rusqlite",
  "thiserror",
@@ -2246,7 +2248,7 @@ dependencies = [
 
 [[package]]
 name = "wavora-media"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "blake3",
  "crossbeam-channel",
@@ -2257,10 +2259,10 @@ dependencies = [
  "notify",
  "quick-xml",
  "realfft",
- "rodio",
  "rusty-chromaprint",
  "serde_json",
  "symphonia",
+ "symphonia-adapter-libopus",
  "tempfile",
  "thiserror",
  "walkdir",
@@ -2270,7 +2272,7 @@ dependencies = [
 
 [[package]]
 name = "wavora-ui"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "crossbeam-channel",
  "image",
@@ -2292,7 +2294,7 @@ dependencies = [
 
 [[package]]
 name = "wavora-visuals"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "blake3",
  "cosmic-text",

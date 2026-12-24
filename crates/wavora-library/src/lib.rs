@@ -102,7 +102,45 @@ pub struct Catalog {
     active_scan: Option<ScanSession>,
 }
 
+// History writes can commit on another connection. Acquire the WAL
+// writer slot before reading a snapshot that will be modified, otherwise
+// upgrading a stale snapshot can fail immediately with SQLITE_BUSY_SNAPSHOT.
+// Inside an existing scan transaction only a nested savepoint is needed.
+enum WriteScope<'a> {
+    Outer(rusqlite::Transaction<'a>),
+    Nested(rusqlite::Savepoint<'a>),
+}
+
+impl std::ops::Deref for WriteScope<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        match self {
+            Self::Outer(tx) => tx,
+            Self::Nested(tx) => tx,
+        }
+    }
+}
+
+impl WriteScope<'_> {
+    fn commit(self) -> rusqlite::Result<()> {
+        match self {
+            Self::Outer(tx) => tx.commit(),
+            Self::Nested(tx) => tx.commit(),
+        }
+    }
+}
+
 impl Catalog {
+    fn write_scope(&mut self) -> rusqlite::Result<WriteScope<'_>> {
+        if self.connection.is_autocommit() {
+            self.connection
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map(WriteScope::Outer)
+        } else {
+            self.connection.savepoint().map(WriteScope::Nested)
+        }
+    }
+
     /// Opens or creates the catalog and applies schema migrations.
     ///
     /// # Errors
@@ -241,7 +279,7 @@ impl Catalog {
             // still settles the transaction.
             reconcile_track(&self.connection, scanned, now, epoch)?
         } else {
-            let transaction = self.connection.transaction()?;
+            let transaction = self.write_scope()?;
             let id = reconcile_track(&transaction, scanned, now, epoch)?;
             transaction.commit()?;
             id
@@ -383,7 +421,7 @@ impl Catalog {
         let updated = if in_scan_tx {
             update_all(&self.connection)?
         } else {
-            let tx = self.connection.transaction()?;
+            let tx = self.write_scope()?;
             let n = update_all(&tx)?;
             tx.commit()?;
             n
@@ -444,7 +482,7 @@ impl Catalog {
         let changed = if in_scan_tx {
             apply(&self.connection)?
         } else {
-            let tx = self.connection.transaction()?;
+            let tx = self.write_scope()?;
             let n = apply(&tx)?;
             tx.commit()?;
             n
@@ -510,7 +548,7 @@ impl Catalog {
             }
             result?;
         } else {
-            let transaction = self.connection.transaction()?;
+            let transaction = self.write_scope()?;
             for id in &missing {
                 transaction.execute(
                     "UPDATE tracks SET available = 0, updated_at_ms = ?2 WHERE id = ?1",
@@ -660,7 +698,7 @@ impl Catalog {
         if name.is_empty() {
             return Err(CatalogError::EmptyPlaylistName);
         }
-        let tx = self.connection.savepoint()?;
+        let tx = self.write_scope()?;
         ensure_manual_playlist(&tx, playlist_id)?;
         tx.execute(
             "UPDATE playlists SET name = ?2, updated_at_ms = ?3 WHERE id = ?1",
@@ -676,7 +714,7 @@ impl Catalog {
     ///
     /// Returns an error for a missing/system playlist or a database failure.
     pub fn delete_playlist(&mut self, playlist_id: PlaylistId) -> Result<(), CatalogError> {
-        let tx = self.connection.savepoint()?;
+        let tx = self.write_scope()?;
         ensure_manual_playlist(&tx, playlist_id)?;
         tx.execute(
             "DELETE FROM playlists WHERE id = ?1",
@@ -708,7 +746,7 @@ impl Catalog {
     ) -> Result<Option<PlaylistEntry>, CatalogError> {
         // A savepoint nests inside the scan-wide transaction while behaving
         // like a standalone transaction outside of one.
-        let transaction = self.connection.savepoint()?;
+        let transaction = self.write_scope()?;
         if unique {
             ensure_manual_playlist(&transaction, playlist_id)?;
             if transaction.query_row(
@@ -816,7 +854,7 @@ impl Catalog {
     ) -> Result<usize, CatalogError> {
         ensure_playlist_exists(&self.connection, playlist_id)?;
         let playlist_str = playlist_id.to_string();
-        let transaction = self.connection.savepoint()?;
+        let transaction = self.write_scope()?;
         let removed = transaction.execute(
             "DELETE FROM playlist_items WHERE playlist_id = ?1 AND track_id = ?2",
             params![&playlist_str, track_id.to_string()],
@@ -908,7 +946,7 @@ impl Catalog {
     /// Returns an error when the transaction cannot be committed.
     pub fn record_played(&mut self, track_id: TrackId) -> Result<(), CatalogError> {
         let now = unix_time_ms();
-        let transaction = self.connection.savepoint()?;
+        let transaction = self.write_scope()?;
         transaction.execute(
             "INSERT INTO playback_history (track_id, last_played_at_ms, play_count)
              VALUES (?1, ?2, 1)

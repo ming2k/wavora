@@ -1,24 +1,47 @@
 use super::*;
 use std::path::PathBuf;
 
-/// Carry scheduling error across frames without replaying it as animation time.
+const STAGE_TARGET_HZ: f32 = 60.0;
+
+/// Use a whole number of host frames per stage update. Estimate the host
+/// cadence over a short window so a single late frame does not change stride.
 #[derive(Default)]
 pub(super) struct StageClock {
-    phase: f32,
+    samples: u8,
+    interval_sum: f32,
+    stride: u8,
+    phase: u8,
     elapsed: f32,
 }
 
 impl StageClock {
     pub(super) fn advance(&mut self, dt: f32) -> Option<f32> {
-        const VSYNC_JITTER_MARGIN: f32 = 0.001;
-        self.phase += dt;
-        self.elapsed += dt;
-        if self.phase + VSYNC_JITTER_MARGIN < VISUAL_STAGE_MIN_INTERVAL {
+        if !dt.is_finite() || dt <= 0.0 {
             return None;
         }
-        // Discard missed ticks after stalls. A slightly early tick borrows
-        // from the next interval to keep the average rate bounded.
-        self.phase = (self.phase - VISUAL_STAGE_MIN_INTERVAL).min(VISUAL_STAGE_MIN_INTERVAL);
+        self.elapsed += dt;
+        self.samples += 1;
+        self.interval_sum += dt;
+        if self.stride == 0 || self.samples == 24 {
+            let hz = f32::from(self.samples) / self.interval_sum;
+            // Prefer a whole divisor near 60 Hz, keeping 75/90 Hz at
+            // native cadence. Hold the divisor near its switching point.
+            let mut stride = self.stride.max(1);
+            while stride < 8 && hz >= STAGE_TARGET_HZ * f32::from(stride + 1) - 4.0 {
+                stride += 1;
+            }
+            while stride > 1 && hz < STAGE_TARGET_HZ * f32::from(stride) - 10.0 {
+                stride -= 1;
+            }
+            self.stride = stride;
+            self.samples = 0;
+            self.interval_sum = 0.;
+        }
+        self.phase += 1;
+        if self.phase < self.stride && self.elapsed < 0.032 {
+            return None;
+        }
+        self.phase = 0;
         Some(std::mem::take(&mut self.elapsed))
     }
 }
@@ -261,12 +284,26 @@ mod tests {
 
     #[test]
     fn visual_stage_gate_preserves_elapsed_time_at_different_refresh_rates() {
-        for hz in [60_u16, 90, 120, 144, 165] {
+        for (hz, stride) in [
+            (30_u16, 1),
+            (60, 1),
+            (75, 1),
+            (90, 1),
+            (120, 2),
+            (144, 2),
+            (165, 2),
+            (240, 4),
+        ] {
             let mut clock = StageClock::default();
             let ticks = (0..10 * hz)
                 .filter_map(|_| clock.advance(1.0 / f32::from(hz)))
                 .collect::<Vec<_>>();
-            assert_eq!(ticks.len(), 600, "{hz} Hz");
+            assert_eq!(ticks.len(), usize::from(hz * 10 / stride), "{hz} Hz");
+            assert!(
+                ticks
+                    .iter()
+                    .all(|dt| (dt - f32::from(stride) / f32::from(hz)).abs() < 1e-5)
+            );
             assert!((ticks.iter().sum::<f32>() - 10.0).abs() < 0.001, "{hz} Hz");
         }
     }

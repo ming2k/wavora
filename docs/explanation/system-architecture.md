@@ -2,7 +2,7 @@
 
 Wavora separates user interaction, audio decoding, library indexing,
 persistence, and GPU rendering across Rust channels and the Optics desktop
-stack so that slow I/O and audio work never block the interface. The
+stack. Playback history and lyric reads run off the host thread. The
 application coordinates subsystems through typed commands, batched pages, and
 small immutable snapshots rather than shared mutable locks.
 
@@ -13,9 +13,10 @@ For exact crate responsibilities and dependency edges, see the
 
 The interface runs on the Optics host thread. It owns headless `App` state
 (`wavora-app`), builds the `optics-ui` tree (`wavora-ui`), and dispatches
-commands to dedicated audio, library/watcher, and artwork workers. Workers
-return events and observations that `App::tick` absorbs in bounded per-frame
-passes.
+commands to dedicated workers. An ordered worker writes history and loads
+sidecars. The app resolves history against current track metadata and ignores
+lyrics for superseded requests. `App::tick` batches scan observations by
+session boundary.
 
 ```text
 user input ──> App state (wavora-app) ──> audio worker ──> stretcher & DSP ──> GStreamer output
@@ -37,9 +38,9 @@ decoders or filesystem walks, the audio worker does not touch UI or
 
 ## Playback, Time-Stretching, DSP, and Analysis
 
-The audio worker decodes audio internally with Symphonia into interleaved
-floating-point PCM so supported formats never depend on system GStreamer codec
-plugins. Decoded PCM passes through the selectable time-stretcher
+The scanner, player and preroll worker share a Symphonia decoder. It uses
+libopus for mono and stereo Ogg Opus and produces interleaved floating-point
+PCM. GStreamer handles output and requires no codec plugins for these files. Decoded PCM passes through the selectable time-stretcher
 (`wavora-media::stretcher`: Music phase vocoder, Speech WSOLA, or Tape
 varispeed; zero-copy passthrough at `1.0×`) and real-time DSP effects chain
 (`wavora-media::dsp`: 15-band equalizer, stereo width, and soft-knee limiter),
@@ -53,7 +54,8 @@ then branches to:
 
 The playback queue stores durable `TrackId` values and playlist entry positions
 rather than raw paths, preserving duplicate playlist occurrences as distinct
-queue slots.
+queue slots. The [continuation protocol](../adr/0017-playback-pipeline.md)
+prepares one successor and commits the queue at its audible boundary.
 
 Synchronized lyrics live outside both the audio stream and catalog: the media
 layer resolves a bounded `.ttml` sidecar beside the audio file and
@@ -65,8 +67,7 @@ layer resolves a bounded `.ttml` sidecar beside the audio file and
 Library indexing combines a cancellable streaming scanner (`ScanScope`) with a
 kernel-driven filesystem watcher (`notify`, 300 ms trailing debounce, zero
 polling when idle). Both emit events drained by `App::tick` into a batched
-`LibraryPage` so catalog reconciliation cost is bounded per frame rather than
-proportional to burst size
+`LibraryPage` to avoid a separate catalog transaction for each observation
 ([ADR-0006](../adr/0006-catalog-commit-boundaries.md)).
 
 Paths, filenames, and embedded tags are treated as mutable observations;
@@ -97,8 +98,8 @@ Wavora's host loop follows **presentation follows visible change**
   crosses a 1-second boundary, or the playhead moves by at least one logical
   pixel; idle frames mark themselves static or skip rendering.
 - On the full-bleed Visual Stage (Lyrics Curtain), `App::tick` publishes a
-  lightweight visual snapshot at a 60 fps ceiling
-  (`VISUAL_STAGE_MIN_INTERVAL`). The `optics-gfx` record callback reads only
+  lightweight visual snapshot every whole number of host frames
+  selected by the [stage clock](../adr/0017-playback-pipeline.md). The `optics-gfx` record callback reads only
   that snapshot without locking `App`.
 
 General-purpose UI mechanics belong to Optics (`optics-ui`, `optics-gfx`,

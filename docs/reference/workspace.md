@@ -50,7 +50,7 @@ The workspace cleanly splits UI presentation and business logic:
 
 | Layer | Responsibility |
 |-------|----------------|
-| `wavora-app` (headless) | The `App` state type, split by concern (`lifecycle`, `frame`, `playback`, `library`, `albums`, `playlists`, `queue`, `lyrics`, `menu`, `page`, `visual`, `toast`, `persist`, `helpers`), configuration schema (`config`), background debounced persistence writer (`persistence`), and abstract action dispatch |
+| `wavora-app` (headless) | The `App` state type, split by concern (`lifecycle`, `frame`, `playback`, `playback_io`, `library`, `albums`, `playlists`, `queue`, `lyrics`, `menu`, `page`, `visual`, `toast`, `persist`, `helpers`), configuration schema (`config`), background debounced persistence writer (`persistence`), and abstract action dispatch |
 | `wavora-ui` (presentation) | Page composition and product widgets (`ui/`: `chrome`, `home`, `recent`, `library`, `albums`, `folders`, `playlists`, `lyrics`, `visuals`, `equalizer`, `settings`, `queue`, `player`, `kit`, `compose`, `menu_ui`, `icons`, `fonts`, `shared`, `stage_compositor`, `style`, `vfx_port`), palette and design tokens (`ui_widgets/`: `theme`, `tokens`), artwork image caches (`artwork`), and Optics window lifecycle runner (`runner`) |
 | `wavora` (launcher) | Minimal binary entry point parsing command-line flags and launching `wavora_ui::run()` |
 
@@ -59,24 +59,29 @@ The workspace cleanly splits UI presentation and business logic:
 | Boundary | Owns | Must not access |
 |----------|------|-----------------|
 | Optics host thread | `optics-ui` UI, input, application state, and command dispatch | Decoder internals and filesystem traversal |
-| Audio worker | Decoder, output pipeline, seek coordination, and audio-feature production | UI, gfx, and application-state locks |
+| Audio worker | Decoder, output pipeline, seek coordination, and audible transition timing | UI, gfx, and application-state locks |
+| Preroll worker | Open and prime one compatible successor | Output device and queue cursor |
+| Playback I/O worker | Ordered history updates on its own SQLite connection and sidecar validation | Queue selection and output timing |
 | Library worker | Streaming traversal, metadata, duration, and PCM-signature observations | UI and gfx |
 | Media catalog | Track identity, availability, playlists, favorites, history, and restart selection | UI layout and audio-output state |
 | gfx record callback | A lightweight visual-state snapshot | Application-state locks and the media layer |
 | Audio analysis | PCM feature frames and transient history | Decoder, GStreamer, and UI types |
 
 The application owns playback queue source and cursor state. `wavora-domain`
-owns deterministic queue transitions, while the audio worker receives only
-transport, seek, playback speed, volume and shutdown commands. Timeline-resetting
-commands (`load`, `seek`) carry a monotonic `timeline_epoch` echoed back on
-`Position` and `EndOfStream` events so the UI discards stale pre-seek events
-while the worker coalesces burst seeks and holds position steady until
-GStreamer's `AsyncDone` settles.
+owns queue transitions. The app reserves a successor without moving the
+cursor. At the audible boundary it checks the reservation and the current
+queue before accepting a `Continued` event. If preparation fails, normal
+end-of-stream processing selects the next track.
+
+Loads, seeks and reservations receive distinct epochs. The app accepts
+position, diagnostics, analysis and end-of-stream events only for the
+active timeline. A seek keeps pending state changes for the same load
+valid. See [ADR-0017](../adr/0017-playback-pipeline.md).
 
 ## Media and Catalog Behavior
 
 - Scans are cancellable and stream results as they become available.
-- Metadata uses the same Symphonia format stack as playback.
+- New tracks reuse one Symphonia probe for metadata and PCM evidence. A rename with matching file identity reuses the cached signatures.
 - Duration comes from the decoded media rather than a filename or extension.
 - PCM signatures are cached and exclude mutable embedded tags.
 - Catalog foreign keys are enabled, playlist ordering is transactional, and

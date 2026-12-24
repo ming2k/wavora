@@ -12,12 +12,12 @@ src/
   cli.rs                  headless `library` and `playlist` CLI dispatcher
   lib.rs                  re-exports for workspace integration tests
 crates/
-  wavora-app              headless App state, config schema, debounced persistence
+  wavora-app              headless App state, ordered playback I/O, config schema, debounced persistence
   wavora-audio-analysis   backend-independent PCM spectrum, pitch, loudness, bands, transients
   wavora-domain           pure domain models: TrackId, PlaybackMode, PlaybackSpeed, TimeStretchMode, AudioEffects, EqualizerPreset, ArtworkThumbnail, LyricsDocument
   wavora-i18n             locale resolution and English / Simplified Chinese copy tables
   wavora-library          SQLite WAL catalog, epoch reconciliation, playlists, favorites, history, artwork_hash references
-  wavora-media            file URIs, Symphonia decode, multi-mode stretcher (Music/Speech/Tape), real-time DSP (dsp.rs), GStreamer output, PipeWire/BlueZ5 latency tracking, scanner, notify watcher, Chromaprint, thumbnails, TTML loader
+  wavora-media            file URIs, Symphonia/libopus decode, queue preroll, multi-mode stretcher (Music/Speech/Tape), real-time DSP (dsp.rs), GStreamer output, PipeWire/BlueZ5 latency tracking, scanner, notify watcher, Chromaprint, thumbnails, TTML loader
   wavora-ui               Optics host loop (runner), CAS disk/GPU artwork cache, page views & product widgets (ui/, ui/kit.rs), theme & design tokens (ui_widgets/)
   wavora-visuals          unified GPU VFX pack runtime (vfx/), built-in Chroma Wave shader, optics-gfx renderer
 tests/
@@ -37,6 +37,7 @@ packaging/
 scripts/
   check-nfr-sync.sh       two-way guard between code constants and docs/reference/nonfunctional.md
   check-packaging-sync.sh guard between SUPPORTED_AUDIO_MIME_TYPES and .desktop MimeType=
+  package-release.sh      checks native dependencies and stages the verified Linux binary
   optics-release-ref.sh   helper script for inspecting Optics git references
 ```
 

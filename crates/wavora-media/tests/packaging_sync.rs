@@ -77,18 +77,34 @@ fn mime_mapping_is_total_over_registered_types() {
 }
 
 #[test]
-fn desktop_mime_registration_lists_no_opus() {
-    // Regression guard for the 2026-08 over-claim: Wavora's decoder stack
-    // (symphonia 0.5.x) has no Opus support, so the desktop integration
-    // must not promise it.
-    let desktop = std::fs::read_to_string(repo_root().join("packaging/com.hihusky.wavora.desktop"))
-        .expect("packaging/com.hihusky.wavora.desktop");
-    let mime_line = desktop
-        .lines()
-        .find_map(|line| line.strip_prefix("MimeType="))
-        .expect("a MimeType= line");
-    assert!(
-        !mime_line.split(';').any(|m| m == "audio/opus"),
-        "audio/opus must not be claimed: no decoder exists for it"
+fn desktop_opus_registration_matches_the_decoder_and_scanner() {
+    // The decoder test decodes this file to EOF, including its last partial packet.
+    let path = repo_root().join("crates/wavora-media/tests/fixtures/silence.opus");
+    assert!(path.is_file() && wavora_media::is_supported_audio(&path));
+    assert_eq!(
+        wavora_media::mime_type_for_extension("opus"),
+        Some("audio/opus")
     );
+}
+
+#[test]
+fn format_reference_lists_the_registered_extensions_and_mimes() {
+    let reference = std::fs::read_to_string(repo_root().join("docs/reference/nonfunctional.md"))
+        .expect("format reference");
+    for (name, values) in [
+        (
+            "SUPPORTED_AUDIO_EXTENSIONS",
+            wavora_media::SUPPORTED_AUDIO_EXTENSIONS,
+        ),
+        (
+            "SUPPORTED_AUDIO_MIME_TYPES",
+            wavora_media::SUPPORTED_AUDIO_MIME_TYPES,
+        ),
+    ] {
+        let row = format!("| `{name}` | `{values:?}` |");
+        assert!(
+            reference.lines().any(|line| line.starts_with(&row)),
+            "missing {row}"
+        );
+    }
 }

@@ -19,7 +19,17 @@ fi
 
 excluded=
 
-if ! git diff --cached --quiet -- Cargo.lock; then
+# Inspect the index. An independently resolved release lockfile can be
+# staged even while the working tree uses sibling Optics sources.
+has_pinned_optics() {
+    git show :Cargo.lock | awk '
+        /^name = "optics-/ { packages++ }
+        /^source = "git\+https:\/\/github[.]com\/ming2k\/optics[?]tag=/ { pinned++ }
+        END { exit !(packages > 0 && pinned == packages) }
+    '
+}
+
+if ! git diff --cached --quiet -- Cargo.lock && ! has_pinned_optics; then
     git restore --staged -- Cargo.lock
     excluded="Cargo.lock"
 fi
@@ -36,5 +46,5 @@ fi
 if [ -n "$excluded" ]; then
     printf '%s\n' \
         "Local Optics mode: excluded $excluded from this commit." \
-        "Disable $config_path before committing the canonical lockfile."
+        "Resolve the release lockfile without local Optics patches."
 fi
