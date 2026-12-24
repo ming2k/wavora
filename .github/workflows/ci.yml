@@ -116,7 +116,7 @@ jobs:
           SOURCE_REF: ${{ inputs.source_ref }}
         run: scripts/package-release.sh "${SOURCE_REF#refs/tags/}"
 
-      - name: Upload release archive
+      - name: Upload executable, desktop archive and checksums
         if: inputs.source_ref != ''
         uses: actions/upload-artifact@v4
         with:

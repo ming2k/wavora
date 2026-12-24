@@ -19,7 +19,17 @@ https://github.com/user-attachments/assets/ef64b155-e253-45b8-aa9d-d9e8a723a622
 
 ## Download
 
-Prebuilt binaries are on the [Releases](https://github.com/ming2k/wavora/releases) page.
+[Download the Linux x86-64 executable](https://github.com/ming2k/wavora/releases/latest/download/wavora-x86_64-linux)
+and its [SHA-256 checksum](https://github.com/ming2k/wavora/releases/latest/download/wavora-x86_64-linux.sha256).
+Run these commands in the download directory.
+
+```bash
+sha256sum -c wavora-x86_64-linux.sha256
+chmod +x wavora-x86_64-linux
+./wavora-x86_64-linux
+```
+
+For desktop integration, download the tarball from [Releases](https://github.com/ming2k/wavora/releases).
 Each tarball statically links Optics and ships the binary, desktop entry,
 icon, and AppStream metadata. To install one (unpack and run inside the
 extracted directory):

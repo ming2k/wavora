@@ -7,7 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.0.16] - 2026-12-24
+## [0.0.17] - 2026-12-24
+
+### Added
+
+- Download the Linux x86-64 executable directly from GitHub Releases.
+  The executable and desktop archive each have a SHA-256 checksum.
+
+### Fixed
+
+- Keep the preamp and stereo-width sliders aligned when Latin and CJK
+  fallback fonts have different line heights.
+- Install Noto CJK fonts on CI runners for Chinese text rendering tests.
+
+This release includes the changes below from the untagged 0.0.16 build.
+
+## [0.0.16] - 2026-12-24 (unreleased)
 
 ### Added
 
@@ -295,8 +310,9 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.16...HEAD
-[0.0.16]: https://github.com/ming2k/wavora/releases/tag/v0.0.16
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.17...HEAD
+[0.0.17]: https://github.com/ming2k/wavora/releases/tag/v0.0.17
+[0.0.16]: https://github.com/ming2k/wavora/commit/f79ab53fc01a11379caeeb0713d60d9c7fba68ec
 [0.0.15]: https://github.com/ming2k/wavora/releases/tag/v0.0.15
 [0.0.14]: https://github.com/ming2k/wavora/releases/tag/v0.0.14
 [0.0.13]: https://github.com/ming2k/wavora/releases/tag/v0.0.13

@@ -53,8 +53,8 @@ cargo build --workspace --release --locked
 scripts/package-release.sh
 ```
 
-The packaging script checks dynamic dependencies and writes a tarball and
-SHA-256 file under `target/stage/`. Pass a tag such as `v0.0.16` to check
+The packaging script checks ELF dependencies and writes the executable,
+desktop archive and their SHA-256 files under `target/stage/`. Pass a tag such as `v0.0.17` to check
 it against the binary version. CI publishes the same archive after verification.
 On a Wayland desktop, verify playback, seek, pause, timed lyrics, fullscreen
 transitions and GPU effects. Set `WAVORA_VFX_DIR` to a pack collection

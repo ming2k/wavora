@@ -19,7 +19,15 @@ https://github.com/user-attachments/assets/ef64b155-e253-45b8-aa9d-d9e8a723a622
 
 ## 下载
 
-预编译二进制发布在 [Releases](https://github.com/ming2k/wavora/releases) 页面。
+下载 [Linux x86-64 可执行文件](https://github.com/ming2k/wavora/releases/latest/download/wavora-x86_64-linux)和 [SHA-256 校验文件](https://github.com/ming2k/wavora/releases/latest/download/wavora-x86_64-linux.sha256)，在下载目录执行以下命令。
+
+```bash
+sha256sum -c wavora-x86_64-linux.sha256
+chmod +x wavora-x86_64-linux
+./wavora-x86_64-linux
+```
+
+如需桌面集成，请从 [Releases](https://github.com/ming2k/wavora/releases) 下载压缩包。
 每个压缩包静态链接 Optics，附带二进制、桌面入口、图标和 AppStream 元数据。
 安装方式（解压后进入目录执行）：
 
