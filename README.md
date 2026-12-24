@@ -6,77 +6,22 @@
 [![Release](https://github.com/ming2k/wavora/actions/workflows/release.yml/badge.svg)](https://github.com/ming2k/wavora/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A local-first, visually immersive music player. Native Wayland + Vulkan UI
-rendered through the [Optics](https://github.com/ming2k/optics) graphics
-stack, with on-device audio decoding and an audio-reactive visual stage.
+Wavora is a local-only music player for **Linux** with native **Wayland** support. It works offline and keeps your library, playlists and listening history on your device.
 
-Scripts and AI agents can [query the local library and create playlists](docs/how-to/playlists.md#creating-playlists-with-an-agent) with `wavora playlist import --stdin`.
+## Features
 
-## Demo
+- **Extensible visual effects (VFX)** — Visuals respond to the music’s frequency spectrum and loudness in real time. Tune the built-in Chroma Wave effect or [import custom packs](docs/reference/visuals.md#installing-packs) (`.wvfx` or `.zip`) in **Settings → VFX**.
+- **Audio effects (SFX)** — Choose a preset or adjust individual bands with the [15-band equalizer (EQ)](docs/reference/configuration.md#equalizer). Set preamp gain and stereo width, or enable peak limiting.
+- **Synchronized lyrics** — Follow syllable-by-syllable highlighting, backing vocals and translations from [TTML files](docs/reference/lyrics-format.md).
+- **Library** — Wavora watches local folders and keeps playlists and listening history intact when you move or rename files. [Import and export playlists](docs/how-to/playlists.md) in M3U8 or JSON.
+- **Playback** — Change speed from 0.5× to 2× without changing pitch. Play FLAC, MP3, WAV, AAC, M4A (AAC or ALAC), Ogg Vorbis and Ogg Opus.
 
-<!-- Uploaded via GitHub issue comment to obtain a user-attachments URL; placed on its own line for automatic video embedding -->
-https://github.com/user-attachments/assets/ef64b155-e253-45b8-aa9d-d9e8a723a622
+## Download and run
 
-## Download
-
-Download the **Linux x86-64** archive (`wavora-v…-x86_64-linux.tar.gz`)
-and its `.sha256` file from the [latest release](https://github.com/ming2k/wavora/releases/latest).
-In a directory containing just this release, verify, extract and run Wavora.
+Download the **Linux x86-64** archive (`.tar.gz`) from the [latest release](https://github.com/ming2k/wavora/releases/latest). Extract it and run `./bin/wavora` from the extracted directory. To scan a music folder on startup, pass its path as an argument.
 
 ```bash
-sha256sum -c wavora-v*-x86_64-linux.tar.gz.sha256 &&
-  tar -xzf wavora-v*-x86_64-linux.tar.gz &&
-  ./wavora-v*-x86_64-linux/bin/wavora
+./bin/wavora ~/Music
 ```
 
-For desktop integration, run these commands from the extracted directory.
-
-```bash
-PREFIX=${PREFIX:-$HOME/.local}
-install -Dm755 bin/wavora "$PREFIX/bin/wavora"
-install -Dm644 share/applications/com.hihusky.wavora.desktop \
-    "$PREFIX/share/applications/com.hihusky.wavora.desktop"
-install -Dm644 share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg \
-    "$PREFIX/share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg"
-for size in 16 24 32 48 64 128 256; do
-    install -Dm644 "share/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png" \
-        "$PREFIX/share/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png"
-done
-install -Dm644 share/metainfo/com.hihusky.wavora.metainfo.xml \
-    "$PREFIX/share/metainfo/com.hihusky.wavora.metainfo.xml"
-```
-
-Override `PREFIX` for a system install (e.g. `PREFIX=/usr/local sudo -E`).
-System libopus/Vulkan/Wayland/GStreamer 1.20+ are still required at runtime.
-
-## Build
-
-Requires Rust ≥ 1.92, GCC 15+ (or Clang 19+), Meson ≥ 1.8, Ninja, libclang, Slang (`slangc`), Vulkan 1.3, Wayland, libopus, and GStreamer 1.20+.
-
-```bash
-git clone https://github.com/ming2k/wavora.git
-cd wavora
-cargo build --release --locked
-```
-
-Contributors building from a source checkout: see
-[Development Setup](docs/dev/setup.md) for the `cargo run` iteration
-workflow.
-
-## Run
-
-```bash
-cargo run --release -- ~/Music
-cargo run --release -- --visuals
-```
-
-See the [CLI Reference](docs/reference/cli.md) for all flags and arguments.
-
-## Documentation
-
-[Full documentation](docs/index.md) covers architecture, configuration,
-visuals, lyrics, and track identity.
-
-## License
-
-[MIT](LICENSE)
+[Installation guide](docs/how-to/build-and-run.md#install-a-release-tarball) · [Keyboard shortcuts](docs/tutorials/01-getting-started.md#2-play-a-track-and-control-playback) · [CLI reference](docs/reference/cli.md) · [Documentation](docs/index.md)

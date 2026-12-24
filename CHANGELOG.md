@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.19] - 2026-12-24
+
+### Changed
+
+- Simplified the English and Chinese READMEs with a feature overview,
+  a quick start for the Linux archive and links to installation, keyboard
+  shortcuts and CLI documentation.
+
 ## [0.0.18] - 2026-12-24
 
 ### Changed
@@ -327,7 +335,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.18...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.19...HEAD
+[0.0.19]: https://github.com/ming2k/wavora/releases/tag/v0.0.19
 [0.0.18]: https://github.com/ming2k/wavora/releases/tag/v0.0.18
 [0.0.17]: https://github.com/ming2k/wavora/releases/tag/v0.0.17
 [0.0.16]: https://github.com/ming2k/wavora/commit/f79ab53fc01a11379caeeb0713d60d9c7fba68ec
