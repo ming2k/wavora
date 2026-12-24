@@ -64,10 +64,13 @@ install -Dm644 assets/fonts/cormorant-garamond/OFL.txt \
 
 stage=${WAVORA_STAGE_DIR:-target/stage}
 mkdir -p "$stage"
-# Keep a stable filename for GitHub's /releases/latest/download/ URL.
-executable=wavora-x86_64-linux
-install -m755 "$STAGE_DIR/bin/wavora" "$stage/$executable"
-tar -C "$root" --owner=0 --group=0 --sort=name -czf "$stage/$name.tar.gz" "$name"
-cd "$stage"
-sha256sum "$executable" > "$executable.sha256"
-sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+archive="$name.tar.gz"
+tar -C "$root" --owner=0 --group=0 --sort=name -czf "$stage/$archive" "$name"
+
+# Test the installed payload, including the executable bit stored in the tarball.
+mkdir "$root/check"
+tar -C "$root/check" -xzf "$stage/$archive"
+unpacked="$root/check/$name/bin/wavora"
+cmp "$binary" "$unpacked"
+test "$("$unpacked" --version)" = "wavora $version"
+(cd "$stage" && sha256sum "$archive" > "$archive.sha256")

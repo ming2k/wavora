@@ -32,7 +32,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: wavora-x86_64-linux
+          name: wavora-linux-release
           path: stage/
 
       - name: Verify downloaded release files
@@ -41,24 +41,31 @@ jobs:
         working-directory: stage
         run: |
           set -euo pipefail
-          name="wavora-$TAG-x86_64-linux"
-          sha256sum -c wavora-x86_64-linux.sha256 "$name.tar.gz.sha256"
-          tar -xOf "$name.tar.gz" "$name/bin/wavora" | cmp - wavora-x86_64-linux
+          archive="wavora-$TAG-x86_64-linux.tar.gz"
+          shopt -s nullglob dotglob
+          files=(*)
+          if (( ${#files[@]} != 2 )) || [[ ! -f "$archive" || ! -f "$archive.sha256" ]]; then
+            echo "Expected only $archive and its checksum" >&2
+            exit 1
+          fi
+          sha256sum "$archive" | cmp - "$archive.sha256"
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           body: |
-            Download **wavora-x86_64-linux** to run Wavora directly on Linux x86-64.
-            Run `chmod +x wavora-x86_64-linux` and then `./wavora-x86_64-linux`.
-            The desktop archive also includes the launcher, icons and AppStream metadata.
+            Download **wavora-${{ inputs.tag || github.ref_name }}-x86_64-linux.tar.gz** and its **.sha256** file into the same directory.
 
+            ```bash
+            name=wavora-${{ inputs.tag || github.ref_name }}-x86_64-linux
+            sha256sum -c "$name.tar.gz.sha256" && tar -xzf "$name.tar.gz" && "./$name/bin/wavora"
+            ```
+
+            The archive includes the executable, desktop entry, icons, AppStream metadata and licenses.
             Requires Wayland, Vulkan 1.3, libopus and GStreamer 1.20+ with an audio sink.
             Optics is linked statically. See the [changelog](https://github.com/ming2k/wavora/blob/${{ inputs.tag || github.ref_name }}/CHANGELOG.md).
           files: |
-            stage/wavora-x86_64-linux
-            stage/wavora-x86_64-linux.sha256
             stage/wavora-${{ inputs.tag || github.ref_name }}-x86_64-linux.tar.gz
             stage/wavora-${{ inputs.tag || github.ref_name }}-x86_64-linux.tar.gz.sha256
           generate_release_notes: true

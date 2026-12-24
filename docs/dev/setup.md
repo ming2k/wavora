@@ -53,9 +53,12 @@ cargo build --workspace --release --locked
 scripts/package-release.sh
 ```
 
-The packaging script checks ELF dependencies and writes the executable,
-desktop archive and their SHA-256 files under `target/stage/`. Pass a tag such as `v0.0.17` to check
-it against the binary version. CI publishes the same archive after verification.
+The packaging script checks ELF dependencies, extracts the archive and runs
+the packaged executable with `--version`. It writes a versioned desktop
+archive and matching SHA-256 file under `target/stage/`. Pass a release tag
+to check it against the binary version. The release job rejects extra files
+and verifies the downloaded archive before publishing.
+
 On a Wayland desktop, verify playback, seek, pause, timed lyrics, fullscreen
 transitions and GPU effects. Set `WAVORA_VFX_DIR` to a pack collection
 before testing to include its shaders in the compilation checks.

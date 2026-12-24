@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.18] - 2026-12-24
+
+### Changed
+
+- Linux x86-64 releases now provide one desktop archive and its SHA-256
+  checksum. Extract the archive and run `bin/wavora` directly. Desktop
+  integration files and licenses are included.
+- The release job verifies that the packaged executable matches the build,
+  runs it from the extracted archive and rejects unexpected release files.
+
+### Removed
+
+- The separate executable and its checksum are no longer published.
+  Update scripts using `releases/latest/download/wavora-x86_64-linux` to
+  fetch the versioned archive. The [v0.0.17 assets](https://github.com/ming2k/wavora/releases/tag/v0.0.17)
+  remain available at their version-specific URLs.
+
 ## [0.0.17] - 2026-12-24
 
 ### Added
@@ -310,7 +327,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.17...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.18...HEAD
+[0.0.18]: https://github.com/ming2k/wavora/releases/tag/v0.0.18
 [0.0.17]: https://github.com/ming2k/wavora/releases/tag/v0.0.17
 [0.0.16]: https://github.com/ming2k/wavora/commit/f79ab53fc01a11379caeeb0713d60d9c7fba68ec
 [0.0.15]: https://github.com/ming2k/wavora/releases/tag/v0.0.15

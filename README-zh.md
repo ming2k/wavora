@@ -19,20 +19,17 @@ https://github.com/user-attachments/assets/ef64b155-e253-45b8-aa9d-d9e8a723a622
 
 ## 下载
 
-下载 [Linux x86-64 可执行文件](https://github.com/ming2k/wavora/releases/latest/download/wavora-x86_64-linux)和 [SHA-256 校验文件](https://github.com/ming2k/wavora/releases/latest/download/wavora-x86_64-linux.sha256)，在下载目录执行以下命令。
+从[最新发行版](https://github.com/ming2k/wavora/releases/latest)下载 **Linux x86-64** 安装包（`wavora-v…-x86_64-linux.tar.gz`）及同名的 `.sha256` 校验文件。将这两个文件放在单独的目录中，在该目录下校验、解压并运行。
 
 ```bash
-sha256sum -c wavora-x86_64-linux.sha256
-chmod +x wavora-x86_64-linux
-./wavora-x86_64-linux
+sha256sum -c wavora-v*-x86_64-linux.tar.gz.sha256 &&
+  tar -xzf wavora-v*-x86_64-linux.tar.gz &&
+  ./wavora-v*-x86_64-linux/bin/wavora
 ```
 
-如需桌面集成，请从 [Releases](https://github.com/ming2k/wavora/releases) 下载压缩包。
-每个压缩包静态链接 Optics，附带二进制、桌面入口、图标和 AppStream 元数据。
-安装方式（解压后进入目录执行）：
+如需桌面集成，请进入解压后的目录执行以下命令。
 
 ```bash
-# 解压压缩包后，在其根目录内执行：
 PREFIX=${PREFIX:-$HOME/.local}
 install -Dm755 bin/wavora "$PREFIX/bin/wavora"
 install -Dm644 share/applications/com.hihusky.wavora.desktop \

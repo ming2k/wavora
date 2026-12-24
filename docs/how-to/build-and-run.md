@@ -6,13 +6,22 @@ install layout.
 
 ## Install a Release Tarball
 
-Download the latest archive from the
-[Releases](https://github.com/ming2k/wavora/releases) page. Release tarballs
-statically link the Optics graphics libraries; system libopus, Vulkan 1.3, Wayland, and
-GStreamer 1.20+ runtime libraries are still required.
+Download the Linux x86-64 `.tar.gz` archive and its matching `.sha256`
+file from the [latest release](https://github.com/ming2k/wavora/releases/latest).
+The archive includes statically linked Optics. The system must provide
+libopus, Vulkan 1.3, Wayland and GStreamer 1.20+ with an audio sink.
 
-Unpack the tarball and run the install commands from inside the extracted
-directory:
+Run these commands in a directory containing only this release. The executable
+retains its permissions when extracted. Run `./bin/wavora` from the extracted
+directory to start the player without installing it.
+
+```bash
+sha256sum -c wavora-v*-x86_64-linux.tar.gz.sha256 &&
+  tar -xzf wavora-v*-x86_64-linux.tar.gz &&
+  cd wavora-v*-x86_64-linux
+```
+
+For desktop integration, run the following from the extracted directory.
 
 ```bash
 PREFIX=${PREFIX:-$HOME/.local}
