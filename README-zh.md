@@ -24,4 +24,6 @@ Wavora 是一款面向 **Linux** 的纯本地音乐播放器，原生支持 **Wa
 ./bin/wavora ~/Music
 ```
 
-[安装指南](docs/how-to/build-and-run.md#install-a-release-tarball) · [键盘快捷键](docs/tutorials/01-getting-started.md#2-play-a-track-and-control-playback) · [命令行参考](docs/reference/cli.md) · [完整文档](docs/index.md)
+## 许可证
+
+[MIT](LICENSE)

@@ -1,7 +1,10 @@
 # ADR-0017 Playback, queue transitions and presentation timing
 
-Accepted on 2026-12-24. Updates the scheduling and buffering decisions
-in ADR-0007 and ADR-0013. Retains the audible clock from ADR-0014.
+Accepted on 2026-12-24. Retains the audible clock from ADR-0014.
+
+Amends: [ADR-0007](0007-presentation-follows-visible-change.md) for stage scheduling
+and [ADR-0013](0013-unified-av-sync-and-zero-hitch-vfx-lyrics.md) for buffering
+and position reports.
 
 ## Decisions
 
@@ -15,6 +18,20 @@ in ADR-0007 and ADR-0013. Retains the audible clock from ADR-0014.
 | Uneven high-refresh motion | The stage chooses a whole divisor of measured host cadence and integrates elapsed time. | Some displays render more than 60 updates per second. The app cannot guarantee a physical refresh rate. |
 | Container support | Scan, playback and prefetch use the same decoder. Symphonia handles ALAC and the libopus adapter supports mono/stereo Ogg Opus. Multichannel PCM carries a channel mask to GStreamer. | The sink and system mixer determine the final speaker layout. |
 | Output visibility | Settings → SFX displays the source, estimated container bitrate, negotiated sink PCM and counters. | Container bitrate includes tags. System mixing, hardware resampling and bit-perfect playback cannot be inferred from sink caps. |
+
+## Playback timing and control sounds
+
+The worker measures position reports and startup stalls with a monotonic
+clock. A playhead held at zero for five seconds of playback triggers an
+output error. Pausing, loading, seeking or crossing a track boundary resets
+the observation window. The [timing constants](../reference/nonfunctional.md#constant-anchors)
+also apply when user commands wake the worker early.
+
+The app checks the user's sound preferences. The media worker checks the
+current playback state and output backend before playing a sample on a
+separate stream. It keeps only the last eligible request in a command batch.
+Feedback failures leave the music pipeline running. See
+[adjustment sounds](../reference/configuration.md#adjustment-sounds).
 
 ## Transition invariants
 

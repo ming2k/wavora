@@ -2709,6 +2709,31 @@ fn sfx_test_app() -> (tempfile::TempDir, App) {
 }
 
 #[test]
+fn adjustment_sound_policy_respects_playback_mute_and_preference() {
+    use wavora_app::SoundKind::{Fader, Volume};
+    use wavora_domain::PlaybackState;
+    let (_sandbox, mut app) = sfx_test_app();
+    for kind in [Volume, Fader] {
+        assert!(app.can_preview_sound(kind));
+        for state in [PlaybackState::Playing, PlaybackState::Buffering] {
+            app.playback_state = state;
+            assert_eq!(
+                app.can_preview_sound(kind),
+                kind == Volume && state == PlaybackState::Playing
+            );
+        }
+        app.playback_state = PlaybackState::Paused;
+        assert!(app.can_preview_sound(kind));
+        app.toggle_mute();
+        assert!(!app.can_preview_sound(kind));
+        app.toggle_mute();
+        assert!(app.can_preview_sound(kind));
+        app.set_sound_enabled(kind, false);
+        assert!(!app.can_preview_sound(kind));
+    }
+}
+
+#[test]
 fn sfx_settings_renders_cleanly_across_column_breakpoint() {
     use wavora_domain::EqualizerPreset;
     let (_sandbox, mut app) = sfx_test_app();
@@ -2835,6 +2860,11 @@ fn sfx_settings_readouts_switch_and_choices_update_their_own_parameters() {
         (Checkbox, "Limiter"),
         (Button, "1.5×"),
         (Button, "Tape"),
+        (Checkbox, "Volume preview"),
+        (
+            Checkbox,
+            "EQ and stereo width faders when paused or stopped",
+        ),
     ] {
         let rect = render(&idle)
             .accessibility_nodes()
@@ -2854,6 +2884,8 @@ fn sfx_settings_readouts_switch_and_choices_update_their_own_parameters() {
         release.set_mouse_released(MouseButton::Left, true);
         render(&release);
     }
+    assert!(!app.sound_enabled(wavora_app::SoundKind::Volume));
+    assert!(!app.sound_enabled(wavora_app::SoundKind::Fader));
     assert!(app.audio_effects.equalizer.preamp_db.abs() < f32::EPSILON);
     assert!(app.audio_effects.is_stereo_width_neutral());
     assert!(!app.audio_effects.limiter);

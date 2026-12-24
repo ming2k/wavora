@@ -5,6 +5,10 @@
 - **Scope**: `domain/wavora-domain`, `media/wavora-media`, `app/wavora-app`, `visuals/wavora-visuals`, `ui/wavora-ui`
 - **Extends**: ADR-0010, ADR-0011
 
+Amended by: [ADR-0017](0017-playback-pipeline.md) for buffering and timing.
+The worker now measures the 32 ms position interval with a monotonic clock.
+The two-tick cadence below describes the original implementation.
+
 ## Context
 
 End-to-end profiling and architectural review of Wavora's playback, SFX (`DspChain`), audio analysis (`wavora-audio-analysis`), and GPU VFX / timed lyrics pipelines revealed four compounding sources of perceived audio-visual lag ("half a beat behind"):

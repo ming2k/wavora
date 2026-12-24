@@ -16,6 +16,11 @@ negative_knowledge: true
 
 ---
 
+Amended by: [ADR-0017](0017-playback-pipeline.md) for stage cadence.
+The original 30 fps gate below is historical. `StageClock` now targets
+60 Hz using whole host frames. See the [performance reference](../reference/nonfunctional.md#performance)
+for measured intervals and the current logging format.
+
 ## Context and Problem Statement
 
 In an earlier presentation loop, an active audio transport (`Playing`)
@@ -77,7 +82,7 @@ timeline playhead.
   presents occur only on visible state change, quantized transport ticks
   (1 s text or ≥ 1 logical-pixel playhead movement), or a 30 fps Visual Stage
   tick. Enforced by `FrameSignals::decision()` and `App::update_transport_advance`
-  unit tests in `crates/wavora-app/src/app/frame.rs`.
+  unit tests in `crates/wavora-app/src/app/`.
 
 ## Consequences
 
@@ -113,6 +118,6 @@ timeline playhead.
 ## Verification
 
 - `cargo nextest run -p wavora-app --lib` (frame decision and quantized
-  transport advance tests in `crates/wavora-app/src/app/frame.rs`)
-- `bash scripts/check-nfr-sync.sh` (verifies `VISUAL_STAGE_MIN_INTERVAL`)
+  transport advance tests in `crates/wavora-app/src/app/`)
+- `bash scripts/check-nfr-sync.sh` (verifies `STAGE_TARGET_HZ`)
 - Interactive check: `WAVORA_LOG_PRESENTS=1 cargo run -- ~/Music`

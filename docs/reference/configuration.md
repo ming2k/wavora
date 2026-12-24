@@ -33,6 +33,8 @@ history, and session recovery are keyed on durable track identities.
 | `library_roots` | `PathBuf[]` | `[]` | Scanned music directories (seeded once from `XDG_MUSIC_DIR` on first launch) |
 | `default_music_root_seeded` | `bool` | `false` | Records whether first-launch default music directory discovery has run |
 | `volume` | `f32` | `0.72` | Range `0.0`–`1.0` |
+| `volume_preview` | `bool` | `true` | Play a short reference sound at the adjusted volume |
+| `fader_preview` | `bool` | `true` | Play a tick when adjusting EQ bands, preamp or stereo width |
 | `playback_mode` | `enum` | `sequential` | `sequential` \| `repeat-one` \| `shuffle` |
 | `language` | `enum` | `system` | `system` \| `english` \| `simplified-chinese` |
 | `playlist_display` | `enum` | `list` | `list` \| `covers` |
@@ -78,6 +80,14 @@ variables in priority order: `LC_ALL`, `LC_MESSAGES`, `LANGUAGE`, and `LANG`.
 
 The default is `list`. Changing the selector in the interface updates the
 preference automatically.
+
+## Adjustment sounds
+
+While paused or stopped, both previews follow the player volume. Faders
+use a distinct tick at neutral (0 dB or 100% stereo width). During playback,
+only the volume preview can play, and only with a shared PipeWire or PulseAudio
+output. Both previews stay silent while muted or buffering. Buttons, including
+mute and unmute, are silent.
 
 ## Equalizer
 

@@ -82,9 +82,10 @@ the only thing that kept them aligned, and it failed exactly as expected.
   `docs/explanation/nonfunctional-design.md` and is not mechanically
   checked — explanation may age, but it cannot silently contradict the
   reference page because the page's numbers are anchored.
-- `scripts/check-nfr-sync.sh` anchors on `file|constant|value` triplets;
-  renaming a constant or moving it between crates requires updating the
-  script's anchor list in the same commit (the failure mode is loud).
+- `scripts/check-nfr-sync.sh` reads each value from a required `file|constant` pair.
+  The reference row must match the value and path exactly.
+  Renaming a constant or moving it between crates requires updating the
+  script's anchor list in the same commit.
 - The guards run compile-free in a dedicated CI job (`sync-guards`) ahead
   of the Rust build, so drift is caught in seconds, not after an Optics
   build.

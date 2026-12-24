@@ -10,6 +10,9 @@ Download the Linux x86-64 `.tar.gz` archive and its matching `.sha256`
 file from the [latest release](https://github.com/ming2k/wavora/releases/latest).
 The archive includes statically linked Optics. The system must provide
 libopus, Vulkan 1.3, Wayland and GStreamer 1.20+ with an audio sink.
+For Compose key sequences, install your distribution's XKB Compose tables.
+If startup logs `XKB-679`, check for the locale data under
+`/usr/share/X11/locale/` or configure `XCOMPOSEFILE` for your locale.
 
 Run these commands in a directory containing only this release. The executable
 retains its permissions when extracted. Run `./bin/wavora` from the extracted
@@ -36,10 +39,14 @@ for size in 16 24 32 48 64 128 256; do
 done
 install -Dm644 share/metainfo/com.hihusky.wavora.metainfo.xml \
     "$PREFIX/share/metainfo/com.hihusky.wavora.metainfo.xml"
+install -Dm644 LICENSE "$PREFIX/share/licenses/wavora/LICENSE"
+install -Dm644 share/licenses/wavora/cormorant-garamond/OFL.txt \
+    "$PREFIX/share/licenses/wavora/cormorant-garamond/OFL.txt"
 ```
 
-For a system-wide installation, override `PREFIX` (for example
-`PREFIX=/usr/local sudo -E`).
+Ensure `$PREFIX/bin` is on the desktop session's `PATH` so the launcher
+can find Wavora. For a system-wide installation, set `PREFIX=/usr/local`
+before running the block with write access to that directory.
 
 ## Build from Source
 

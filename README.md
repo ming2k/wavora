@@ -24,4 +24,6 @@ Download the **Linux x86-64** archive (`.tar.gz`) from the [latest release](http
 ./bin/wavora ~/Music
 ```
 
-[Installation guide](docs/how-to/build-and-run.md#install-a-release-tarball) · [Keyboard shortcuts](docs/tutorials/01-getting-started.md#2-play-a-track-and-control-playback) · [CLI reference](docs/reference/cli.md) · [Documentation](docs/index.md)
+## License
+
+[MIT](LICENSE)

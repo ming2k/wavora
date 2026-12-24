@@ -42,10 +42,6 @@ pub enum AppearancePreference {
     Dark,
 }
 
-fn scan_policy_startup() -> ScanPolicy {
-    ScanPolicy::Startup
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -56,17 +52,16 @@ pub struct AppConfig {
     /// removing all library roots in Settings is respected across restarts.
     pub default_music_root_seeded: bool,
     pub volume: f32,
+    pub volume_preview: bool,
+    pub fader_preview: bool,
     pub playback_mode: PlaybackMode,
     pub playback_speed: PlaybackSpeed,
-    #[serde(default)]
     pub time_stretch_mode: TimeStretchMode,
-    #[serde(default)]
     pub audio_effects: AudioEffects,
     /// Signed A/V sync offset in milliseconds (`-400..=600`, default `0`).
     /// Positive values compensate for delayed audio output (e.g. Bluetooth
     /// earbuds) by delaying visuals & lyrics; negative values advance visuals.
     pub av_sync_offset_ms: i32,
-    #[serde(default)]
     pub vfx: wavora_visuals::vfx::VfxConfig,
     pub language: LanguagePreference,
     pub playlist_display: PlaylistDisplay,
@@ -80,7 +75,6 @@ pub struct AppConfig {
     /// action in Settings. For users who edit tags or re-encode often, the
     /// decode-heavy reconciliation is better run on demand than on every
     /// launch.
-    #[serde(default = "scan_policy_startup")]
     pub scan_policy: ScanPolicy,
     /// Light, dark, or follow the desktop.
     pub appearance: AppearancePreference,
@@ -93,6 +87,8 @@ impl Default for AppConfig {
             library_roots: Vec::new(),
             default_music_root_seeded: false,
             volume: 0.72,
+            volume_preview: true,
+            fader_preview: true,
             playback_mode: PlaybackMode::Sequential,
             playback_speed: PlaybackSpeed::NORMAL,
             time_stretch_mode: TimeStretchMode::Music,
@@ -431,11 +427,23 @@ mod tests {
     }
 
     #[test]
+    fn missing_sound_settings_default_to_enabled() {
+        let config: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(config.volume_preview);
+        assert!(config.fader_preview);
+
+        let partial: AppConfig = serde_json::from_str(r#"{"volume_preview":false}"#).unwrap();
+        assert!(!partial.volume_preview);
+        assert!(partial.fader_preview);
+    }
+
+    #[test]
     fn round_trips_configuration_atomically() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = PersistenceStore::in_dir(dir.path());
         let config = AppConfig {
             volume: 0.41,
+            fader_preview: false,
             playback_mode: PlaybackMode::Shuffle,
             time_stretch_mode: TimeStretchMode::Tape,
             playlist_display: PlaylistDisplay::Covers,
@@ -447,6 +455,8 @@ mod tests {
 
         assert!(recovered.is_none());
         assert!((loaded.volume - 0.41).abs() < f32::EPSILON);
+        assert!(loaded.volume_preview);
+        assert!(!loaded.fader_preview);
         assert_eq!(loaded.playback_mode, PlaybackMode::Shuffle);
         assert_eq!(loaded.time_stretch_mode, TimeStretchMode::Tape);
         assert_eq!(loaded.playlist_display, PlaylistDisplay::Covers);

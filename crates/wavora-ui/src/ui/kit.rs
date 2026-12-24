@@ -117,9 +117,9 @@ pub(super) fn detent_radius_for_span(span: f32) -> f32 {
     (span * 0.035).max(0.0)
 }
 
-/// Advances a fader's damped visual value toward `target` with weighted
-/// studio-console inertia. Returns `(visual_value, still_animating)`.
-pub(super) fn step_fader_visual(key: &str, target: f32, span: f32) -> (f32, bool) {
+/// Direct manipulation lands on the audible detent immediately. Preset
+/// changes still ease toward their targets.
+pub(super) fn step_fader_visual(key: &str, target: f32, span: f32, direct: bool) -> (f32, bool) {
     let now = Instant::now();
     let eps = (span * 0.0015).max(0.001);
     FADER_VISUAL_STATE.with_borrow_mut(|map| {
@@ -130,9 +130,11 @@ pub(super) fn step_fader_visual(key: &str, target: f32, span: f32) -> (f32, bool
                 .clamp(1.0 / 240.0, 0.05);
             *last = now;
             let prev = *visual;
-            let rate = 1.0 - (-dt * 28.0).exp();
-            *visual += (target - *visual) * rate;
-            if (target - *visual).abs() <= eps {
+            if !direct {
+                let rate = 1.0 - (-dt * 28.0).exp();
+                *visual += (target - *visual) * rate;
+            }
+            if direct || (target - *visual).abs() <= eps {
                 *visual = target;
                 if (prev - target).abs() > f32::EPSILON {
                     mark_frame_dirty();
@@ -1434,7 +1436,8 @@ pub fn slider(
                     changed = (*value - prev_value).abs() > 0.000_1;
                 }
 
-                let (visual_val, is_anim) = step_fader_visual(slider_label, *value, span);
+                let (visual_val, is_anim) =
+                    step_fader_visual(slider_label, *value, span, raw_changed || resp.pressed);
                 animating = is_anim;
 
                 let ratio = ((visual_val - min) / span).clamp(0.0, 1.0);
@@ -1632,7 +1635,8 @@ pub fn vertical_slider(
                     changed = (*value - prev_value).abs() > 0.000_1;
                 }
 
-                let (visual_val, is_anim) = step_fader_visual(slider_label, *value, span);
+                let (visual_val, is_anim) =
+                    step_fader_visual(slider_label, *value, span, raw_changed || resp.pressed);
                 animating = is_anim;
 
                 let ratio = ((visual_val - min) / span).clamp(0.0, 1.0);
@@ -2696,6 +2700,17 @@ mod tests {
         let t2 = t1 + Duration::from_millis(16);
         let (_, _, animating) = spring.update(1, 82.0, 162.0, t2);
         assert!(animating, "selection change should animate spring");
+    }
+
+    #[test]
+    fn direct_fader_input_lands_on_the_detent_immediately() {
+        let key = "##direct-fader-test";
+        step_fader_visual(key, -4.0, 24.0, false);
+        let (value, animating) = step_fader_visual(key, 0.0, 24.0, true);
+        assert!(value.abs() < f32::EPSILON);
+        assert!(!animating);
+        assert!(peek_fader_visual(key, -4.0).abs() < f32::EPSILON);
+        assert!(step_fader_visual(key, 6.0, 24.0, false).1);
     }
 
     #[test]

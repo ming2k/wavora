@@ -3,7 +3,7 @@
 use super::equalizer::{self, EffectsMutation};
 use super::kit::{self, Tone};
 use super::*;
-use wavora_app::AppearancePreference;
+use wavora_app::{AppearancePreference, SoundKind};
 
 pub(super) const PAGE_PAD: f32 = space::XL;
 const _: () = assert!(PAGE_PAD >= crate::ui_widgets::SCROLLBAR_RESERVE);
@@ -292,6 +292,23 @@ fn sfx_settings(
     });
     mutations.apply(app);
     playback_controls(app, frame, content_width, language);
+    kit::card(frame, |frame| {
+        kit::text_strong(
+            frame,
+            text(language, Key::SoundFeedback),
+            type_scale::LABEL,
+            palette().text,
+        );
+        for (kind, key) in [
+            (SoundKind::Volume, Key::VolumePreview),
+            (SoundKind::Fader, Key::FaderPreview),
+        ] {
+            let mut enabled = app.sound_enabled(kind);
+            if frame.switch(text(language, key), &mut enabled) {
+                app.set_sound_enabled(kind, enabled);
+            }
+        }
+    });
     if let Some(stats) = app.playback_diagnostics() {
         signal_path(frame, language, stats);
     }

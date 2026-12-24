@@ -434,12 +434,36 @@ impl App {
         self.mark_persistence_dirty();
     }
 
+    #[must_use]
+    pub fn sound_enabled(&self, kind: SoundKind) -> bool {
+        match kind {
+            SoundKind::Volume => self.config.volume_preview,
+            SoundKind::Fader => self.config.fader_preview,
+        }
+    }
+
+    pub fn set_sound_enabled(&mut self, kind: SoundKind, enabled: bool) {
+        match kind {
+            SoundKind::Volume => self.config.volume_preview = enabled,
+            SoundKind::Fader => self.config.fader_preview = enabled,
+        }
+        self.mark_persistence_dirty();
+    }
+
+    #[must_use]
+    pub fn can_preview_sound(&self, kind: SoundKind) -> bool {
+        self.sound_enabled(kind)
+            && self.volume > 0.001
+            && (!self.playback_state.is_active()
+                || (kind == SoundKind::Volume && self.playback_state.is_playing()))
+    }
+
     pub fn apply_volume_with_feedback(&mut self) {
+        let previous = self.config.volume;
         self.apply_volume();
-        // While a track is loaded, the music itself is immediate level
-        // feedback. Opening a second output pipeline here can pre-empt the
-        // primary stream on exclusive or fallback audio backends.
-        if self.loaded_uri.is_none() {
+        if self.can_preview_sound(SoundKind::Volume)
+            && (previous - self.volume).abs() > f32::EPSILON
+        {
             self.audio.preview_volume(self.volume);
         }
     }
@@ -451,7 +475,7 @@ impl App {
             self.last_audible_volume = self.volume;
             self.volume = 0.0;
         }
-        self.apply_volume_with_feedback();
+        self.apply_volume();
     }
 
     pub fn cycle_playback_mode(&mut self) {
@@ -579,7 +603,7 @@ impl App {
         if let Some(actual) = self.audio_effects.equalizer.bands_db.get(band).copied()
             && prev_gain.is_none_or(|prev| (prev - actual).abs() >= 0.05)
         {
-            self.preview_eq_band_feedback(band, actual);
+            self.preview_fader(actual.abs() < 0.05);
         }
     }
 
@@ -593,11 +617,7 @@ impl App {
         self.set_audio_effects(next);
         let actual = self.audio_effects.equalizer.preamp_db;
         if (prev - actual).abs() >= 0.05 {
-            self.preview_sfx_control_feedback(
-                380.0 * 2.0_f32.powf(actual / 24.0),
-                actual.abs() < 0.05,
-                actual.abs() / 12.0,
-            );
+            self.preview_fader(actual.abs() < 0.05);
         }
     }
 
@@ -612,30 +632,13 @@ impl App {
         self.set_audio_effects(next);
         let actual = self.audio_effects.stereo_width;
         if (prev - actual).abs() >= 0.005 {
-            let neutral = self.audio_effects.is_stereo_width_neutral();
-            self.preview_sfx_control_feedback(
-                440.0 * 2.0_f32.powf((actual - 1.0) * 0.5),
-                neutral,
-                (actual - 1.0).abs(),
-            );
+            self.preview_fader(self.audio_effects.is_stereo_width_neutral());
         }
     }
 
-    fn preview_eq_band_feedback(&self, band: usize, gain_db: f32) {
-        let band_base = 240.0 * 2.0_f32.powf((band as f32) * 0.21);
-        let freq = band_base * 2.0_f32.powf(gain_db / 36.0);
-        self.preview_sfx_control_feedback(freq, gain_db.abs() < 0.05, gain_db.abs() / 12.0);
-    }
-
-    fn preview_sfx_control_feedback(&self, freq_hz: f32, at_detent: bool, intensity: f32) {
-        if !self.playback_state.is_playing() {
-            let scale = self.volume.clamp(0.25, 1.0);
-            let (level, duration_ms) = if at_detent {
-                (0.55 * scale, 28)
-            } else {
-                ((0.24 + intensity.clamp(0.0, 1.0) * 0.45) * scale, 45)
-            };
-            self.audio.preview_tone(freq_hz, level, duration_ms);
+    fn preview_fader(&self, centered: bool) {
+        if self.can_preview_sound(SoundKind::Fader) {
+            self.audio.preview_fader(centered, self.volume);
         }
     }
 

@@ -1,0 +1,279 @@
+//! Short volume and fader samples. Keep their queues independent of decoded music.
+use super::{AudioError, build_audio_sink, make_element};
+use gstreamer as gst;
+use gstreamer::prelude::*;
+use gstreamer_app as gst_app;
+use std::time::{Duration, Instant};
+
+const SAMPLE_RATE: i32 = 48_000;
+const PREROLL_MS: u16 = 12;
+const KEEP_ALIVE: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sound {
+    Step,
+    Center,
+    Volume,
+}
+
+impl Sound {
+    // Mono, 48 kHz signed 16-bit little-endian. Each clip includes its own decay.
+    fn pcm(self) -> &'static [u8] {
+        match self {
+            Self::Step => include_bytes!("../../assets/feedback/step.s16le"),
+            Self::Center => include_bytes!("../../assets/feedback/center.s16le"),
+            Self::Volume => include_bytes!("../../assets/feedback/volume.s16le"),
+        }
+    }
+
+    fn accepts(self, last: Option<(Self, Instant)>, now: Instant) -> bool {
+        let Some((previous, at)) = last else {
+            return true;
+        };
+        (self != previous && matches!(self, Self::Center | Self::Volume))
+            || now.saturating_duration_since(at) >= Duration::from_millis(60)
+    }
+
+    fn scaled(self, gain: f32) -> Vec<u8> {
+        let gain = gain.clamp(0.0, 1.0);
+        let mut data = self.pcm().to_vec();
+        for sample in data.as_chunks_mut::<2>().0 {
+            let v = i16::from_le_bytes(*sample);
+            #[allow(clippy::cast_possible_truncation)]
+            // Unit gain cannot exceed the input PCM range.
+            let scaled = (f32::from(v) * gain).round() as i16;
+            sample.copy_from_slice(&scaled.to_le_bytes());
+        }
+        data
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FeedbackCue {
+    pub sound: Sound,
+    pub gain: f32,
+}
+
+#[derive(Default)]
+pub(super) struct FeedbackOutput {
+    stream: Option<Stream>,
+    retry_at: Option<Instant>,
+}
+
+impl FeedbackOutput {
+    pub fn reset(&mut self) {
+        self.stream = None;
+    }
+
+    pub fn poll_timeout(&self, playing: bool) -> Duration {
+        let idle = Duration::from_millis(if playing { 16 } else { 250 });
+        self.stream.as_ref().map_or(idle, |s| {
+            idle.min(s.release_at.saturating_duration_since(Instant::now()))
+        })
+    }
+
+    pub fn update(&mut self, cue: Option<FeedbackCue>) {
+        if let Err(error) = self.try_update(cue, Instant::now()) {
+            eprintln!("[wavora] audio feedback unavailable: {error}");
+            self.reset();
+            self.retry_at = Some(Instant::now() + Duration::from_secs(2));
+        }
+    }
+
+    fn try_update(&mut self, cue: Option<FeedbackCue>, now: Instant) -> Result<(), AudioError> {
+        if let Some(stream) = &self.stream {
+            while let Some(msg) = stream.bus.pop() {
+                if let gst::MessageView::Error(error) = msg.view() {
+                    return Err(AudioError::Output(error.error().to_string()));
+                }
+            }
+            if now >= stream.release_at {
+                self.reset();
+            }
+        }
+        let Some(cue) = cue else { return Ok(()) };
+        if !cue.gain.is_finite() || cue.gain <= 0.0 || self.retry_at.is_some_and(|t| now < t) {
+            return Ok(());
+        }
+        if self.stream.is_none() {
+            self.stream = Some(Stream::new(now)?);
+        }
+        if let Some(stream) = &mut self.stream {
+            stream.play(cue, now)?;
+        }
+        Ok(())
+    }
+}
+
+struct Stream {
+    pipeline: gst::Pipeline,
+    source: gst_app::AppSrc,
+    bus: gst::Bus,
+    release_at: Instant,
+    last: Option<(Sound, Instant)>,
+}
+
+impl Stream {
+    fn new(now: Instant) -> Result<Self, AudioError> {
+        let caps = gst::Caps::builder("audio/x-raw")
+            .field("format", "S16LE")
+            .field("channels", 1_i32)
+            .field("rate", SAMPLE_RATE)
+            .field("layout", "interleaved")
+            .build();
+        let source = gst_app::AppSrc::builder()
+            .caps(&caps)
+            .format(gst::Format::Time)
+            .is_live(true)
+            .build();
+        let convert = make_element("audioconvert", "feedback-convert")?;
+        let resample = make_element("audioresample", "feedback-resample")?;
+        let sink = build_audio_sink()?;
+        if sink.has_property("async") {
+            sink.set_property("async", false);
+        }
+        if sink.has_property("processing-deadline") {
+            sink.set_property("processing-deadline", 0_u64);
+        }
+        if sink.factory().is_some_and(|f| f.name() == "pipewiresink") {
+            let props = gst::Structure::builder("props")
+                .field("node.latency", "128/48000")
+                .build();
+            sink.set_property("stream-properties", props);
+        }
+        let pipeline = gst::Pipeline::with_name("wavora-feedback");
+        let chain = [source.upcast_ref(), &convert, &resample, &sink];
+        pipeline
+            .add_many(chain)
+            .map_err(|e| AudioError::Pipeline(e.to_string()))?;
+        gst::Element::link_many(chain).map_err(|e| AudioError::Pipeline(e.to_string()))?;
+        let bus = pipeline
+            .bus()
+            .ok_or_else(|| AudioError::Pipeline("missing feedback bus".to_owned()))?;
+        let stream = Self {
+            pipeline,
+            source,
+            bus,
+            release_at: now,
+            last: None,
+        };
+        stream
+            .pipeline
+            .set_state(gst::State::Playing)
+            .map_err(|e| AudioError::Output(e.to_string()))?;
+        Ok(stream)
+    }
+
+    fn play(&mut self, cue: FeedbackCue, now: Instant) -> Result<(), AudioError> {
+        // Skip intervening detents during a sweep instead of replaying a backlog.
+        if !cue.sound.accepts(self.last, now) || self.source.current_level_bytes() > 0 {
+            return Ok(());
+        }
+        let mut pts = self
+            .pipeline
+            .current_running_time()
+            .unwrap_or(gst::ClockTime::ZERO);
+        if self.last.is_none() {
+            // PipeWire can consume the first buffer during graph negotiation.
+            // Prime once with silence and schedule the click on the same clock.
+            let frames = SAMPLE_RATE as usize * usize::from(PREROLL_MS) / 1000;
+            self.push(vec![0; frames * 2], pts)?;
+            pts += gst::ClockTime::from_mseconds(u64::from(PREROLL_MS));
+        }
+        self.push(cue.sound.scaled(cue.gain), pts)?;
+        self.last = Some((cue.sound, now));
+        self.release_at = now + KEEP_ALIVE;
+        Ok(())
+    }
+
+    fn push(&self, data: Vec<u8>, pts: gst::ClockTime) -> Result<(), AudioError> {
+        let frames = data.len() as u64 / 2;
+        let mut buffer = gst::Buffer::from_mut_slice(data);
+        buffer.make_mut().set_pts(pts);
+        buffer
+            .make_mut()
+            .set_duration(gst::ClockTime::from_nseconds(
+                frames * 1_000_000_000 / SAMPLE_RATE as u64,
+            ));
+        self.source
+            .push_buffer(buffer)
+            .map_err(|e| AudioError::Output(e.to_string()))?;
+        Ok(())
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let _ = self.pipeline.set_state(gst::State::Null);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clips_are_short_and_fade_to_silence() {
+        for sound in [Sound::Step, Sound::Center, Sound::Volume] {
+            let pcm = sound.pcm();
+            assert_eq!(pcm.len() % 2, 0);
+            assert!(pcm.len() <= 48 * 60 * 2);
+            assert_eq!(&pcm[..2], &[0, 0]);
+            assert_eq!(&pcm[pcm.len() - 2..], &[0, 0]);
+            assert!(sound.scaled(0.0).iter().all(|&b| b == 0));
+            assert_eq!(sound.scaled(1.0), pcm);
+            let peak = |gain| {
+                sound
+                    .scaled(gain)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|s| i16::from_le_bytes(*s).abs())
+                    .max()
+                    .unwrap()
+            };
+            assert!(peak(1.0) > 0);
+            assert!((peak(0.5) * 2 - peak(1.0)).abs() <= 1);
+        }
+        assert!(Sound::Step.pcm().len() < Sound::Center.pcm().len());
+        assert!(Sound::Center.pcm().len() < Sound::Volume.pcm().len());
+    }
+
+    #[test]
+    fn fast_sweeps_skip_steps_but_keep_the_center_click() {
+        let start = Instant::now();
+        let last = Some((Sound::Step, start));
+        let next = start + Duration::from_millis(18);
+        assert!(!Sound::Step.accepts(last, next));
+        assert!(Sound::Center.accepts(last, next));
+        assert!(!Sound::Center.accepts(Some((Sound::Center, start)), next));
+        assert!(Sound::Step.accepts(last, start + Duration::from_millis(60)));
+        assert!(Sound::Volume.accepts(Some((Sound::Step, start)), next));
+    }
+
+    #[test]
+    fn reuse_live_sink_then_release_and_recreate_after_idle() {
+        gst::init().unwrap();
+        let mut output = FeedbackOutput::default();
+        let now = Instant::now();
+        let cue = Some(FeedbackCue {
+            sound: Sound::Volume,
+            gain: 0.5,
+        });
+        output.try_update(cue, now).unwrap();
+        let pipeline = output.stream.as_ref().unwrap().pipeline.clone();
+        output
+            .try_update(cue, now + Duration::from_millis(100))
+            .unwrap();
+        assert_eq!(output.stream.as_ref().unwrap().pipeline, pipeline);
+        output
+            .try_update(None, now + KEEP_ALIVE + Duration::from_secs(1))
+            .unwrap();
+        assert!(output.stream.is_none());
+        assert_eq!(pipeline.current_state(), gst::State::Null);
+        output
+            .try_update(cue, now + KEEP_ALIVE + Duration::from_secs(2))
+            .unwrap();
+        assert_ne!(output.stream.unwrap().pipeline, pipeline);
+    }
+}

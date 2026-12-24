@@ -776,7 +776,8 @@ fn console_vertical_fader(
                     changed = (*value - prev_value).abs() > 0.001;
                 }
 
-                let (visual_val, _) = step_fader_visual(slider_label, *value, span);
+                let (visual_val, _) =
+                    step_fader_visual(slider_label, *value, span, raw_changed || resp.pressed);
 
                 let ratio = ((visual_val - min) / span).clamp(0.0, 1.0);
                 let neutral_ratio = ((0.0 - min) / span).clamp(0.0, 1.0);

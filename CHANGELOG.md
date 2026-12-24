@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.20] - 2026-12-24
+
+### Added
+
+- Independent settings for volume previews and equalizer, preamp and
+  stereo width adjustment sounds. Both default to enabled.
+
+### Fixed
+
+- Rapid control changes during playback startup can no longer trigger
+  an early audio output timeout.
+
 ## [0.0.19] - 2026-12-24
 
 ### Changed
@@ -335,7 +347,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.19...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.20...HEAD
+[0.0.20]: https://github.com/ming2k/wavora/releases/tag/v0.0.20
 [0.0.19]: https://github.com/ming2k/wavora/releases/tag/v0.0.19
 [0.0.18]: https://github.com/ming2k/wavora/releases/tag/v0.0.18
 [0.0.17]: https://github.com/ming2k/wavora/releases/tag/v0.0.17

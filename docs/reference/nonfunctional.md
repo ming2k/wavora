@@ -20,14 +20,16 @@ The packaging guard checks MIME registrations against the media crate.
 | Constant | Value | File |
 |---|---|---|
 | `STAGE_TARGET_HZ` | `60.0` | `crates/wavora-app/src/app/helpers.rs` |
-| `BLOCKS_PER_SECOND` | `50` | crates/wavora-media/src/audio/analysis.rs |
-| `SPECTRUM_BANDS` | `32` | crates/wavora-audio-analysis/src/lib.rs |
-| `SIGNATURE_SECONDS` | `30` | crates/wavora-media/src/library.rs |
-| `MIN_FUZZY_MATCH_SECONDS` | `20.0` | crates/wavora-media/src/library.rs |
-| `MIN_FUZZY_MATCH_COVERAGE` | `0.8` | crates/wavora-media/src/library.rs |
-| `MAX_FUZZY_MATCH_SCORE` | `6.0` | crates/wavora-media/src/library.rs |
-| `SUPPORTED_AUDIO_EXTENSIONS` | `["aac", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav"]` | crates/wavora-media/src/library.rs |
-| `SUPPORTED_AUDIO_MIME_TYPES` | `["audio/aac", "audio/flac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/opus", "audio/wav", "audio/x-m4a"]` | crates/wavora-media/src/library.rs |
+| `POSITION_INTERVAL` | `Duration::from_millis(32)` | `crates/wavora-media/src/audio.rs` |
+| `STARTUP_TIMEOUT` | `Duration::from_secs(5)` | `crates/wavora-media/src/audio.rs` |
+| `BLOCKS_PER_SECOND` | `50` | `crates/wavora-media/src/audio/analysis.rs` |
+| `SPECTRUM_BANDS` | `32` | `crates/wavora-audio-analysis/src/lib.rs` |
+| `SIGNATURE_SECONDS` | `30` | `crates/wavora-media/src/library.rs` |
+| `MIN_FUZZY_MATCH_SECONDS` | `20.0` | `crates/wavora-media/src/library.rs` |
+| `MIN_FUZZY_MATCH_COVERAGE` | `0.8` | `crates/wavora-media/src/library.rs` |
+| `MAX_FUZZY_MATCH_SCORE` | `6.0` | `crates/wavora-media/src/library.rs` |
+| `SUPPORTED_AUDIO_EXTENSIONS` | `["aac", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav"]` | `crates/wavora-media/src/library.rs` |
+| `SUPPORTED_AUDIO_MIME_TYPES` | `["audio/aac", "audio/flac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/opus", "audio/wav", "audio/x-m4a"]` | `crates/wavora-media/src/library.rs` |
 
 ## Format Support
 
