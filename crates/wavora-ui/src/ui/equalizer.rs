@@ -343,20 +343,26 @@ pub(super) fn parameter(
         .gap(space::XXS)
         .cross(Align::Stretch)
         .show(|frame| {
-            frame.row().items_center().show(|frame| {
-                kit::text_strong(frame, label, type_scale::LABEL, p.text);
-                kit::fill(frame);
-                if resettable_readout(
-                    frame,
-                    &format!("{}-reset", spec.id),
-                    &readout,
-                    color,
-                    dirty,
-                    language,
-                ) {
-                    *target = Some(spec.neutral);
-                }
-            });
+            // Latin and CJK fallback faces can have different line heights.
+            // Give both faders identical rows above and below the slider.
+            frame
+                .row()
+                .height(control::XS)
+                .items_center()
+                .show(|frame| {
+                    kit::text_strong(frame, label, type_scale::LABEL, p.text);
+                    kit::fill(frame);
+                    if resettable_readout(
+                        frame,
+                        &format!("{}-reset", spec.id),
+                        &readout,
+                        color,
+                        dirty,
+                        language,
+                    ) {
+                        *target = Some(spec.neutral);
+                    }
+                });
             frame
                 .row()
                 .height(control::XS)
@@ -393,19 +399,23 @@ pub(super) fn parameter(
                     text(language, Key::WidthWide),
                 ],
             };
-            frame.row().show(|frame| {
-                for (index, caption) in scale.into_iter().enumerate() {
-                    frame.row().flex(1.0).show(|frame| {
-                        if index > 0 {
-                            kit::fill(frame);
-                        }
-                        kit::text(frame, caption, type_scale::CAPTION, p.text_secondary);
-                        if index < 2 {
-                            kit::fill(frame);
-                        }
-                    });
-                }
-            });
+            frame
+                .row()
+                .height(control::XS)
+                .items_center()
+                .show(|frame| {
+                    for (index, caption) in scale.into_iter().enumerate() {
+                        frame.row().flex(1.0).show(|frame| {
+                            if index > 0 {
+                                kit::fill(frame);
+                            }
+                            kit::text(frame, caption, type_scale::CAPTION, p.text_secondary);
+                            if index < 2 {
+                                kit::fill(frame);
+                            }
+                        });
+                    }
+                });
         });
 }
 
