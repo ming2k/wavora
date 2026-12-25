@@ -753,13 +753,22 @@ impl Catalog {
     pub fn record_played(&mut self, track_id: TrackId) -> Result<(), CatalogError> {
         let now = unix_time_ms();
         let transaction = self.write_tx()?;
+        let latest_ms: Option<i64> = transaction.query_row(
+            "SELECT MAX(last_played_at_ms) FROM playback_history",
+            [],
+            |row| row.get(0),
+        )?;
+        let played_at_ms = match latest_ms {
+            Some(previous) if previous >= now => previous.saturating_add(1),
+            _ => now,
+        };
         transaction.execute(
             "INSERT INTO playback_history (track_id, last_played_at_ms, play_count)
              VALUES (?1, ?2, 1)
              ON CONFLICT(track_id) DO UPDATE SET
                  last_played_at_ms = excluded.last_played_at_ms,
                  play_count = playback_history.play_count + 1",
-            params![track_id.to_string(), now],
+            params![track_id.to_string(), played_at_ms],
         )?;
         transaction.execute(
             "INSERT INTO catalog_state (key, value) VALUES ('last_track_id', ?1)
