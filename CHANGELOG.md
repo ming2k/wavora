@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.21] - 2026-12-26
+
+### Added
+
+- AppStream screenshots, brand colors, and repository links for Flathub
+  and Linux software centers.
+
+### Fixed
+
+- Audio output selection now verifies that a live PipeWire socket is
+  reachable before choosing `pipewiresink`, allowing clean PulseAudio
+  fallback inside Flatpak sandboxes and PulseAudio-only environments.
+- Catalog scans now commit batches in short-lived `BEGIN IMMEDIATE`
+  transactions and load sidecar lyrics before taking the SQLite write
+  lock, preventing `SQLITE_BUSY` contention with playback history and
+  CLI playlist edits during active scans.
+- Updated the `Cargo.lock` Optics `v0.0.122` commit pin to match the
+  published Git tag and preserved existing `<release>` metadata in
+  `scripts/package-release.sh`.
+
 ## [0.0.20] - 2026-12-24
 
 ### Added
@@ -347,7 +367,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.20...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.21...HEAD
+[0.0.21]: https://github.com/ming2k/wavora/releases/tag/v0.0.21
 [0.0.20]: https://github.com/ming2k/wavora/releases/tag/v0.0.20
 [0.0.19]: https://github.com/ming2k/wavora/releases/tag/v0.0.19
 [0.0.18]: https://github.com/ming2k/wavora/releases/tag/v0.0.18
