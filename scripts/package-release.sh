@@ -40,10 +40,8 @@ tree = ET.parse(path)
 releases = tree.find("releases")
 if releases is None:
     sys.exit("Missing AppStream releases element")
-for entry in releases.findall("release"):
-    if entry.get("version") == version:
-        releases.remove(entry)
-releases.insert(0, ET.Element("release", version=version, date=date.today().isoformat()))
+if not any(entry.get("version") == version for entry in releases.findall("release")):
+    releases.insert(0, ET.Element("release", version=version, date=date.today().isoformat()))
 ET.indent(tree)
 tree.write(path, encoding="utf-8", xml_declaration=True)
 PYTHON

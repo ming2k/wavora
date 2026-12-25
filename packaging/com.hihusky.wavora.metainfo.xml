@@ -30,11 +30,45 @@
     <category>Player</category>
   </categories>
   <url type="homepage">https://github.com/ming2k/wavora</url>
-  <!-- The <releases> entry is injected at release time by the CI
-       workflow from the tag (vX.Y.Z → version X.Y.Z). Keep this as a
-       placeholder for local installs. -->
+  <url type="bugtracker">https://github.com/ming2k/wavora/issues</url>
+  <url type="vcs-browser">https://github.com/ming2k/wavora</url>
+  <branding>
+    <color type="primary" scheme_preference="light">#ffed70</color>
+    <color type="primary" scheme_preference="dark">#6e192f</color>
+  </branding>
+  <screenshots>
+    <screenshot type="default">
+      <image type="source" width="2338" height="1522">https://raw.githubusercontent.com/ming2k/wavora/v0.0.21/packaging/screenshots/home.png</image>
+      <caption>Home view with daily mix, recently played tracks, and quick actions</caption>
+      <caption xml:lang="zh-CN">主页视图：每日推荐、最近播放与快捷入口</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="2230" height="1608">https://raw.githubusercontent.com/ming2k/wavora/v0.0.21/packaging/screenshots/visual-stage.png</image>
+      <caption>Audio-reactive visual stage with synchronized bilingual lyrics</caption>
+      <caption xml:lang="zh-CN">实时音频视觉舞台与双语同步歌词</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="2334" height="1524">https://raw.githubusercontent.com/ming2k/wavora/v0.0.21/packaging/screenshots/albums.png</image>
+      <caption>Local album library grid</caption>
+      <caption xml:lang="zh-CN">本地专辑库网格视图</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="2160" height="1508">https://raw.githubusercontent.com/ming2k/wavora/v0.0.21/packaging/screenshots/equalizer.png</image>
+      <caption>Equalizer and audio effects with real-time spectrum, preamp, stereo width, and peak limiter</caption>
+      <caption xml:lang="zh-CN">均衡器与音效面板：实时频谱、前级增益、立体声宽度与峰值限制器</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="2170" height="1512">https://raw.githubusercontent.com/ming2k/wavora/v0.0.21/packaging/screenshots/lyrics.png</image>
+      <caption>Now playing view with synchronized scrolling lyrics</caption>
+      <caption xml:lang="zh-CN">正在播放与滚动歌词视图</caption>
+    </screenshot>
+  </screenshots>
   <releases>
-    <release version="0.0.9" date="2026-07-29"/>
+    <release version="0.0.20" date="2026-12-24">
+      <description>
+        <p>Added independent settings for volume and audio adjustment feedback sounds, and fixed rapid control changes during playback startup.</p>
+      </description>
+    </release>
   </releases>
   <content_rating type="oars-1.1"/>
 </component>

@@ -10,9 +10,7 @@ use std::collections::VecDeque;
 
 #[cfg(not(any(test, feature = "test-audio")))]
 use std::io::BufReader;
-#[cfg(test)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1887,6 +1885,51 @@ fn make_element(factory: &str, name: &str) -> Result<gst::Element, AudioError> {
         .map_err(|error| AudioError::Output(format!("{factory}: {error}")))
 }
 
+/// Resolves the `PipeWire` client socket path using `libpipewire`'s standard
+/// environment precedence (`PIPEWIRE_REMOTE`, `PIPEWIRE_RUNTIME_DIR`,
+/// `XDG_RUNTIME_DIR`).
+#[cfg(unix)]
+#[cfg_attr(feature = "test-audio", allow(dead_code))]
+fn resolve_pipewire_socket_path(
+    pipewire_remote: Option<&str>,
+    pipewire_runtime_dir: Option<&str>,
+    xdg_runtime_dir: Option<&str>,
+) -> Option<PathBuf> {
+    let remote = pipewire_remote
+        .filter(|value| !value.is_empty())
+        .unwrap_or("pipewire-0");
+    let remote_path = Path::new(remote);
+    if remote_path.is_absolute() {
+        return Some(remote_path.to_path_buf());
+    }
+    let runtime_dir = pipewire_runtime_dir
+        .filter(|value| !value.is_empty())
+        .or_else(|| xdg_runtime_dir.filter(|value| !value.is_empty()))?;
+    Some(Path::new(runtime_dir).join(remote_path))
+}
+
+#[cfg(unix)]
+#[cfg_attr(any(test, feature = "test-audio"), allow(dead_code))]
+fn pipewire_socket_reachable() -> bool {
+    let remote = std::env::var("PIPEWIRE_REMOTE").ok();
+    let pw_runtime = std::env::var("PIPEWIRE_RUNTIME_DIR").ok();
+    let xdg_runtime = std::env::var("XDG_RUNTIME_DIR").ok();
+    let Some(path) = resolve_pipewire_socket_path(
+        remote.as_deref(),
+        pw_runtime.as_deref(),
+        xdg_runtime.as_deref(),
+    ) else {
+        return false;
+    };
+    std::os::unix::net::UnixStream::connect(path).is_ok()
+}
+
+#[cfg(not(unix))]
+#[cfg_attr(any(test, feature = "test-audio"), allow(dead_code))]
+fn pipewire_socket_reachable() -> bool {
+    true
+}
+
 fn build_audio_sink() -> Result<gst::Element, AudioError> {
     #[cfg(any(test, feature = "test-audio"))]
     {
@@ -1899,8 +1942,19 @@ fn build_audio_sink() -> Result<gst::Element, AudioError> {
     }
     #[cfg(not(any(test, feature = "test-audio")))]
     {
-        ["pipewiresink", "pulsesink", "autoaudiosink", "alsasink"]
-            .into_iter()
+        // `pipewiresink` succeeds element creation even when the PipeWire
+        // socket is absent (for example inside a Flatpak sandbox exposing only
+        // PulseAudio, or on a PulseAudio-only host with the plugin installed)
+        // and only fails later when transitioning to `PAUSED`. Skip it unless
+        // a live PipeWire socket is actually reachable.
+        let candidates: &[&str] = if pipewire_socket_reachable() {
+            &["pipewiresink", "pulsesink", "autoaudiosink", "alsasink"]
+        } else {
+            &["pulsesink", "autoaudiosink", "alsasink"]
+        };
+        candidates
+            .iter()
+            .copied()
             .find_map(|factory| gst::ElementFactory::make(factory).build().ok())
             .ok_or_else(|| {
                 AudioError::Output(
@@ -2868,5 +2922,38 @@ mod tests {
                 "paused seek snapped back to pre-pause position: got {pos} ms (target {target_ms} ms), all={resumed_positions:?}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_pipewire_socket_path_follows_libpipewire_precedence() {
+        assert_eq!(
+            resolve_pipewire_socket_path(None, None, Some("/run/user/1000")),
+            Some(PathBuf::from("/run/user/1000/pipewire-0"))
+        );
+        assert_eq!(
+            resolve_pipewire_socket_path(
+                Some("pipewire-1"),
+                Some("/run/pw"),
+                Some("/run/user/1000")
+            ),
+            Some(PathBuf::from("/run/pw/pipewire-1"))
+        );
+        assert_eq!(
+            resolve_pipewire_socket_path(Some("/tmp/custom-pw"), None, None),
+            Some(PathBuf::from("/tmp/custom-pw"))
+        );
+        assert_eq!(resolve_pipewire_socket_path(None, None, None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pipewire_socket_connect_distinguishes_live_listener_from_missing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket_path = dir.path().join("pipewire-0");
+        assert!(std::os::unix::net::UnixStream::connect(&socket_path).is_err());
+
+        let _listener = std::os::unix::net::UnixListener::bind(&socket_path).expect("bind socket");
+        assert!(std::os::unix::net::UnixStream::connect(&socket_path).is_ok());
     }
 }
