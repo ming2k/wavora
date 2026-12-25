@@ -1462,4 +1462,138 @@ mod watcher_event_tests {
         assert_eq!(app.tracks().len(), 1);
         assert_eq!(app.tracks()[0].title, "Restored");
     }
+
+    fn minimal_ttml(line: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttp="http://www.w3.org/ns/ttml#parameter" ttp:timeBase="media" xml:lang="en">
+  <body><div><p begin="00:00:01.000" end="00:00:03.000">{line}</p></div></body>
+</tt>"#
+        )
+    }
+
+    #[test]
+    fn playback_history_and_sidecar_lyrics_succeed_during_active_scan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(dir.path());
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+        app.playback_io.wake_with(move || {
+            let _ = wake_tx.send(());
+        });
+
+        let track_path = dir.path().join("during-scan.flac");
+        std::fs::write(&track_path, b"placeholder").expect("write audio placeholder");
+        let ttml_path = dir.path().join("during-scan.flac.ttml");
+        std::fs::write(&ttml_path, minimal_ttml("Playing during scan"))
+            .expect("write sidecar ttml");
+
+        let scope = ScanScope::single(dir.path().to_path_buf());
+        let item = scanned_track(track_path.to_str().expect("utf-8 path"), "During Scan", 42);
+        let expected_id = item.track.id;
+
+        // Open a scan session and deliver a track batch, deliberately keeping
+        // the scan active (no `ScanFinished` yet).
+        app.apply_library_events([
+            LibraryEvent::ScanStarted(scope.clone()),
+            LibraryEvent::Track(Box::new(item)),
+        ]);
+        assert!(app.scanning);
+        assert_eq!(app.tracks().len(), 1);
+
+        // Trigger background playback history + sidecar lyric I/O while the
+        // scan session is still active.
+        app.current_index = Some(0);
+        app.request_playback_io(true);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (app.recent.is_empty() || app.lyrics().is_none()) && Instant::now() < deadline {
+            app.poll_playback_io();
+            if !app.recent.is_empty() && app.lyrics().is_some() {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let _ = wake_rx.recv_timeout(remaining.min(Duration::from_millis(50)));
+        }
+        app.poll_playback_io();
+
+        assert!(
+            app.toast.is_none(),
+            "active scan must not trigger playback history lock errors: {:?}",
+            app.toast
+        );
+        assert!(app.scanning, "scan should still be active");
+        assert_eq!(app.recent.len(), 1);
+        assert_eq!(app.recent[0].id, expected_id);
+        let loaded = app.lyrics().expect("sidecar lyrics should load");
+        assert_eq!(loaded.cues[0].texts[0].text, "Playing during scan");
+
+        app.apply_library_events([LibraryEvent::ScanFinished {
+            scope,
+            discovered: 1,
+            rejected: 0,
+        }]);
+        assert!(!app.scanning);
+        assert_eq!(app.tracks().len(), 1);
+        assert_eq!(app.recent.len(), 1);
+    }
+
+    #[test]
+    fn rapid_playback_requests_record_every_play_and_apply_latest_lyrics() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(dir.path());
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+        app.playback_io.wake_with(move || {
+            let _ = wake_tx.send(());
+        });
+
+        let first_path = dir.path().join("first.flac");
+        let second_path = dir.path().join("second.flac");
+        std::fs::write(&first_path, b"placeholder").expect("write first");
+        std::fs::write(&second_path, b"placeholder").expect("write second");
+        std::fs::write(
+            dir.path().join("first.flac.ttml"),
+            minimal_ttml("First lyrics"),
+        )
+        .expect("write first ttml");
+        std::fs::write(
+            dir.path().join("second.flac.ttml"),
+            minimal_ttml("Second lyrics"),
+        )
+        .expect("write second ttml");
+
+        let first = scanned_track(first_path.to_str().expect("utf-8"), "Alpha", 1);
+        let second = scanned_track(second_path.to_str().expect("utf-8"), "Beta", 2);
+        app.apply_library_events([
+            LibraryEvent::Track(Box::new(first)),
+            LibraryEvent::Track(Box::new(second)),
+            LibraryEvent::WatchBatchFinished { updated: 2 },
+        ]);
+        assert_eq!(app.tracks().len(), 2);
+
+        // Queue two accepted plays back-to-back: both must be persisted in
+        // playback history, while only the second track's lyrics must land.
+        app.current_index = Some(0);
+        app.request_playback_io(true);
+        app.current_index = Some(1);
+        app.request_playback_io(true);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (app.recent.len() < 2 || app.lyrics().is_none()) && Instant::now() < deadline {
+            app.poll_playback_io();
+            if app.recent.len() >= 2 && app.lyrics().is_some() {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let _ = wake_rx.recv_timeout(remaining.min(Duration::from_millis(50)));
+        }
+        app.poll_playback_io();
+
+        assert!(app.toast.is_none(), "unexpected toast: {:?}", app.toast);
+        assert_eq!(app.recent.len(), 2);
+        assert_eq!(app.recent[0].title, "Beta");
+        assert_eq!(app.recent[1].title, "Alpha");
+        let loaded = app.lyrics().expect("latest lyrics loaded");
+        assert_eq!(loaded.cues.len(), 1);
+        assert_eq!(loaded.cues[0].texts[0].text, "Second lyrics");
+    }
 }

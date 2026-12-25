@@ -42,9 +42,13 @@ when multiple directories are scanned together.
    - A scan session targets a `ScanScope` — a canonicalized, deduplicated set
      of `ScanRoot` directories committed once per user intent
      (`ScanScope::single`, `ScanScope::from_roots`).
-   - `Catalog::begin_scan` opens a scan-wide `BEGIN IMMEDIATE` transaction
-     with a monotonic `scan_epoch` and checkpoints every
-     `CHECKPOINT_EVERY_TRACKS = 96` reconciles.
+   - `Catalog::begin_scan` opens a logical scan session with a monotonic
+     `scan_epoch` without holding an idle SQLite write transaction across
+     frames; each batch (`reconcile_batch`, chunked at
+     `RECONCILE_BATCH_CHUNK = 96`, `mark_seen_uris`, `set_unavailable`) and
+     `Catalog::finish_scan` commit in short-lived `BEGIN IMMEDIATE`
+     transactions so concurrent WAL writers (such as playback history and CLI
+     playlist edits) never hit `SQLITE_BUSY` during a scan.
    - `Catalog::finish_scan` tombstones (`available = 0`) only records whose
      path falls inside the active `ScanScope` and whose `scan_epoch` was not
      stamped during that session.

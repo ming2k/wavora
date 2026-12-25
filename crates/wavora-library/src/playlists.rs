@@ -67,7 +67,7 @@ impl Catalog {
         name: &str,
         tracks: &[TrackId],
     ) -> Result<Playlist, CatalogError> {
-        let tx = self.write_scope()?;
+        let tx = self.write_tx()?;
         if let Some(existing) = validate(&tx, id, name, tracks)? {
             return Ok(existing);
         }
@@ -173,70 +173,80 @@ impl Catalog {
         entry: i64,
         destination: Option<usize>,
     ) -> Result<(), CatalogError> {
-        let tx = self.write_scope()?;
-        let playlist = tx
-            .query_row(
-                "SELECT playlist_id FROM playlist_items WHERE id=?1",
-                [entry],
-                |row| super::parse_playlist_id(row, 0),
-            )
-            .optional()?;
-        if let Some(id) = owner {
-            ensure_manual_playlist(&tx, id)?;
-            if playlist != Some(id) {
-                return Err(CatalogError::InvalidEntry);
-            }
-        }
-        let Some(id) = playlist else {
-            return if destination.is_none() {
-                Ok(())
-            } else {
-                Err(CatalogError::PlaylistNotFound)
-            };
-        };
-        let key = id.to_string();
-        if let Some(target) = destination {
-            let old: i64 = tx.query_row(
-                "SELECT position FROM playlist_items WHERE id=?1",
-                [entry],
-                |row| row.get(0),
-            )?;
-            let last: i64 = tx.query_row(
-                "SELECT MAX(position) FROM playlist_items WHERE playlist_id=?1",
-                [&key],
-                |row| row.get(0),
-            )?;
-            let target = i64::try_from(target).map_err(|_| CatalogError::InvalidEntry)?;
-            if owner.is_some() && target > last {
-                return Err(CatalogError::InvalidEntry);
-            }
-            let target = target.min(last);
-            if old == target {
-                return Ok(());
-            }
-            tx.execute(
-                "UPDATE playlist_items SET position=CASE WHEN id=?1 THEN ?2 ELSE position+?3 END
-                WHERE playlist_id=?4 AND position BETWEEN ?5 AND ?6",
-                params![
-                    entry,
-                    target,
-                    (old - target).signum(),
-                    key,
-                    old.min(target),
-                    old.max(target)
-                ],
-            )?;
-        } else {
-            tx.execute("DELETE FROM playlist_items WHERE id=?1", [entry])?;
-            super::normalize_positions(&tx, &key)?;
-        }
-        tx.execute(
-            "UPDATE playlists SET updated_at_ms=?2 WHERE id=?1",
-            params![key, unix_time_ms()],
-        )?;
+        let tx = self.write_tx()?;
+        edit_entry_in_tx(&tx, owner, entry, destination)?;
         tx.commit()?;
         Ok(())
     }
+}
+
+pub(super) fn edit_entry_in_tx(
+    tx: &Connection,
+    owner: Option<PlaylistId>,
+    entry: i64,
+    destination: Option<usize>,
+) -> Result<(), CatalogError> {
+    let playlist = tx
+        .query_row(
+            "SELECT playlist_id FROM playlist_items WHERE id=?1",
+            [entry],
+            |row| super::parse_playlist_id(row, 0),
+        )
+        .optional()?;
+    if let Some(id) = owner {
+        ensure_manual_playlist(tx, id)?;
+        if playlist != Some(id) {
+            return Err(CatalogError::InvalidEntry);
+        }
+    }
+    let Some(id) = playlist else {
+        return if destination.is_none() {
+            Ok(())
+        } else {
+            Err(CatalogError::PlaylistNotFound)
+        };
+    };
+    let key = id.to_string();
+    if let Some(target) = destination {
+        let old: i64 = tx.query_row(
+            "SELECT position FROM playlist_items WHERE id=?1",
+            [entry],
+            |row| row.get(0),
+        )?;
+        let last: i64 = tx.query_row(
+            "SELECT MAX(position) FROM playlist_items WHERE playlist_id=?1",
+            [&key],
+            |row| row.get(0),
+        )?;
+        let target = i64::try_from(target).map_err(|_| CatalogError::InvalidEntry)?;
+        if owner.is_some() && target > last {
+            return Err(CatalogError::InvalidEntry);
+        }
+        let target = target.min(last);
+        if old == target {
+            return Ok(());
+        }
+        tx.execute(
+            "UPDATE playlist_items SET position=CASE WHEN id=?1 THEN ?2 ELSE position+?3 END
+            WHERE playlist_id=?4 AND position BETWEEN ?5 AND ?6",
+            params![
+                entry,
+                target,
+                (old - target).signum(),
+                key,
+                old.min(target),
+                old.max(target)
+            ],
+        )?;
+    } else {
+        tx.execute("DELETE FROM playlist_items WHERE id=?1", [entry])?;
+        super::normalize_positions(tx, &key)?;
+    }
+    tx.execute(
+        "UPDATE playlists SET updated_at_ms=?2 WHERE id=?1",
+        params![key, unix_time_ms()],
+    )?;
+    Ok(())
 }
 
 impl CatalogReader {

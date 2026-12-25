@@ -1,7 +1,12 @@
 //! Playlist selection stays on the UI thread. An ordered worker owns its
-//! SQLite connection, commits every accepted play and reads the sidecar.
+//! SQLite connection, loads sidecar lyrics without waiting on SQLite write
+//! locks, and commits every accepted play in order.
 use super::*;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+    mpsc,
+};
 use wavora_media::LoadedLyrics;
 
 type Wake = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
@@ -14,11 +19,12 @@ struct Request {
 }
 
 type History = Result<(Vec<Track>, Vec<MostPlayedTrack>), CatalogError>;
+type LyricsResult = Result<Option<LoadedLyrics>, String>;
 
 struct Response {
     serial: u64,
     id: TrackId,
-    lyrics: Result<Option<LoadedLyrics>, String>,
+    lyrics: Option<LyricsResult>,
     history: Option<History>,
 }
 
@@ -27,7 +33,7 @@ pub(super) struct PlaybackIo {
     results: mpsc::Receiver<Response>,
     worker: Option<std::thread::JoinHandle<()>>,
     wake: Wake,
-    serial: u64,
+    serial: Arc<AtomicU64>,
 }
 
 fn load(catalog: &Catalog, request: &Request) -> Result<Option<LoadedLyrics>, String> {
@@ -55,29 +61,12 @@ impl PlaybackIo {
         let (results_tx, results) = mpsc::channel();
         let wake: Wake = Arc::default();
         let notify = Arc::clone(&wake);
+        let serial = Arc::new(AtomicU64::new(0));
+        let worker_serial = Arc::clone(&serial);
         let worker = std::thread::Builder::new()
             .name("wavora-history".into())
             .spawn(move || {
-                for request in rx {
-                    let history = request.record.then(|| {
-                        catalog.record_played(request.id)?;
-                        Ok((
-                            catalog.recent_tracks(RECENT_TRACK_LIMIT)?,
-                            catalog.most_played_tracks(MOST_PLAYED_LIMIT, MOST_PLAYED_MIN_PLAYS)?,
-                        ))
-                    });
-                    let lyrics = load(&catalog, &request);
-                    if results_tx
-                        .send(Response {
-                            serial: request.serial,
-                            id: request.id,
-                            history,
-                            lyrics,
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
+                let wake_ui = || {
                     let callback = notify
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -85,6 +74,66 @@ impl PlaybackIo {
                     if let Some(callback) = callback {
                         callback();
                     }
+                };
+                for request in rx {
+                    // Load sidecar lyrics first (purely read-only under WAL) so
+                    // lyric display never stalls behind a SQLite write lock.
+                    // Skip sidecar I/O when a newer track selection has already
+                    // invalidated this request's serial.
+                    let lyrics = (worker_serial.load(Ordering::Acquire) == request.serial)
+                        .then(|| load(&catalog, &request));
+                    if !request.record {
+                        if let Some(lyrics) = lyrics {
+                            if results_tx
+                                .send(Response {
+                                    serial: request.serial,
+                                    id: request.id,
+                                    history: None,
+                                    lyrics: Some(lyrics),
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                            wake_ui();
+                        }
+                        continue;
+                    }
+                    if let Some(lyrics) = lyrics
+                        && !matches!(lyrics, Ok(None))
+                    {
+                        if results_tx
+                            .send(Response {
+                                serial: request.serial,
+                                id: request.id,
+                                history: None,
+                                lyrics: Some(lyrics),
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        wake_ui();
+                    }
+                    let history = (|| {
+                        catalog.record_played(request.id)?;
+                        Ok((
+                            catalog.recent_tracks(RECENT_TRACK_LIMIT)?,
+                            catalog.most_played_tracks(MOST_PLAYED_LIMIT, MOST_PLAYED_MIN_PLAYS)?,
+                        ))
+                    })();
+                    if results_tx
+                        .send(Response {
+                            serial: request.serial,
+                            id: request.id,
+                            history: Some(history),
+                            lyrics: None,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    wake_ui();
                 }
             })?;
         Ok(Self {
@@ -92,7 +141,7 @@ impl PlaybackIo {
             results,
             worker: Some(worker),
             wake,
-            serial: 0,
+            serial,
         })
     }
 
@@ -104,7 +153,7 @@ impl PlaybackIo {
     }
 
     pub(super) fn invalidate_lyrics(&mut self) {
-        self.serial = self.serial.wrapping_add(1);
+        self.serial.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -124,7 +173,7 @@ impl App {
             return;
         };
         let request = Request {
-            serial: self.playback_io.serial,
+            serial: self.playback_io.serial.load(Ordering::Acquire),
             id: track.id,
             uri: track.uri.clone(),
             duration_ms: track.duration_ms,
@@ -176,12 +225,15 @@ impl App {
                 ),
                 None => {}
             }
-            if response.serial != self.playback_io.serial
+            let Some(lyrics) = response.lyrics else {
+                continue;
+            };
+            if response.serial != self.playback_io.serial.load(Ordering::Acquire)
                 || self.current_track().map(|t| t.id) != Some(response.id)
             {
                 continue;
             }
-            match response.lyrics {
+            match lyrics {
                 Ok(Some(loaded)) => {
                     self.lyrics = Some(loaded.document);
                     self.lyrics_path = Some(loaded.path);

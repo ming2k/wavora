@@ -8,7 +8,8 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use wavora_domain::{Playlist, PlaylistId, Track, TrackId};
 use wavora_media::{
@@ -80,21 +81,23 @@ pub struct MostPlayedTrack {
 struct ScanSession {
     scope: wavora_media::ScanScope,
     epoch: i64,
-    /// Whether `begin_scan` opened the scan-wide transaction reconciles run in.
-    scan_transaction: bool,
-    /// Tracks reconciled since the last checkpoint commit. A long scan holds
-    /// one transaction so readers never observe a half-scanned library, but
-    /// committing every `CHECKPOINT_EVERY_TRACKS` reconciles bounds how much
-    /// work an interrupted scan loses — otherwise a crash or quit fifteen
-    /// minutes into a five-digit cold scan discards everything.
-    uncommitted: usize,
 }
 
-/// Checkpoint cadence: commit the scan transaction after this many
-/// reconciled tracks. Chosen so a batch-heavy frame (≤96 events) almost
-/// never straddles two checkpoints, keeping the commit entirely between
-/// frames, while an interrupted scan loses at most ~a second of work.
-const CHECKPOINT_EVERY_TRACKS: usize = 96;
+/// Shared busy timeout for every catalog connection (ADR-0002).
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Monotonic ticket for symmetry-breaking jitter during SQLite busy retries.
+static BUSY_RETRY_TICKET: AtomicU64 = AtomicU64::new(0);
+
+/// Maximum reconciled tracks per SQLite write transaction in `reconcile_batch`.
+/// Keeps each frame's batch atomic (≤ 96 tracks commits in one transaction)
+/// while ensuring even a large post-suspend burst releases the WAL write lock
+/// every few milliseconds and retains durable progress if interrupted.
+const RECONCILE_BATCH_CHUNK: usize = 96;
+
+/// Maximum rows per bulk status update (`mark_seen_uris`, `set_unavailable`)
+/// so large warm scans or directory removals never monopolize the WAL writer.
+const BULK_UPDATE_CHUNK: usize = 512;
 
 pub struct Catalog {
     connection: Connection,
@@ -102,43 +105,15 @@ pub struct Catalog {
     active_scan: Option<ScanSession>,
 }
 
-// History writes can commit on another connection. Acquire the WAL
-// writer slot before reading a snapshot that will be modified, otherwise
-// upgrading a stale snapshot can fail immediately with SQLITE_BUSY_SNAPSHOT.
-// Inside an existing scan transaction only a nested savepoint is needed.
-enum WriteScope<'a> {
-    Outer(rusqlite::Transaction<'a>),
-    Nested(rusqlite::Savepoint<'a>),
-}
-
-impl std::ops::Deref for WriteScope<'_> {
-    type Target = Connection;
-    fn deref(&self) -> &Connection {
-        match self {
-            Self::Outer(tx) => tx,
-            Self::Nested(tx) => tx,
-        }
-    }
-}
-
-impl WriteScope<'_> {
-    fn commit(self) -> rusqlite::Result<()> {
-        match self {
-            Self::Outer(tx) => tx.commit(),
-            Self::Nested(tx) => tx.commit(),
-        }
-    }
-}
-
 impl Catalog {
-    fn write_scope(&mut self) -> rusqlite::Result<WriteScope<'_>> {
-        if self.connection.is_autocommit() {
-            self.connection
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-                .map(WriteScope::Outer)
-        } else {
-            self.connection.savepoint().map(WriteScope::Nested)
-        }
+    // Acquire the WAL writer slot upfront (`BEGIN IMMEDIATE`) before reading
+    // any state that will be modified, so concurrent connections never hit
+    // `SQLITE_BUSY_SNAPSHOT` on a deferred write upgrade. Keep every write
+    // transaction short-lived and RAII-scoped so scans never starve playback
+    // history writes or external CLI edits.
+    fn write_tx(&mut self) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+        self.connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
     }
 
     /// Opens or creates the catalog and applies schema migrations.
@@ -161,21 +136,18 @@ impl Catalog {
         Self::from_connection(Connection::open_in_memory()?, PathBuf::from(":memory:"))
     }
 
-    fn from_connection(connection: Connection, path: PathBuf) -> Result<Self, CatalogError> {
-        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    fn from_connection(mut connection: Connection, path: PathBuf) -> Result<Self, CatalogError> {
+        connection.busy_timeout(BUSY_TIMEOUT)?;
         connection.execute_batch(
             "PRAGMA foreign_keys = ON;
-             PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;",
         )?;
-        migrate(&connection)?;
-        let mut catalog = Self {
+        retry_on_busy(|| initialize_connection(&mut connection, &path))?;
+        Ok(Self {
             connection,
             path,
             active_scan: None,
-        };
-        catalog.ensure_favorites_playlist()?;
-        Ok(catalog)
+        })
     }
 
     #[must_use]
@@ -195,14 +167,15 @@ impl Catalog {
         CatalogReader::open(&self.path)
     }
 
-    /// Begins a reconciliation boundary and opens the transaction the whole
-    /// scan commits as one unit, checkpointed every `CHECKPOINT_EVERY_TRACKS`
-    /// reconciles so an interrupted scan keeps its progress. A scanner emits
-    /// one start/finish pair at a time, so only one session is active in the
-    /// UI-owned catalog.
+    /// Begins a reconciliation boundary for `scope` with a monotonic
+    /// `scan_epoch`.
+    ///
+    /// Intentionally does **not** hold a SQLite write transaction open across
+    /// the scan: each reconciliation batch and [`Self::finish_scan`] run in
+    /// short-lived `BEGIN IMMEDIATE` transactions so concurrent writers
+    /// (playback history, external CLI commands) never stall on `SQLITE_BUSY`
+    /// while a background scan decodes media files.
     pub fn begin_scan(&mut self, scope: impl Into<wavora_media::ScanScope>) {
-        // A scan that never finished leaves its transaction dangling; roll it
-        // back before replacing the session.
         self.abort_scan();
         let scope = scope.into();
         let epoch: i64 = self
@@ -213,48 +186,14 @@ impl Catalog {
                 |row| row.get(0),
             )
             .unwrap_or(1);
-        let scan_transaction = self.connection.execute_batch("BEGIN IMMEDIATE").is_ok();
-        self.active_scan = Some(ScanSession {
-            scope,
-            epoch,
-            scan_transaction,
-            uncommitted: 0,
-        });
+        self.active_scan = Some(ScanSession { scope, epoch });
     }
 
+    /// Cancels the active scan session so [`Self::finish_scan`] will not
+    /// tombstone unseen rows after an incomplete walk. Already-committed
+    /// batches remain durable so the next scan starts warm.
     pub fn abort_scan(&mut self) {
-        if let Some(scan) = self.active_scan.take()
-            && scan.scan_transaction
-        {
-            let _ = self.connection.execute_batch("ROLLBACK");
-        }
-    }
-
-    /// Commits the open scan transaction (if any) and immediately opens a
-    /// fresh one, so an interrupted scan keeps everything reconciled so far.
-    ///
-    /// Checkpointing mid-scan trades a sliver of atomicity — a reader in
-    /// another process could observe a partially scanned library — for
-    /// bounded loss on interrupt. Within this process the catalog is only
-    /// touched from the UI thread, so the practical visibility of the
-    /// intermediate states is the next scan, which reconciles idempotently
-    /// anyway (`reconcile_track` matches on evidence, not presence).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the commit or the new `BEGIN IMMEDIATE` fails.
-    fn checkpoint_scan(&mut self) -> Result<(), CatalogError> {
-        let Some(scan) = self.active_scan.as_mut() else {
-            return Ok(());
-        };
-        if !scan.scan_transaction || scan.uncommitted == 0 {
-            scan.uncommitted = 0;
-            return Ok(());
-        }
-        self.connection.execute_batch("COMMIT")?;
-        self.connection.execute_batch("BEGIN IMMEDIATE")?;
-        scan.uncommitted = 0;
-        Ok(())
+        self.active_scan = None;
     }
 
     /// Reconciles a filesystem observation into an immutable catalog ID.
@@ -269,47 +208,27 @@ impl Catalog {
     pub fn reconcile(&mut self, scanned: &ScannedTrack) -> Result<Track, CatalogError> {
         let now = unix_time_ms();
         let epoch = self.active_scan.as_ref().map_or(0, |scan| scan.epoch);
-        let id = if self
-            .active_scan
-            .as_ref()
-            .is_some_and(|scan| scan.scan_transaction)
-        {
-            // The scan-wide transaction stays open across reconciles; a
-            // failure here only aborts this track, `finish_scan`/`abort_scan`
-            // still settles the transaction.
-            reconcile_track(&self.connection, scanned, now, epoch)?
-        } else {
-            let transaction = self.write_scope()?;
-            let id = reconcile_track(&transaction, scanned, now, epoch)?;
-            transaction.commit()?;
-            id
-        };
-
-        if let Some(scan) = self.active_scan.as_mut() {
-            scan.uncommitted += 1;
-            if scan.uncommitted >= CHECKPOINT_EVERY_TRACKS {
-                self.checkpoint_scan()?;
-            }
-        }
-        self.track(id)?
-            .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
+        let tx = self.write_tx()?;
+        let id = reconcile_track(&tx, scanned, now, epoch)?;
+        let track = track_query(&tx, "t.id = ?1", params![id.to_string()])?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        tx.commit()?;
+        Ok(track)
     }
 
-    /// Reconciles a batch of scan observations in one pass, sharing the
-    /// per-call fixed costs (transaction setup when no scan is open, and the
-    /// per-track `SELECT` that `reconcile` issues to materialize the row).
+    /// Reconciles a batch of scan observations in short-lived chunked
+    /// transactions, sharing transaction setup overhead while bounding how
+    /// long the WAL writer lock is held.
     ///
-    /// Individual failures do not abort the batch: each observation reports
-    /// its own outcome, and a failed one neither enters `seen` nor yields a
-    /// track. This is the UI-thread entry point during a bursting scan,
-    /// where per-event function-call and statement overhead multiplies by
-    /// the number of files discovered per frame.
+    /// Individual failures roll back only their own savepoint and do not abort
+    /// the rest of the batch: each observation reports its own outcome, and
+    /// every returned `Track` is already durably committed before the caller
+    /// exposes it to playback or other connections.
     ///
     /// # Errors
     ///
-    /// Returns an error only when opening the surrounding transaction
-    /// fails (no scan open), or when the post-batch checkpoint fails;
-    /// per-track errors are reported per item.
+    /// Returns an error only when opening or committing a chunk transaction
+    /// fails; per-track errors are reported per item.
     pub fn reconcile_batch(
         &mut self,
         batch: &[ScannedTrack],
@@ -319,40 +238,21 @@ impl Catalog {
         }
         let mut results = Vec::with_capacity(batch.len());
         let now = unix_time_ms();
-        let in_scan_transaction = self
-            .active_scan
-            .as_ref()
-            .is_some_and(|scan| scan.scan_transaction);
         let epoch = self.active_scan.as_ref().map_or(0, |scan| scan.epoch);
-        if !in_scan_transaction {
-            self.connection.execute_batch("BEGIN IMMEDIATE")?;
-        }
-        for scanned in batch {
-            let outcome = reconcile_track(&self.connection, scanned, now, epoch).and_then(|id| {
-                if let Some(scan) = self.active_scan.as_mut() {
-                    scan.uncommitted += 1;
-                }
-                self.track(id)?
-                    .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
-            });
-            results.push(outcome);
-        }
-        // The batch is the natural checkpoint boundary: committing here
-        // keeps each frame's catalog writes atomic per batch while an
-        // interrupted scan retains every batch that already completed.
-        if in_scan_transaction {
-            let checkpoint = self.checkpoint_scan();
-            if checkpoint.is_err() {
-                let _ = self.connection.execute_batch("ROLLBACK");
-                let _ = self.connection.execute_batch("BEGIN IMMEDIATE");
+        for chunk in batch.chunks(RECONCILE_BATCH_CHUNK) {
+            let mut tx = self.write_tx()?;
+            for scanned in chunk {
+                let outcome = (|| -> Result<Track, CatalogError> {
+                    let sp = tx.savepoint()?;
+                    let id = reconcile_track(&sp, scanned, now, epoch)?;
+                    let track = track_query(&sp, "t.id = ?1", params![id.to_string()])?
+                        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+                    sp.commit()?;
+                    Ok(track)
+                })();
+                results.push(outcome);
             }
-            checkpoint?;
-        } else {
-            let commit = self.connection.execute_batch("COMMIT");
-            if commit.is_err() {
-                let _ = self.connection.execute_batch("ROLLBACK");
-            }
-            commit?;
+            tx.commit()?;
         }
         Ok(results)
     }
@@ -365,32 +265,29 @@ impl Catalog {
     ///
     /// Returns an error when the catalog cannot be queried or updated.
     pub fn mark_seen_uri(&mut self, uri: &str) -> Result<Option<TrackId>, CatalogError> {
-        let record: Option<(TrackId, bool)> = self
-            .connection
+        let epoch = self.active_scan.as_ref().map_or(0, |scan| scan.epoch);
+        let tx = self.write_tx()?;
+        let record: Option<TrackId> = tx
             .query_row(
-                "SELECT id, available FROM tracks WHERE uri = ?1
+                "SELECT id FROM tracks WHERE uri = ?1
                  ORDER BY updated_at_ms DESC LIMIT 1",
                 params![uri],
-                |row| Ok((parse_track_id(row, 0)?, row.get::<_, bool>(1)?)),
+                |row| parse_track_id(row, 0),
             )
             .optional()?;
-        let Some((id, _available)) = record else {
+        let Some(id) = record else {
             return Ok(None);
         };
-        let epoch = self.active_scan.as_ref().map_or(0, |scan| scan.epoch);
-        self.connection.execute(
+        tx.execute(
             "UPDATE tracks SET available = 1, scan_epoch = ?2 WHERE id = ?1",
             params![id.to_string(), epoch],
         )?;
-        if let Some(scan) = self.active_scan.as_mut() {
-            scan.uncommitted += 1;
-        }
+        tx.commit()?;
         Ok(Some(id))
     }
 
     /// Marks a batch of URIs as seen in the current scan epoch using a single
-    /// prepared statement (and a single transaction when no scan transaction is
-    /// already open).
+    /// prepared statement per short-lived chunk transaction.
     ///
     /// # Errors
     ///
@@ -400,34 +297,21 @@ impl Catalog {
             return Ok(());
         }
         let epoch = self.active_scan.as_ref().map_or(0, |scan| scan.epoch);
-        let in_scan_tx = self
-            .active_scan
-            .as_ref()
-            .is_some_and(|scan| scan.scan_transaction);
-        let update_all = |conn: &Connection| -> Result<usize, rusqlite::Error> {
-            let mut stmt = conn.prepare(
-                "UPDATE tracks SET available = 1, scan_epoch = ?2
-                 WHERE id = (
-                     SELECT id FROM tracks WHERE uri = ?1
-                     ORDER BY updated_at_ms DESC LIMIT 1
-                 )",
-            )?;
-            let mut updated = 0usize;
-            for uri in uris {
-                updated += stmt.execute(params![uri, epoch])?;
+        for chunk in uris.chunks(BULK_UPDATE_CHUNK) {
+            let tx = self.write_tx()?;
+            {
+                let mut stmt = tx.prepare(
+                    "UPDATE tracks SET available = 1, scan_epoch = ?2
+                     WHERE id = (
+                         SELECT id FROM tracks WHERE uri = ?1
+                         ORDER BY updated_at_ms DESC LIMIT 1
+                     )",
+                )?;
+                for uri in chunk {
+                    stmt.execute(params![uri, epoch])?;
+                }
             }
-            Ok(updated)
-        };
-        let updated = if in_scan_tx {
-            update_all(&self.connection)?
-        } else {
-            let tx = self.write_scope()?;
-            let n = update_all(&tx)?;
             tx.commit()?;
-            n
-        };
-        if let Some(scan) = self.active_scan.as_mut() {
-            scan.uncommitted += updated;
         }
         Ok(())
     }
@@ -454,8 +338,8 @@ impl Catalog {
         Ok(out)
     }
 
-    /// Marks the given tracks unavailable in a single transaction and returns
-    /// how many rows changed.
+    /// Marks the given tracks unavailable in short-lived chunk transactions
+    /// and returns how many rows changed.
     ///
     /// # Errors
     ///
@@ -465,28 +349,19 @@ impl Catalog {
             return Ok(0);
         }
         let now = unix_time_ms();
-        let in_scan_tx = self
-            .active_scan
-            .as_ref()
-            .is_some_and(|scan| scan.scan_transaction);
-        let apply = |conn: &Connection| -> Result<usize, rusqlite::Error> {
-            let mut stmt = conn.prepare(
-                "UPDATE tracks SET available = 0, updated_at_ms = ?2 WHERE id = ?1 AND available = 1",
-            )?;
-            let mut changed = 0usize;
-            for id in ids {
-                changed += stmt.execute(params![id.to_string(), now])?;
+        let mut changed = 0usize;
+        for chunk in ids.chunks(BULK_UPDATE_CHUNK) {
+            let tx = self.write_tx()?;
+            {
+                let mut stmt = tx.prepare(
+                    "UPDATE tracks SET available = 0, updated_at_ms = ?2 WHERE id = ?1 AND available = 1",
+                )?;
+                for id in chunk {
+                    changed += stmt.execute(params![id.to_string(), now])?;
+                }
             }
-            Ok(changed)
-        };
-        let changed = if in_scan_tx {
-            apply(&self.connection)?
-        } else {
-            let tx = self.write_scope()?;
-            let n = apply(&tx)?;
             tx.commit()?;
-            n
-        };
+        }
         Ok(changed)
     }
 
@@ -498,65 +373,60 @@ impl Catalog {
     /// Returns an error when no scan is active or the catalog cannot be updated.
     pub fn finish_scan(&mut self) -> Result<Vec<TrackId>, CatalogError> {
         let scan = self.active_scan.take().ok_or(CatalogError::NoActiveScan)?;
-        let mut statement = self
-            .connection
-            .prepare("SELECT id, path FROM tracks WHERE available = 1 AND scan_epoch < ?1")?;
-        let rows = statement.query_map(params![scan.epoch], |row| {
-            Ok((
-                parse_track_id(row, 0)?,
-                PathBuf::from(row.get::<_, String>(1)?),
-            ))
-        })?;
-        let mut missing = Vec::new();
-        for row in rows {
-            let (id, path) = row?;
-            let is_in_scan = scan.scope.roots().iter().any(|r| {
+        // Precompute root file-vs-directory checks outside the SQLite write
+        // transaction so no filesystem `stat()` runs while holding the WAL lock.
+        let root_matchers: Vec<(&Path, bool)> = scan
+            .scope
+            .roots()
+            .iter()
+            .map(|r| {
                 let root = r.canonical();
-                if root.is_file() {
-                    path == root
-                } else {
-                    path.starts_with(root)
+                (root, root.is_file())
+            })
+            .collect();
+        let now = unix_time_ms();
+        let tx = self.write_tx()?;
+        let missing = {
+            let mut statement =
+                tx.prepare("SELECT id, path FROM tracks WHERE available = 1 AND scan_epoch < ?1")?;
+            let rows = statement.query_map(params![scan.epoch], |row| {
+                Ok((
+                    parse_track_id(row, 0)?,
+                    PathBuf::from(row.get::<_, String>(1)?),
+                ))
+            })?;
+            let mut missing = Vec::new();
+            for row in rows {
+                let (id, path) = row?;
+                let is_in_scan = root_matchers.iter().any(|&(root, is_file)| {
+                    if is_file {
+                        path == root
+                    } else {
+                        path.starts_with(root)
+                    }
+                });
+                if is_in_scan {
+                    missing.push(id);
                 }
-            });
-            if is_in_scan {
-                missing.push(id);
             }
-        }
-        drop(statement);
-        // Reap unreferenced tombstones before committing. Rows are retained
-        // as unavailable so playlist items pointing at them stay repairable,
-        // but a tombstone that no playlist (or playback history) references,
-        // that is past the retention window, and whose path no longer exists
-        // can never be repaired again — nothing links back to it. Without
-        // this sweep the tracks table grows monotonically with every
-        // retag/re-encode, and the fuzzy-candidate query (which deliberately
-        // scans unavailable rows) slows down with it.
-        let _ = self.reap_stale_tombstones()?;
-        if scan.scan_transaction {
-            let result = (|| -> Result<(), rusqlite::Error> {
-                for id in &missing {
-                    self.connection.execute(
-                        "UPDATE tracks SET available = 0, updated_at_ms = ?2 WHERE id = ?1",
-                        params![id.to_string(), unix_time_ms()],
-                    )?;
-                }
-                self.connection.execute_batch("COMMIT")
-            })();
-            // Never leave the scan transaction dangling on failure.
-            if result.is_err() {
-                let _ = self.connection.execute_batch("ROLLBACK");
-            }
-            result?;
-        } else {
-            let transaction = self.write_scope()?;
+            missing
+        };
+        if !missing.is_empty() {
+            let mut update =
+                tx.prepare("UPDATE tracks SET available = 0, updated_at_ms = ?2 WHERE id = ?1")?;
             for id in &missing {
-                transaction.execute(
-                    "UPDATE tracks SET available = 0, updated_at_ms = ?2 WHERE id = ?1",
-                    params![id.to_string(), unix_time_ms()],
-                )?;
+                update.execute(params![id.to_string(), now])?;
             }
-            transaction.commit()?;
         }
+        // Reap unreferenced tombstones inside the same transaction. Rows are
+        // retained as unavailable so playlist items pointing at them stay
+        // repairable, but a tombstone that no playlist (or playback history)
+        // references and that is past the retention window can never be
+        // repaired again — nothing links back to it. Without this sweep the
+        // tracks table grows monotonically with every retag/re-encode, and
+        // the fuzzy-candidate query slows down with it.
+        let _ = reap_stale_tombstones(&tx, now)?;
+        tx.commit()?;
         Ok(missing)
     }
 
@@ -567,32 +437,6 @@ impl Catalog {
     /// Returns an error when the catalog cannot be queried.
     pub fn track(&self, id: TrackId) -> Result<Option<Track>, CatalogError> {
         track_query(&self.connection, "t.id = ?1", params![id.to_string()])
-    }
-
-    /// Deletes tombstones that can no longer be repaired by any future scan.
-    ///
-    /// A tombstone is repairable only through something that still references
-    /// it: a playlist item or a playback-history row. A row that is
-    /// unavailable, past the retention window, and referenced by nothing
-    /// cannot come back — even if the file reappears, evidence matching
-    /// inserts (or repairs) by signature, and an orphaned row with no
-    /// incoming reference would just be dead weight. Deleting those keeps
-    /// the table (and the fuzzy-candidate query that deliberately scans
-    /// unavailable rows) bounded across years of retagging and re-encoding.
-    ///
-    /// Runs inside the caller's transaction; returns the number reaped.
-    fn reap_stale_tombstones(&mut self) -> Result<usize, CatalogError> {
-        let reaped = self.connection.execute(
-            "DELETE FROM tracks
-             WHERE available = 0
-               AND updated_at_ms < ?1
-               AND NOT EXISTS (SELECT 1 FROM playlist_items item WHERE item.track_id = tracks.id)
-               AND NOT EXISTS (
-                    SELECT 1 FROM playback_history played WHERE played.track_id = tracks.id
-                )",
-            params![unix_time_ms().saturating_sub(TOMBSTONE_RETENTION_MS)],
-        )?;
-        Ok(reaped)
     }
 
     /// Loads the exact, tag-independent PCM signature for one track.
@@ -698,7 +542,7 @@ impl Catalog {
         if name.is_empty() {
             return Err(CatalogError::EmptyPlaylistName);
         }
-        let tx = self.write_scope()?;
+        let tx = self.write_tx()?;
         ensure_manual_playlist(&tx, playlist_id)?;
         tx.execute(
             "UPDATE playlists SET name = ?2, updated_at_ms = ?3 WHERE id = ?1",
@@ -714,7 +558,7 @@ impl Catalog {
     ///
     /// Returns an error for a missing/system playlist or a database failure.
     pub fn delete_playlist(&mut self, playlist_id: PlaylistId) -> Result<(), CatalogError> {
-        let tx = self.write_scope()?;
+        let tx = self.write_tx()?;
         ensure_manual_playlist(&tx, playlist_id)?;
         tx.execute(
             "DELETE FROM playlists WHERE id = ?1",
@@ -744,51 +588,10 @@ impl Catalog {
         track_id: TrackId,
         unique: bool,
     ) -> Result<Option<PlaylistEntry>, CatalogError> {
-        // A savepoint nests inside the scan-wide transaction while behaving
-        // like a standalone transaction outside of one.
-        let transaction = self.write_scope()?;
-        if unique {
-            ensure_manual_playlist(&transaction, playlist_id)?;
-            if transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM playlist_items WHERE playlist_id=?1 AND track_id=?2)",
-                params![playlist_id.to_string(), track_id.to_string()],
-                |r| r.get::<_, bool>(0),
-            )? {
-                return Ok(None);
-            }
-            playlists::ensure_available(&transaction, &[track_id])?;
-        } else {
-            ensure_playlist_exists(&transaction, playlist_id)?;
-        }
-        let position = transaction.query_row(
-            "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_items WHERE playlist_id = ?1",
-            params![playlist_id.to_string()],
-            |row| row.get(0),
-        )?;
-        let added_at_ms = unix_time_ms();
-        transaction.execute(
-            "INSERT INTO playlist_items (playlist_id, track_id, position, added_at_ms)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![
-                playlist_id.to_string(),
-                track_id.to_string(),
-                position,
-                added_at_ms
-            ],
-        )?;
-        let id = transaction.last_insert_rowid();
-        transaction.execute(
-            "UPDATE playlists SET updated_at_ms = ?2 WHERE id = ?1",
-            params![playlist_id.to_string(), added_at_ms],
-        )?;
+        let transaction = self.write_tx()?;
+        let entry = append_track_in_tx(&transaction, playlist_id, track_id, unique)?;
         transaction.commit()?;
-        Ok(Some(PlaylistEntry {
-            id,
-            playlist_id,
-            track_id,
-            position,
-            added_at_ms,
-        }))
+        Ok(entry)
     }
 
     /// Returns whether `track_id` already exists in `playlist_id`.
@@ -852,9 +655,9 @@ impl Catalog {
         playlist_id: PlaylistId,
         track_id: TrackId,
     ) -> Result<usize, CatalogError> {
-        ensure_playlist_exists(&self.connection, playlist_id)?;
         let playlist_str = playlist_id.to_string();
-        let transaction = self.write_scope()?;
+        let transaction = self.write_tx()?;
+        ensure_playlist_exists(&transaction, playlist_id)?;
         let removed = transaction.execute(
             "DELETE FROM playlist_items WHERE playlist_id = ?1 AND track_id = ?2",
             params![&playlist_str, track_id.to_string()],
@@ -919,9 +722,9 @@ impl Catalog {
     ///
     /// Returns an error for a missing track or a failed transaction.
     pub fn set_favorite(&mut self, track_id: TrackId, favorite: bool) -> Result<(), CatalogError> {
-        let playlist_id = self.favorites_playlist_id()?;
-        let existing: Option<i64> = self
-            .connection
+        let transaction = self.write_tx()?;
+        let playlist_id = favorites_playlist_id(&transaction)?;
+        let existing: Option<i64> = transaction
             .query_row(
                 "SELECT item.id FROM playlist_items item
                  WHERE item.playlist_id = ?1 AND item.track_id = ?2 LIMIT 1",
@@ -931,11 +734,14 @@ impl Catalog {
             .optional()?;
         match (favorite, existing) {
             (true, None) => {
-                self.add_to_playlist(playlist_id, track_id)?;
+                append_track_in_tx(&transaction, playlist_id, track_id, false)?;
             }
-            (false, Some(id)) => self.remove_playlist_entry(id)?,
+            (false, Some(id)) => {
+                playlists::edit_entry_in_tx(&transaction, None, id, None)?;
+            }
             _ => {}
         }
+        transaction.commit()?;
         Ok(())
     }
 
@@ -946,7 +752,7 @@ impl Catalog {
     /// Returns an error when the transaction cannot be committed.
     pub fn record_played(&mut self, track_id: TrackId) -> Result<(), CatalogError> {
         let now = unix_time_ms();
-        let transaction = self.write_scope()?;
+        let transaction = self.write_tx()?;
         transaction.execute(
             "INSERT INTO playback_history (track_id, last_played_at_ms, play_count)
              VALUES (?1, ?2, 1)
@@ -1052,33 +858,167 @@ impl Catalog {
     pub fn last_track_id(&self) -> Result<Option<TrackId>, CatalogError> {
         query_last_track_id(&self.connection)
     }
+}
 
-    fn ensure_favorites_playlist(&mut self) -> Result<(), CatalogError> {
-        let exists: bool = self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM playlists WHERE system_kind = ?1)",
-            params![FAVORITES_KIND],
-            |row| row.get(0),
-        )?;
-        if !exists {
-            let now = unix_time_ms();
-            self.connection.execute(
-                "INSERT INTO playlists (id, name, system_kind, created_at_ms, updated_at_ms)
-                 VALUES (?1, 'Favorites', ?2, ?3, ?3)",
-                params![PlaylistId::new().to_string(), FAVORITES_KIND, now],
-            )?;
+fn initialize_connection(connection: &mut Connection, path: &Path) -> Result<(), CatalogError> {
+    if path != Path::new(":memory:") {
+        // Query journal mode before mutating it so opening an already-WAL
+        // database takes only a shared read lock.
+        let journal_mode: String =
+            connection.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+        if !journal_mode.eq_ignore_ascii_case("wal") {
+            connection.pragma_update(None, "journal_mode", "WAL")?;
         }
-        Ok(())
     }
+    migrate(connection)?;
+    ensure_favorites_playlist(connection)?;
+    Ok(())
+}
 
-    fn favorites_playlist_id(&self) -> Result<PlaylistId, CatalogError> {
-        self.connection
-            .query_row(
-                "SELECT id FROM playlists WHERE system_kind = ?1",
-                params![FAVORITES_KIND],
-                |row| parse_playlist_id(row, 0),
-            )
-            .map_err(Into::into)
+fn ensure_favorites_playlist(connection: &mut Connection) -> Result<(), CatalogError> {
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM playlists WHERE system_kind = ?1)",
+        params![FAVORITES_KIND],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        let now = unix_time_ms();
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO playlists (id, name, system_kind, created_at_ms, updated_at_ms)
+             VALUES (?1, 'Favorites', ?2, ?3, ?3)",
+            params![PlaylistId::new().to_string(), FAVORITES_KIND, now],
+        )?;
+        tx.commit()?;
     }
+    Ok(())
+}
+
+fn is_sqlite_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(err, _)
+            if matches!(
+                err.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
+/// Retries a SQLite initialization operation when SQLite returns an immediate
+/// `SQLITE_BUSY`/`SQLITE_LOCKED` (for example, during rollback-to-WAL journal
+/// mode transitions where SQLite bypasses `busy_timeout` to avoid a
+/// SHARED→EXCLUSIVE upgrade deadlock).
+fn retry_on_busy<T, F>(mut op: F) -> Result<T, CatalogError>
+where
+    F: FnMut() -> Result<T, CatalogError>,
+{
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    let mut attempt = 0u32;
+    loop {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(CatalogError::Database(err)) if is_sqlite_busy(&err) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(CatalogError::Database(err));
+                }
+                attempt = attempt.saturating_add(1);
+                let base_ms = (1u64 << attempt.min(6)).min(50);
+                let ticket = BUSY_RETRY_TICKET.fetch_add(1, Ordering::Relaxed);
+                let jitter_ms = (ticket.wrapping_mul(7) % 13) + 1;
+                let delay = std::time::Duration::from_millis(base_ms + jitter_ms)
+                    .min(deadline.saturating_duration_since(now));
+                std::thread::sleep(delay);
+            }
+            Err(other) => return Err(other),
+        }
+    }
+}
+
+fn favorites_playlist_id(connection: &Connection) -> Result<PlaylistId, CatalogError> {
+    connection
+        .query_row(
+            "SELECT id FROM playlists WHERE system_kind = ?1",
+            params![FAVORITES_KIND],
+            |row| parse_playlist_id(row, 0),
+        )
+        .map_err(Into::into)
+}
+
+fn append_track_in_tx(
+    transaction: &Connection,
+    playlist_id: PlaylistId,
+    track_id: TrackId,
+    unique: bool,
+) -> Result<Option<PlaylistEntry>, CatalogError> {
+    if unique {
+        ensure_manual_playlist(transaction, playlist_id)?;
+        if transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM playlist_items WHERE playlist_id=?1 AND track_id=?2)",
+            params![playlist_id.to_string(), track_id.to_string()],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(None);
+        }
+        playlists::ensure_available(transaction, &[track_id])?;
+    } else {
+        ensure_playlist_exists(transaction, playlist_id)?;
+    }
+    let position = transaction.query_row(
+        "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_items WHERE playlist_id = ?1",
+        params![playlist_id.to_string()],
+        |row| row.get(0),
+    )?;
+    let added_at_ms = unix_time_ms();
+    transaction.execute(
+        "INSERT INTO playlist_items (playlist_id, track_id, position, added_at_ms)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            playlist_id.to_string(),
+            track_id.to_string(),
+            position,
+            added_at_ms
+        ],
+    )?;
+    let id = transaction.last_insert_rowid();
+    transaction.execute(
+        "UPDATE playlists SET updated_at_ms = ?2 WHERE id = ?1",
+        params![playlist_id.to_string(), added_at_ms],
+    )?;
+    Ok(Some(PlaylistEntry {
+        id,
+        playlist_id,
+        track_id,
+        position,
+        added_at_ms,
+    }))
+}
+
+/// Deletes tombstones that can no longer be repaired by any future scan.
+///
+/// A tombstone is repairable only through something that still references
+/// it: a playlist item or a playback-history row. A row that is
+/// unavailable, past the retention window, and referenced by nothing
+/// cannot come back — even if the file reappears, evidence matching
+/// inserts (or repairs) by signature, and an orphaned row with no
+/// incoming reference would just be dead weight. Deleting those keeps
+/// the table (and the fuzzy-candidate query that deliberately scans
+/// unavailable rows) bounded across years of retagging and re-encoding.
+///
+/// Runs inside the caller's transaction; returns the number reaped.
+fn reap_stale_tombstones(connection: &Connection, now: i64) -> Result<usize, CatalogError> {
+    let reaped = connection.execute(
+        "DELETE FROM tracks
+         WHERE available = 0
+           AND updated_at_ms < ?1
+           AND NOT EXISTS (SELECT 1 FROM playlist_items item WHERE item.track_id = tracks.id)
+           AND NOT EXISTS (
+                SELECT 1 FROM playback_history played WHERE played.track_id = tracks.id
+            )",
+        params![now.saturating_sub(TOMBSTONE_RETENTION_MS)],
+    )?;
+    Ok(reaped)
 }
 
 /// A dedicated read-only catalog connection that executes queries concurrently
@@ -1102,7 +1042,7 @@ impl CatalogReader {
                 path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )?;
-            conn.busy_timeout(std::time::Duration::from_secs(5))?;
+            conn.busy_timeout(BUSY_TIMEOUT)?;
             conn.execute_batch(
                 "PRAGMA foreign_keys = ON;
                  PRAGMA query_only = ON;",
@@ -1505,81 +1445,92 @@ fn query_last_track_id(connection: &Connection) -> Result<Option<TrackId>, Catal
         .map_err(Into::into)
 }
 
-fn migrate(connection: &Connection) -> Result<(), CatalogError> {
+fn migrate(connection: &mut Connection) -> Result<(), CatalogError> {
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version != 0 && version != SCHEMA_VERSION {
+    if version == SCHEMA_VERSION {
+        return Ok(());
+    }
+    if version != 0 {
         return Err(CatalogError::UnsupportedSchema(version));
     }
-    if version == 0 {
-        connection.execute_batch(
-            "BEGIN IMMEDIATE;
-             CREATE TABLE tracks (
-                 id                 TEXT PRIMARY KEY NOT NULL,
-                 uri                TEXT NOT NULL,
-                 path               TEXT NOT NULL,
-                 title              TEXT NOT NULL,
-                 artist             TEXT NOT NULL,
-                 album              TEXT NOT NULL,
-                 duration_ms        INTEGER NOT NULL,
-                 codec              TEXT NOT NULL,
-                 artwork_hash       BLOB CHECK(artwork_hash IS NULL OR length(artwork_hash) = 32),
-                 device             INTEGER,
-                 inode              INTEGER,
-                 size_bytes         INTEGER NOT NULL,
-                 modified_ns        INTEGER NOT NULL,
-                 audio_signature    BLOB NOT NULL CHECK(length(audio_signature) = 32),
-                 acoustic_fingerprint_algorithm INTEGER,
-                 acoustic_fingerprint BLOB,
-                 available          INTEGER NOT NULL CHECK(available IN (0, 1)),
-                 scan_epoch         INTEGER NOT NULL DEFAULT 0,
-                 created_at_ms      INTEGER NOT NULL,
-                 updated_at_ms      INTEGER NOT NULL,
-                 CHECK (
-                     (acoustic_fingerprint_algorithm IS NULL
-                      AND acoustic_fingerprint IS NULL)
-                     OR
-                     (acoustic_fingerprint_algorithm IS NOT NULL
-                      AND acoustic_fingerprint IS NOT NULL
-                      AND length(acoustic_fingerprint) % 4 = 0)
-                 )
-             );
-             CREATE INDEX tracks_uri_available ON tracks(uri, available);
-             CREATE INDEX tracks_file_identity ON tracks(device, inode, available);
-             CREATE INDEX tracks_audio_signature ON tracks(audio_signature, duration_ms);
-             CREATE INDEX tracks_fuzzy_candidates ON tracks(duration_ms, available)
-                 WHERE acoustic_fingerprint IS NOT NULL;
-             CREATE INDEX tracks_scan_epoch ON tracks(scan_epoch, available);
-
-             CREATE TABLE playlists (
-                 id                 TEXT PRIMARY KEY NOT NULL,
-                 name               TEXT NOT NULL CHECK(length(trim(name)) > 0),
-                 system_kind        TEXT UNIQUE,
-                 created_at_ms      INTEGER NOT NULL,
-                 updated_at_ms      INTEGER NOT NULL
-             );
-             CREATE TABLE playlist_items (
-                 id                 INTEGER PRIMARY KEY AUTOINCREMENT,
-                 playlist_id        TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
-                 track_id           TEXT NOT NULL REFERENCES tracks(id) ON DELETE RESTRICT,
-                 position           INTEGER NOT NULL,
-                 added_at_ms        INTEGER NOT NULL
-             );
-             CREATE INDEX playlist_items_order ON playlist_items(playlist_id, position, id);
-             CREATE INDEX playlist_items_track ON playlist_items(track_id);
-
-             CREATE TABLE playback_history (
-                 track_id           TEXT PRIMARY KEY NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
-                 last_played_at_ms   INTEGER NOT NULL,
-                 play_count         INTEGER NOT NULL
-             );
-             CREATE TABLE catalog_state (
-                 key                TEXT PRIMARY KEY NOT NULL,
-                 value              TEXT NOT NULL
-             );
-             PRAGMA user_version = 2;
-             COMMIT;",
-        )?;
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // Re-check inside the exclusive writer transaction in case another
+    // connection initialized the database concurrently.
+    let current: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if current == SCHEMA_VERSION {
+        tx.commit()?;
+        return Ok(());
     }
+    if current != 0 {
+        return Err(CatalogError::UnsupportedSchema(current));
+    }
+    tx.execute_batch(
+        "CREATE TABLE tracks (
+             id                 TEXT PRIMARY KEY NOT NULL,
+             uri                TEXT NOT NULL,
+             path               TEXT NOT NULL,
+             title              TEXT NOT NULL,
+             artist             TEXT NOT NULL,
+             album              TEXT NOT NULL,
+             duration_ms        INTEGER NOT NULL,
+             codec              TEXT NOT NULL,
+             artwork_hash       BLOB CHECK(artwork_hash IS NULL OR length(artwork_hash) = 32),
+             device             INTEGER,
+             inode              INTEGER,
+             size_bytes         INTEGER NOT NULL,
+             modified_ns        INTEGER NOT NULL,
+             audio_signature    BLOB NOT NULL CHECK(length(audio_signature) = 32),
+             acoustic_fingerprint_algorithm INTEGER,
+             acoustic_fingerprint BLOB,
+             available          INTEGER NOT NULL CHECK(available IN (0, 1)),
+             scan_epoch         INTEGER NOT NULL DEFAULT 0,
+             created_at_ms      INTEGER NOT NULL,
+             updated_at_ms      INTEGER NOT NULL,
+             CHECK (
+                 (acoustic_fingerprint_algorithm IS NULL
+                  AND acoustic_fingerprint IS NULL)
+                 OR
+                 (acoustic_fingerprint_algorithm IS NOT NULL
+                  AND acoustic_fingerprint IS NOT NULL
+                  AND length(acoustic_fingerprint) % 4 = 0)
+             )
+         );
+         CREATE INDEX tracks_uri_available ON tracks(uri, available);
+         CREATE INDEX tracks_file_identity ON tracks(device, inode, available);
+         CREATE INDEX tracks_audio_signature ON tracks(audio_signature, duration_ms);
+         CREATE INDEX tracks_fuzzy_candidates ON tracks(duration_ms, available)
+             WHERE acoustic_fingerprint IS NOT NULL;
+         CREATE INDEX tracks_scan_epoch ON tracks(scan_epoch, available);
+
+         CREATE TABLE playlists (
+             id                 TEXT PRIMARY KEY NOT NULL,
+             name               TEXT NOT NULL CHECK(length(trim(name)) > 0),
+             system_kind        TEXT UNIQUE,
+             created_at_ms      INTEGER NOT NULL,
+             updated_at_ms      INTEGER NOT NULL
+         );
+         CREATE TABLE playlist_items (
+             id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+             playlist_id        TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+             track_id           TEXT NOT NULL REFERENCES tracks(id) ON DELETE RESTRICT,
+             position           INTEGER NOT NULL,
+             added_at_ms        INTEGER NOT NULL
+         );
+         CREATE INDEX playlist_items_order ON playlist_items(playlist_id, position, id);
+         CREATE INDEX playlist_items_track ON playlist_items(track_id);
+
+         CREATE TABLE playback_history (
+             track_id           TEXT PRIMARY KEY NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+             last_played_at_ms   INTEGER NOT NULL,
+             play_count         INTEGER NOT NULL
+         );
+         CREATE TABLE catalog_state (
+             key                TEXT PRIMARY KEY NOT NULL,
+             value              TEXT NOT NULL
+         );
+         PRAGMA user_version = 2;",
+    )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -2131,19 +2082,45 @@ fn create_private_directory(path: &Path) -> std::io::Result<()> {
 }
 
 fn prepare_private_file(path: &Path) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        options.mode(0o600);
-        options.open(path)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+        {
+            Ok(_) => {
+                // Newly created file: no existing SQLite connection can hold
+                // POSIX fcntl locks on this inode yet.
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Never open+close an already-existing SQLite file: POSIX
+                // `close(2)` drops every `fcntl` lock held by this process on
+                // the same inode across all open connections. `metadata` and
+                // `set_permissions` use only `stat(2)`/`chmod(2)`.
+                let mode = std::fs::metadata(path)?.permissions().mode() & 0o777;
+                if mode != 0o600 {
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     }
     #[cfg(not(unix))]
     {
-        options.open(path)?;
-        Ok(())
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -2402,7 +2379,7 @@ mod tests {
         let a = catalog.create_playlist("A").unwrap();
         let b = catalog.create_playlist("B").unwrap();
         let entry = catalog.add_unique(a.id, track.id).unwrap().unwrap();
-        let system = catalog.favorites_playlist_id().unwrap();
+        let system = favorites_playlist_id(&catalog.connection).unwrap();
         assert!(matches!(
             catalog.add_unique(system, track.id),
             Err(CatalogError::SystemPlaylist)
@@ -2626,8 +2603,8 @@ mod tests {
 
     #[test]
     fn initializes_clean_canonical_schema() {
-        let connection = Connection::open_in_memory().expect("connection");
-        migrate(&connection).expect("migration");
+        let mut connection = Connection::open_in_memory().expect("connection");
+        migrate(&mut connection).expect("migration");
 
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -2650,7 +2627,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_schema_without_destroying_user_data() {
-        let connection = Connection::open_in_memory().expect("connection");
+        let mut connection = Connection::open_in_memory().expect("connection");
         connection
             .execute_batch(
                 "CREATE TABLE tracks (id TEXT PRIMARY KEY NOT NULL);
@@ -2660,7 +2637,7 @@ mod tests {
             .expect("outdated schema");
 
         assert!(matches!(
-            migrate(&connection),
+            migrate(&mut connection),
             Err(CatalogError::UnsupportedSchema(99))
         ));
         connection
@@ -2882,26 +2859,54 @@ mod tests {
     }
 
     #[test]
-    fn abort_scan_rolls_back_the_scan_transaction() {
+    fn abort_scan_cancels_session_without_tombstoning_unseen_tracks() {
+        let root = Path::new("/music");
         let mut catalog = Catalog::in_memory().expect("catalog");
-        catalog.begin_scan(Path::new("/music"));
-        catalog
-            .reconcile(&scanned(Path::new("/music/song.flac"), "Song", 61))
-            .expect("track");
+        catalog.begin_scan(root);
+        let existing = catalog
+            .reconcile(&scanned(&root.join("existing.flac"), "Existing", 60))
+            .expect("existing track");
+        catalog.finish_scan().expect("finish initial scan");
 
+        catalog.begin_scan(root);
+        let discovered = catalog
+            .reconcile(&scanned(&root.join("discovered.flac"), "Discovered", 61))
+            .expect("discovered track");
         catalog.abort_scan();
 
-        assert_eq!(
-            catalog.available_tracks().expect("tracks"),
-            [] as [wavora_domain::Track; 0]
+        // An aborted walk must never tombstone unseen rows.
+        assert!(matches!(
+            catalog.finish_scan(),
+            Err(CatalogError::NoActiveScan)
+        ));
+        assert!(
+            catalog
+                .track(existing.id)
+                .expect("existing")
+                .is_some_and(|track| track.available)
         );
-        // The catalog stays usable and the next scan starts a fresh session.
-        catalog.begin_scan(Path::new("/music"));
-        catalog.finish_scan().expect("finish scan after abort");
+        // Already-committed observations remain durable so the next scan starts warm.
+        assert!(
+            catalog
+                .track(discovered.id)
+                .expect("discovered")
+                .is_some_and(|track| track.available)
+        );
+
+        // The catalog stays usable and a fresh scan session works normally.
+        catalog.begin_scan(root);
+        catalog.mark_seen_uri(&existing.uri).expect("mark existing");
+        catalog
+            .mark_seen_uri(&discovered.uri)
+            .expect("mark discovered");
+        assert_eq!(
+            catalog.finish_scan().expect("finish scan after abort"),
+            [] as [TrackId; 0]
+        );
     }
 
     #[test]
-    fn catalog_writes_nest_inside_the_scan_transaction() {
+    fn catalog_writes_succeed_during_active_scan() {
         let root = Path::new("/music");
         let mut catalog = Catalog::in_memory().expect("catalog");
         catalog.begin_scan(root);
@@ -2947,44 +2952,194 @@ mod tests {
 
     #[test]
     fn catalog_reader_reads_concurrently_under_wal_without_blocking() {
-        let root = std::env::temp_dir().join(format!("wavora-wal-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let _ = std::fs::create_dir_all(&root);
-        let db_path = root.join("catalog.db");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("catalog.db");
 
         let mut catalog = Catalog::open(&db_path).expect("catalog open");
         let track_a = catalog
             .reconcile(&scanned(Path::new("/music/song_a.flac"), "Song A", 10))
             .expect("track a");
 
-        // Open a separate read-only connection
         let reader = catalog.reader().expect("reader");
         let initial_tracks = reader.available_tracks().expect("available tracks");
         assert_eq!(initial_tracks.len(), 1);
         assert_eq!(initial_tracks[0].id, track_a.id);
 
-        // Writer opens an active scan
+        // During an active scan, committed batches become immediately visible
+        // to concurrent WAL readers without blocking.
         catalog.begin_scan(Path::new("/music"));
         catalog.mark_seen_uri(&track_a.uri).expect("mark seen");
         let _track_b = catalog
             .reconcile(&scanned(Path::new("/music/song_b.flac"), "Song B", 20))
             .expect("track b");
+        let mid_scan_read = reader.available_tracks().expect("mid-scan read");
+        assert_eq!(mid_scan_read.len(), 2);
 
-        // Reader can still read concurrently from the committed WAL snapshot without blocking!
-        let concurrent_read = reader.available_tracks().expect("concurrent read");
-        assert_eq!(concurrent_read.len(), 1);
-        assert_eq!(concurrent_read[0].id, track_a.id);
+        // Even while a short-lived `BEGIN IMMEDIATE` write transaction is
+        // actively open on the writer connection, the WAL reader reads the
+        // pre-transaction snapshot without blocking.
+        let tx = catalog.write_tx().expect("open write tx");
+        tx.execute(
+            "UPDATE tracks SET title = 'Uncommitted' WHERE id = ?1",
+            params![track_a.id.to_string()],
+        )
+        .expect("uncommitted update");
+        let snapshot_read = reader
+            .track(track_a.id)
+            .expect("snapshot read during active write tx")
+            .expect("track a exists");
+        assert_eq!(snapshot_read.title, "Song A");
+        tx.rollback().expect("rollback test tx");
 
-        // Writer finishes and commits
         catalog.finish_scan().expect("finish scan");
-
-        // Reader now sees both committed tracks
         let updated_read = reader.available_tracks().expect("updated read");
         assert_eq!(updated_read.len(), 2);
+    }
 
-        drop(reader);
-        drop(catalog);
-        let _ = std::fs::remove_dir_all(root);
+    #[test]
+    fn concurrent_connection_records_playback_history_during_active_scan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("library.sqlite3");
+        let root = Path::new("/music");
+
+        let mut scanner_catalog = Catalog::open(&db_path).expect("open scanner catalog");
+        let mut history_catalog = Catalog::open(&db_path).expect("open history catalog");
+
+        scanner_catalog.begin_scan(root);
+        let track_a = scanner_catalog
+            .reconcile(&scanned(&root.join("a.flac"), "Track A", 11))
+            .expect("reconcile track a");
+        scanner_catalog.finish_scan().expect("finish initial scan");
+
+        // Start a second scan and leave it active while `history_catalog`
+        // writes playback history (the exact concurrency pattern between UI
+        // scanning and `PlaybackIo`'s `wavora-history` worker).
+        scanner_catalog.begin_scan(root);
+        scanner_catalog
+            .mark_seen_uris(std::slice::from_ref(&track_a.uri))
+            .expect("mark track a seen");
+        let batch_results = scanner_catalog
+            .reconcile_batch(&[scanned(&root.join("b.flac"), "Track B", 12)])
+            .expect("reconcile batch");
+        let track_b = batch_results
+            .into_iter()
+            .next()
+            .expect("one item")
+            .expect("track b reconciled");
+
+        let started = std::time::Instant::now();
+        history_catalog
+            .record_played(track_a.id)
+            .expect("record existing track during active scan");
+        history_catalog
+            .record_played(track_b.id)
+            .expect("record newly reconciled track during active scan");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "history writes must not stall waiting on an active scan"
+        );
+
+        let recent = history_catalog
+            .recent_tracks(10)
+            .expect("load recent tracks");
+        assert_eq!(recent.len(), 2);
+        assert!(recent.iter().any(|t| t.id == track_a.id));
+        assert!(recent.iter().any(|t| t.id == track_b.id));
+
+        let missing = scanner_catalog.finish_scan().expect("finish active scan");
+        assert_eq!(missing, [] as [TrackId; 0]);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&db_path)
+                .expect("db metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "catalog file must keep private 0600 mode");
+        }
+    }
+
+    #[test]
+    fn concurrent_open_initializes_fresh_catalog_without_races() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("library.sqlite3");
+        let threads = 6usize;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(threads));
+
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(threads);
+            for _ in 0..threads {
+                let path = db_path.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
+                handles.push(scope.spawn(move || {
+                    barrier.wait();
+                    let catalog = Catalog::open(&path).expect("concurrent Catalog::open");
+                    let mode: String = catalog
+                        .connection
+                        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                        .expect("query journal mode");
+                    assert!(mode.eq_ignore_ascii_case("wal"));
+                    let fav_count: i64 = catalog
+                        .connection
+                        .query_row(
+                            "SELECT COUNT(*) FROM playlists WHERE system_kind = ?1",
+                            params![FAVORITES_KIND],
+                            |r| r.get(0),
+                        )
+                        .expect("count favorites");
+                    assert_eq!(fav_count, 1);
+                }));
+            }
+            for handle in handles {
+                handle.join().expect("opener thread must not panic");
+            }
+        });
+    }
+
+    #[test]
+    fn reconcile_batch_chunks_large_bursts_durably() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("library.sqlite3");
+        let root = Path::new("/music");
+
+        let mut scanner_catalog = Catalog::open(&db_path).expect("open scanner catalog");
+        let mut history_catalog = Catalog::open(&db_path).expect("open history catalog");
+
+        let total = RECONCILE_BATCH_CHUNK + 15;
+        let batch: Vec<_> = (0..total)
+            .map(|i| {
+                let mut item = scanned(
+                    &root.join(format!("track-{i:03}.flac")),
+                    &format!("Track {i}"),
+                    u8::try_from(i % 251).expect("fits u8"),
+                );
+                item.audio_signature[1] = u8::try_from(i / 251).expect("fits u8");
+                item.file.inode = Some(1_000 + i as u64);
+                item
+            })
+            .collect();
+
+        scanner_catalog.begin_scan(root);
+        let outcomes = scanner_catalog
+            .reconcile_batch(&batch)
+            .expect("chunked reconcile_batch");
+        assert_eq!(outcomes.len(), total);
+        let tracks: Vec<_> = outcomes
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .expect("all items reconciled");
+        assert_eq!(tracks.len(), total);
+
+        // Concurrent writer immediately sees the last chunk's row and can record a play.
+        history_catalog
+            .record_played(tracks[total - 1].id)
+            .expect("record play for track from final chunk");
+        assert_eq!(
+            scanner_catalog.finish_scan().expect("finish scan"),
+            [] as [TrackId; 0]
+        );
     }
 
     #[test]
