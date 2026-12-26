@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.22] - 2026-12-26
+
 ### Changed
 
 - Navigation now starts in the upper-left corner, leaving the full width
@@ -392,7 +394,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.21...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.22...HEAD
+[0.0.22]: https://github.com/ming2k/wavora/releases/tag/v0.0.22
 [0.0.21]: https://github.com/ming2k/wavora/releases/tag/v0.0.21
 [0.0.20]: https://github.com/ming2k/wavora/releases/tag/v0.0.20
 [0.0.19]: https://github.com/ming2k/wavora/releases/tag/v0.0.19
