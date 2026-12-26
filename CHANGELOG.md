@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   double-clicking to maximize or restore, and resizing from the edges.
   The controls stay in the upper-right corner across pages. The
   lyrics curtain and fullscreen mode hide them.
+- Lyrics stage fullscreen transitions now wait for compositor confirmation
+  before opening or collapsing the curtain, and external fullscreen exits
+  restore the previous page.
 
 ## [0.0.21] - 2026-12-26
 

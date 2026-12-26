@@ -66,7 +66,7 @@
   <releases>
     <release version="0.0.22" date="2026-12-26">
       <description>
-        <p>Added Wayland window controls and a responsive playlist grid. Fixed playback of repeated playlist entries, scanning of folders opened in manual mode, and handling of settings saved by newer versions.</p>
+        <p>Adopted Optics v0.0.128 with Wayland client-side window controls, touch drags, frame hints, suspended-window GPU deferral, a responsive playlist grid, and queued VFX compute passes. Fixed confirmed fullscreen lyrics stage transitions, repeated playlist entry playback, manual-mode launch scans, and newer config schema preservation.</p>
       </description>
     </release>
     <release version="0.0.21" date="2026-12-26">
