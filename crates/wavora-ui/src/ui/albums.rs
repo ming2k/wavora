@@ -1,6 +1,5 @@
 //! Albums: a virtualized cover grid, and one album's tracks.
 
-use super::home::album_subtitle;
 use super::kit::{self, Tone};
 use super::*;
 
@@ -9,6 +8,16 @@ const CARD_MAX_COLUMNS: usize = 8;
 const GRID_SCROLL_ID: &str = "albums-grid";
 /// Card height beyond its square cover: padding, gap, two text lines.
 const CARD_CHROME: f32 = space::SM * 2.0 + space::SM + 40.0;
+
+pub(super) fn album_artist(album: &wavora_app::AlbumSummary, language: Language) -> &str {
+    if album.various_artists {
+        text(language, Key::VariousArtists)
+    } else if album.artist.is_empty() {
+        text(language, Key::UnknownArtist)
+    } else {
+        &album.artist
+    }
+}
 
 pub(super) fn albums(
     app: &mut App,
@@ -27,19 +36,12 @@ pub(super) fn albums(
         return;
     }
     let count = app.derived_albums().len();
-    let subtitle = format!("{count} {}", text(language, Key::Albums));
-    kit::page_header(
-        frame,
-        text(language, Key::AlbumsTitle),
-        Some(&subtitle),
-        |_| {},
-    );
     if count == 0 {
         kit::empty_state(
             frame,
             app_icons,
             Glyph::Album,
-            text(language, Key::AlbumsTitle),
+            None,
             text(language, Key::NoAlbums),
             (width - 80.0).clamp(240.0, 420.0),
         );
@@ -48,16 +50,15 @@ pub(super) fn albums(
 
     let grid_width = (width - CONTENT_PAD).max(160.0);
     let (columns, card) = kit::columns_for(grid_width, CARD_MIN, space::SM, CARD_MAX_COLUMNS);
-    let row_height = card + CARD_CHROME - space::SM * 2.0 + space::SM * 2.0;
+    let row_height = card + CARD_CHROME;
     let row_step = row_height + space::SM;
     let rows = count.div_ceil(columns);
-    let viewport = (height - 72.0).max(80.0);
     let scroll_y = frame
         .scroll_offset(GRID_SCROLL_ID)
         .map_or(0.0, |(_, y)| y)
         .max(0.0);
     let first = (scroll_y / row_step).floor() as usize;
-    let visible = (viewport / row_step).ceil() as usize + 1;
+    let visible = (height / row_step).ceil() as usize + 1;
     let start = first.saturating_sub(1).min(rows);
     let end = (first + visible + 1).min(rows);
 
@@ -95,7 +96,7 @@ pub(super) fn albums(
                                     galleries.album_cover(token, &album.cover_uri),
                                     Glyph::Album,
                                     &album.title,
-                                    &album_subtitle(album, language),
+                                    album_artist(album, language),
                                     card,
                                 )
                                 .clicked
@@ -173,9 +174,9 @@ fn album_detail(
                 let minutes = album.duration_ms / 60_000;
                 let meta = format!(
                     "{}  ·  {} {}  ·  {} {}",
-                    album_subtitle(&album, language),
+                    album_artist(&album, language),
                     album.track_count(),
-                    text(language, Key::TracksInFolder),
+                    text(language, Key::Tracks(album.track_count())),
                     minutes,
                     text(language, Key::Minutes),
                 );
@@ -209,7 +210,7 @@ fn album_detail(
         },
         TableColumn {
             title: text(language, Key::Artist),
-            width: if width >= 720.0 { 220.0 } else { 140.0 },
+            width: 0.0,
         },
         TableColumn {
             title: text(language, Key::Duration),

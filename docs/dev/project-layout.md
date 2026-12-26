@@ -18,7 +18,7 @@ crates/
   wavora-i18n             locale resolution and English / Simplified Chinese copy tables
   wavora-library          SQLite WAL catalog, epoch reconciliation, playlists, favorites, history, artwork_hash references
   wavora-media            file URIs, Symphonia/libopus decode, queue preroll, multi-mode stretcher (Music/Speech/Tape), real-time DSP (dsp.rs), GStreamer output, PipeWire/BlueZ5 latency tracking, scanner, notify watcher, Chromaprint, thumbnails, TTML loader
-  wavora-ui               Optics host loop (runner), CAS disk/GPU artwork cache, page views & product widgets (ui/, ui/kit.rs), theme & design tokens (ui_widgets/)
+  wavora-ui               Optics host loop (runner), artwork worker and GPU texture caches, page views & product widgets (ui/, ui/kit.rs), theme & design tokens (ui_widgets/)
   wavora-visuals          unified GPU VFX pack runtime (vfx/), built-in Chroma Wave shader, optics-gfx renderer
 tests/
   optics_pin.rs           enforces Optics release-tag and 9-package Cargo.lock parity (ADR-0005)
@@ -38,7 +38,6 @@ scripts/
   check-nfr-sync.sh       two-way guard between code constants and docs/reference/nonfunctional.md
   check-packaging-sync.sh guard between SUPPORTED_AUDIO_MIME_TYPES and .desktop MimeType=
   package-release.sh      checks native dependencies and stages the verified Linux binary
-  optics-release-ref.sh   helper script for inspecting Optics git references
 ```
 
 ## Root Configuration Files
@@ -49,7 +48,7 @@ scripts/
 | `.config/nextest.toml` | Local (`15s` slow-timeout, 0 retries) and CI (`retries = 1`, `immediate-final`) test profiles |
 | `.cargo/optics-local.toml` | Opt-in sibling-Optics `[patch]` and `OPTICS_DYNAMIC=1` template for `wavora-dev` |
 | `.githooks/pre-commit` | Runs sync guards and protects `Cargo.lock` when local Optics patches are active |
-| `.github/workflows/ci.yml` | `sync-guards` (compile-free) and `verify` (`fmt`, `clippy`, `nextest`, doc tests, release build, static `ldd` check) |
+| `.github/workflows/ci.yml` | `sync-guards` (compile-free) and `verify` (`fmt`, `clippy`, `nextest`, doc tests, release build, ELF checks and packaged CLI smoke test) |
 
 ## Ownership Rules
 

@@ -108,6 +108,7 @@ pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
 pub fn command_line_paths() -> Vec<PathBuf> {
     std::env::args_os()
         .skip(1)
+        .filter(|arg| !matches!(arg.to_str(), Some("--visuals" | "--lyrics")))
         .map(argument_to_path)
         .filter(|path| path.exists())
         .collect()
@@ -131,14 +132,10 @@ pub fn command_line_open_stage() -> bool {
         )
 }
 
-pub fn command_line_view() -> Option<View> {
-    dev_view_override()
-}
-
 /// Debug builds only: `WAVORA_DEV_VIEW=<route slug>` opens a view at launch,
 /// so the UI can be captured per route (`OPTICS_WINDOW_CAPTURE`). Release
 /// builds keep the deliberate flag-per-entry-point CLI.
-fn dev_view_override() -> Option<View> {
+pub fn command_line_view() -> Option<View> {
     if !cfg!(debug_assertions) {
         return None;
     }
@@ -161,53 +158,44 @@ fn argument_to_path(argument: std::ffi::OsString) -> PathBuf {
 
 pub(crate) const COVER_CANDIDATE_LIMIT: u32 = 12;
 
-impl PlaylistPreview {
-    /// Keep track artwork as fallback if the dedicated cover cannot be decoded.
-    pub(crate) fn with_local_cover(mut self, catalog: &Catalog) -> Self {
-        let path = catalog
-            .path()
-            .with_file_name("playlist-covers")
-            .join(format!("{}.png", self.playlist_id));
-        if path.is_file() {
-            self.cover_candidates.insert(0, path_to_file_uri(&path));
-        }
-        self
+/// Dedicated covers have priority. Keep the track URIs as decode fallbacks.
+pub(super) fn with_local_cover(
+    catalog: &Catalog,
+    id: PlaylistId,
+    mut candidates: Vec<String>,
+) -> Vec<String> {
+    let path = catalog
+        .path()
+        .with_file_name("playlist-covers")
+        .join(format!("{id}.png"));
+    if path.is_file() {
+        candidates.insert(0, path_to_file_uri(&path));
     }
+    candidates
 }
 
-pub(crate) fn load_playlist_previews(
+pub(super) fn load_playlist_previews(
     catalog: &Catalog,
     playlists: &[Playlist],
-) -> Result<Vec<PlaylistPreview>, CatalogError> {
+) -> Result<HashMap<PlaylistId, Vec<String>>, CatalogError> {
     playlists
         .iter()
         .map(|playlist| {
-            catalog
-                .playlist_cover_candidates(playlist.id, COVER_CANDIDATE_LIMIT)
-                .map(|cover_candidates| {
-                    PlaylistPreview {
-                        playlist_id: playlist.id,
-                        cover_candidates,
-                    }
-                    .with_local_cover(catalog)
-                })
+            let id = playlist.id;
+            let candidates = catalog.playlist_cover_candidates(id, COVER_CANDIDATE_LIMIT)?;
+            Ok((id, with_local_cover(catalog, id, candidates)))
         })
         .collect()
 }
 
-pub(crate) fn playlist_preview(playlist_id: PlaylistId, tracks: &[Track]) -> PlaylistPreview {
+pub(super) fn playlist_preview(tracks: &[Track]) -> Vec<String> {
     let mut seen = HashSet::new();
-    let cover_candidates = tracks
+    tracks
         .iter()
-        .filter(|track| track.available)
-        .filter(|track| seen.insert(track.uri.as_str()))
-        .map(|track| track.uri.clone())
+        .filter(|track| track.available && seen.insert(track.uri.as_str()))
         .take(COVER_CANDIDATE_LIMIT as usize)
-        .collect();
-    PlaylistPreview {
-        playlist_id,
-        cover_candidates,
-    }
+        .map(|track| track.uri.clone())
+        .collect()
 }
 
 pub(crate) fn mode_toast_animation(elapsed: Duration) -> Option<(f32, f32)> {
@@ -504,7 +492,6 @@ mod tests {
 
     #[test]
     fn playlist_preview_keeps_local_available_candidates_in_order() {
-        let playlist_id = PlaylistId::new();
         let tracks = [
             preview_track("file:///music/a.flac", true),
             preview_track("file:///music/a.flac", true),
@@ -512,12 +499,9 @@ mod tests {
             preview_track("file:///music/b.flac", true),
         ];
 
-        let preview = playlist_preview(playlist_id, &tracks);
+        let preview = playlist_preview(&tracks);
 
-        assert_eq!(
-            preview.cover_candidates,
-            ["file:///music/a.flac", "file:///music/b.flac"]
-        );
+        assert_eq!(preview, ["file:///music/a.flac", "file:///music/b.flac"]);
     }
 
     #[test]
@@ -573,10 +557,11 @@ mod tests {
     }
 
     #[test]
-    fn daisy_bell_demo_lyrics_load_and_resolve_active_cues_by_timestamp() {
+    fn coastline_demo_lyrics_load_and_resolve_active_cues_by_timestamp() {
         let audio_path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/lyrics/Daisy_Bell.flac");
-        let uri = wavora_media::path_to_file_uri(&audio_path.canonicalize().unwrap_or(audio_path));
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/lyrics/Coastline.flac");
+        let uri =
+            wavora_media::path_to_file_uri(&audio_path.canonicalize().expect("playable demo file"));
         let loaded = wavora_media::load_sidecar_lyrics(&uri)
             .expect("load lyrics")
             .expect("lyrics document exists");
@@ -584,24 +569,16 @@ mod tests {
         let doc = loaded.document;
         assert_eq!(doc.cues.len(), 8);
 
-        // At 1000ms: Cue 0 is active ("Daisy, Daisy,")
-        let active_at_1s = doc.active_cue_indices(1_000);
-        assert_eq!(active_at_1s, vec![0]);
         assert_eq!(
             doc.cues[0].original_text().map(|t| t.text.as_str()),
-            Some("Daisy, Daisy,")
+            Some("Morning light")
         );
-
-        // At 3000ms: Cue 1 is active ("Give me your answer, do!")
-        let active_at_3s = doc.active_cue_indices(3_000);
-        assert_eq!(active_at_3s, vec![1]);
-
-        // At 5000ms: Cue 2 is active ("I'm half crazy,")
-        let active_at_5s = doc.active_cue_indices(5_000);
-        assert_eq!(active_at_5s, vec![2]);
-
-        // Beyond song duration: no cues active
-        let active_after_end = doc.active_cue_indices(30_000);
-        assert_eq!(active_after_end, [] as [usize; 0]);
+        // Each line owns exactly three seconds, including its first millisecond.
+        for index in 0..8 {
+            let start = index as u64 * 3_000;
+            assert_eq!(doc.active_cue_indices(start), [index]);
+            assert_eq!(doc.active_cue_indices(start + 2_999), [index]);
+        }
+        assert_eq!(doc.active_cue_indices(24_000), [] as [usize; 0]);
     }
 }

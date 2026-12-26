@@ -80,8 +80,32 @@ pub mod control {
     pub const MODE_MIN: f32 = 260.0;
     pub const MODE_MAX: f32 = 320.0;
     pub const FORMAT_TILE_MIN: f32 = 104.0;
-    /// Navigation tiles' minimum.
+    /// Large controls and comfortable drag targets.
     pub const LG: f32 = 48.0;
+}
+
+/// Playlist gallery and anchored name editor.
+pub mod playlist {
+    pub const CARD_MIN: f32 = 252.0;
+    pub const DETAIL_COVER_MIN_WIDTH: f32 = 420.0;
+    pub const DETAIL_COVER: f32 = 152.0;
+    pub const DETAIL_COVER_COMPACT: f32 = 104.0;
+    pub const ROW_HEIGHT: f32 = 44.0;
+    pub const SLEEVE_MAX: f32 = 248.0;
+    pub const EDITOR_MAX: f32 = 360.0;
+}
+
+/// Search stays usable when the queue reduces the content width.
+pub mod search {
+    pub const MIN_WIDTH: f32 = 216.0;
+    pub const MAX_WIDTH: f32 = 320.0;
+    pub const SUMMARY_MIN: f32 = 96.0;
+}
+
+/// Track table breakpoints and preferred column widths.
+pub mod track_table {
+    pub const ALBUM_MIN_WIDTH: f32 = 640.0;
+    pub const DURATION: f32 = 70.0;
 }
 
 /// Equalizer analyzer dimensions in logical pixels.

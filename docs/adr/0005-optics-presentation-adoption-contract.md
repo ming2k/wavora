@@ -65,11 +65,12 @@ Wavora builds on the pre-1.0 Optics graphics stack (`optics-app`,
 2. **Startup Linked-Library Floor (`wavora_ui::runner::require_supported_optics`)**:
    - At startup, Wavora checks `optics_window::version()`,
      `optics_ui::version()`, and `optics_gfx::version()` against
-     `MINIMUM_LINKED_OPTICS = (0, 0, 96)`, returning `UiError::OpticsTooOld`
+     `MINIMUM_LINKED_OPTICS` in `runner.rs`, returning `UiError::OpticsTooOld`
      on mismatch instead of running against an incompatible ABI.
-3. **Record-Only Host Canvas & Localized Damage Sets**:
-   - `Application::builder(window)` records GPU visual layers strictly inside
-     `.on_record(|mut host: RecordHost| ...)` via `host.encoder()`.
+3. **Host Canvas & Localized Damage Sets**:
+   - The original implementation recorded visual layers via `RecordHost`.
+     The [multipass pipeline](0016-unified-vfx-packs-and-internal-multipass-pipeline.md)
+     prepares stage textures during UI build. Optics owns window presentation.
    - UI damage sets (`ui.damage_rects`) remain localized for both opened and
      dismissed popups (asserted in `crates/wavora-ui/src/ui/tests.rs`).
 4. **DevTools Policy (`runner::devtools_mode`)**:

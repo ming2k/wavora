@@ -145,12 +145,16 @@ pub(super) fn home(
                         .gap(space::MD)
                         .cross(Align::Stretch)
                         .show(|frame| {
-                            kit::section_header(
+                            if kit::section_header(
                                 frame,
                                 "home-for-you",
                                 text(language, Key::ForYou),
-                                None,
-                            );
+                                recent_items
+                                    .is_empty()
+                                    .then(|| text(language, Key::RecentlyPlayed)),
+                            ) {
+                                action = Some(HomeAction::OpenRecent);
+                            }
                             if content_width >= WIDE_HERO_BREAKPOINT {
                                 let hero_width = ((content_width - space::MD) * 0.58).floor();
                                 let actions_width =
@@ -443,20 +447,16 @@ fn daily_mix_hero(
         galleries.album_cover(token, uri)
     });
 
+    let count = summary.track_count;
+    let tracks = format!("{count} {}", text(language, Key::Tracks(count)));
     let stats_line = if summary.total_minutes > 0 {
         format!(
-            "{} {} · {} {}",
-            summary.track_count,
-            text(language, Key::TracksInFolder),
+            "{tracks} · {} {}",
             summary.total_minutes,
-            text(language, Key::Minutes),
+            text(language, Key::Minutes)
         )
     } else {
-        format!(
-            "{} {}",
-            summary.track_count,
-            text(language, Key::TracksInFolder),
-        )
+        tracks
     };
     let hint_line = if summary.artists_preview.is_empty() {
         text(language, Key::DailyMixHint)
@@ -581,8 +581,14 @@ fn quick_actions_stack(
         let token = album_token(uri);
         galleries.album_cover(token, uri)
     });
-    let favorites_subtitle = format!("{favorite_count} {}", text(language, Key::TracksInFolder));
-    let library_subtitle = format!("{total_tracks} {}", text(language, Key::TracksInFolder));
+    let favorites_subtitle = format!(
+        "{favorite_count} {}",
+        text(language, Key::Tracks(favorite_count))
+    );
+    let library_subtitle = format!(
+        "{total_tracks} {}",
+        text(language, Key::Tracks(total_tracks))
+    );
 
     frame
         .column()
@@ -858,20 +864,6 @@ fn track_tile(
     response
 }
 
-pub(super) fn album_subtitle(album: &wavora_app::AlbumSummary, language: Language) -> String {
-    if album.various_artists {
-        text(language, Key::VariousArtists).to_owned()
-    } else if album.artist.is_empty() {
-        format!(
-            "{} {}",
-            album.track_count(),
-            text(language, Key::TracksInFolder)
-        )
-    } else {
-        album.artist.clone()
-    }
-}
-
 /// The empty-library home: what Wavora is, and the one action that matters.
 fn welcome(
     app: &mut App,
@@ -894,7 +886,7 @@ fn welcome(
                 frame,
                 app_icons,
                 Glyph::FolderPlus,
-                text(language, Key::WelcomeTitle),
+                Some(text(language, Key::WelcomeTitle)),
                 text(language, Key::WelcomeBody),
                 (width - 80.0).clamp(240.0, 460.0),
             );

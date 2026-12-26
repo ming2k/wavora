@@ -45,14 +45,14 @@ exchange formats from internal GPU-accelerated rendering and analysis.
 
 ## Complete examples
 
-The repository provides fully working examples under `examples/lyrics/`:
+Run `wavora --lyrics examples/lyrics/Coastline.flac` from the repository
+root. This 24-second instrumental was generated with OpenAI Sound for
+Wavora. Its TTML sidecar uses eight lines of original bilingual captions
+to demonstrate word highlighting and translation without a vocal track.
 
-1. **`examples/lyrics/Daisy_Bell.flac.ttml`**:
-   An end-to-end playable test track paired with CC0 audio (`Daisy_Bell.flac`). Includes
-   word-by-word timed syllables and synchronized Chinese translations.
-2. **`examples/lyrics/Signal.flac.ttml`**:
-   Demonstrates multi-agent singing, background vocals (`<span ttm:role="x-bg">`), and
-   secondary translations.
+- `Shenandoah.mp3` and its TTML sidecar demonstrate a longer vocal recording.
+- `Signal.flac.ttml` is a parser fixture for multiple agents, background
+  vocals and translations. It has no accompanying audio.
 
 ### Minimal document
 

@@ -20,15 +20,16 @@ pub(crate) mod stage_compositor;
 pub mod style;
 mod vfx_port;
 mod visuals;
+pub(crate) mod window_chrome;
 pub(crate) use visuals::install_vfx_paths;
 
 #[cfg(test)]
 mod tests;
 
-use chrome::{compact_navigation, main_content, sidebar, sidebar_intrinsic_width, transient_toast};
+use chrome::{main_content, navigation, transient_toast};
 use library::library;
 use lyrics::{
-    floating_chrome_hits_pointer, lyrics_with_offset, render_stage_floating_chrome,
+    StageFloatingChromeGeometry, lyrics_with_offset, render_stage_floating_chrome,
     stage_has_behind_glass_ui,
 };
 use menu_ui::{track_playlist_picker, track_row_menu};
@@ -38,6 +39,7 @@ use queue::{queue, queue_layout, queue_panel_animation};
 use recent::recent;
 use settings::settings;
 pub use stage_compositor::StageCompositor;
+pub use window_chrome::Action as WindowAction;
 
 // Cross-module helpers live in their own modules; feature modules reach
 // them with a plain `use` sibling import rather than a re-export here
@@ -49,11 +51,10 @@ use compose::{TableColumn, TableOpts, adjust_float_on_scroll, place_hovered, tab
 use icons::{Glyph, Icons};
 use optics_ui::{
     Align, Band, Color, Frame, Insets, LayoutOpts, PlaceMode, PlaceOpts, Rect, Response, TextBuf,
-    Theme,
 };
 use std::cell::RefCell;
 use style::palette;
-use wavora_app::{App, PlaylistDisplay, ScanPolicy, SettingsCategory, View};
+use wavora_app::{App, ScanPolicy, SettingsCategory, View};
 use wavora_domain::{
     PlaybackMode, PlaybackSpeed, PlaylistId, TimeStretchMode, Track, TrackId, format_duration,
 };
@@ -61,21 +62,18 @@ use wavora_i18n::{Key, Language, LanguagePreference, builtin_theme_text, text};
 use wavora_visuals::{SharedVisualState, VisualRenderer};
 
 /// Inset between the window edge and the shell panels.
-const ROOT_PAD: f32 = 12.0;
+const ROOT_PAD: f32 = space::MD;
 /// Gutter between shell panels.
-const GAP: f32 = 12.0;
+const GAP: f32 = space::MD;
 /// Visual content margin inside the main surface card.
 pub(super) const CONTENT_PAD: f32 = space::XXL + space::XS;
-const COMPACT_NAV_HEIGHT: f32 = 48.0;
+const HEADER_HEIGHT: f32 = control::MD;
 /// The floating player card.
 const PLAYER_HEIGHT: f32 = 72.0;
 const TIMELINE_TRACK_THICKNESS: f32 = 4.0;
 const TIMELINE_KNOB_SIZE: f32 = 12.0;
 const TIMELINE_TIME_WIDTH: f32 = 40.0;
 const TIMELINE_GAP: f32 = 10.0;
-pub(super) const SIDEBAR_MIN_WIDTH: f32 = 216.0;
-pub(super) const SIDEBAR_MAX_WIDTH: f32 = 260.0;
-pub(super) const SIDEBAR_WIDTH: f32 = 232.0;
 const QUEUE_PANEL_WIDTH: f32 = 300.0;
 /// Symmetric horizontal/vertical padding of the compact artwork-only queue rail.
 /// Must be at least [`crate::ui_widgets::SCROLLBAR_RESERVE`] so overflowing
@@ -88,8 +86,6 @@ const QUEUE_COMPACT_ITEM_SIZE: f32 = QUEUE_ARTWORK_SIZE + QUEUE_COMPACT_ROW_PAD 
 const QUEUE_COMPACT_WIDTH: f32 = QUEUE_COMPACT_ITEM_SIZE + QUEUE_COMPACT_PANEL_PAD * 2.0;
 const QUEUE_FULL_MIN_CONTENT_WIDTH: f32 = 520.0;
 const QUEUE_ITEM_HEIGHT: f32 = 64.0;
-/// Width at which the sidebar mounts.
-const DESKTOP_MIN_WIDTH: f32 = 760.0;
 
 /// Per-frame geometry and choreography for the bottom-up / top-down Lyrics
 /// curtain overlay (`Band::Chrome`).
@@ -201,33 +197,35 @@ pub fn take_ui_frame_dirty() -> bool {
     kit::take_frame_dirty()
 }
 
-/// The Optics theme for `theme_index` in the dark appearance (tests, tools).
-#[must_use]
-pub fn theme(_theme_index: usize) -> Theme {
-    crate::ui_widgets::Palette::new(
-        crate::ui_widgets::Appearance::Dark,
-        wavora_visuals::DEFAULT_STAGE_ACCENT,
-    )
-    .theme()
-}
-
-/// Default accent RGB used when no external VFX pack overrides it.
-#[must_use]
-pub fn active_theme_accent(_app: &App) -> [u8; 3] {
-    wavora_visuals::DEFAULT_STAGE_ACCENT
-}
-
 /// Artwork sources the frame draws from.
 #[derive(Clone, Copy)]
 pub struct Galleries<'a> {
     pub current: Option<ArtworkTexture>,
-    pub playlists: &'a ArtworkGallery<PlaylistId>,
+    pub playlists: &'a RefCell<ArtworkGallery<PlaylistId>>,
     pub queue: &'a ArtworkGallery<TrackId>,
     pub albums: &'a RefCell<ArtworkGallery<u64>>,
     pub device: Option<&'a optics_gfx::Device>,
 }
 
 impl Galleries<'_> {
+    /// The gallery may evict only off-screen textures. Request the same rows
+    /// the grid builds, or just the selected cover in the detail view.
+    fn playlist_covers(
+        &self,
+        app: &App,
+        ids: impl Iterator<Item = PlaylistId> + Clone,
+    ) -> std::cell::RefMut<'_, ArtworkGallery<PlaylistId>> {
+        let mut gallery = self.playlists.borrow_mut();
+        gallery.synchronize(ids.map(|id| (id, app.playlist_cover_candidates(id))));
+        gallery.set_active(true);
+        if let Some(device) = self.device
+            && gallery.prepare(device)
+        {
+            kit::mark_frame_dirty();
+        }
+        gallery
+    }
+
     /// Returns the album cover texture for `(token, cover_uri)` on the current
     /// frame: hits the LRU GPU cache in O(1), otherwise attempts a bounded
     /// synchronous CAS disk-cache decode+upload (`<= 4 ms` frame budget) so
@@ -250,25 +248,20 @@ impl Galleries<'_> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Shell {
     pad: f32,
-    sidebar_width: f32,
-    show_player: bool,
-    show_compact_nav: bool,
+    body_height: f32,
     queue_layout: QueueLayout,
     queue_animation: QueuePanelAnimation,
     queue_gap: f32,
     show_queue: bool,
-    content_x: f32,
     content_y: f32,
     content_width: f32,
     content_height: f32,
 }
 
-fn shell_geometry(width: f32, height: f32, sidebar_width: f32, queue_progress: f32) -> Shell {
+fn shell_geometry(width: f32, height: f32, queue_progress: f32) -> Shell {
     let pad = ROOT_PAD;
-    let show_sidebar = width >= DESKTOP_MIN_WIDTH;
-    let sidebar_width = if show_sidebar { sidebar_width } else { 0.0 };
     let show_queue = queue_progress > f32::EPSILON;
-    let queue_layout = queue_layout(width, sidebar_width, show_sidebar);
+    let queue_layout = queue_layout(width);
     let queue_animation =
         queue_panel_animation(queue_layout, if show_queue { queue_progress } else { 0.0 });
     let queue_gap = if show_queue {
@@ -276,49 +269,17 @@ fn shell_geometry(width: f32, height: f32, sidebar_width: f32, queue_progress: f
     } else {
         0.0
     };
-    let show_player = true;
-    let show_compact_nav = !show_sidebar;
-    let content_x = pad
-        + if show_sidebar {
-            sidebar_width + GAP
-        } else {
-            0.0
-        };
-    let nav = if show_compact_nav {
-        COMPACT_NAV_HEIGHT + GAP
-    } else {
-        0.0
-    };
-    let content_y = pad + nav;
-    let content_width = (width
-        - pad * 2.0
-        - if show_sidebar {
-            sidebar_width + GAP
-        } else {
-            0.0
-        }
-        - queue_animation.reserved_width
-        - queue_gap)
-        .max(1.0);
-    let content_height = (height
-        - pad * 2.0
-        - nav
-        - if show_player {
-            PLAYER_HEIGHT + GAP
-        } else {
-            0.0
-        })
-    .max(1.0);
+    let content_y = pad + HEADER_HEIGHT + GAP;
+    let body_height = (height - content_y - pad).max(1.0);
+    let content_width = (width - pad * 2.0 - queue_animation.reserved_width - queue_gap).max(1.0);
+    let content_height = (body_height - PLAYER_HEIGHT - GAP).max(1.0);
     Shell {
         pad,
-        sidebar_width,
-        show_player,
-        show_compact_nav,
+        body_height,
         queue_layout,
         queue_animation,
         queue_gap,
         show_queue,
-        content_x,
         content_y,
         content_width,
         content_height,
@@ -336,17 +297,20 @@ pub struct StageHost<'a> {
     pub input: &'a optics_ui::Input,
 }
 
+/// Build one frame in window coordinates. The runner dispatches any
+/// requested window action on the thread that owns the native surface.
 pub fn build(
     app: &mut App,
     frame: &mut Frame,
     app_icons: &Icons,
     width: f32,
     height: f32,
+    window: optics_window::WindowState,
     galleries: Galleries<'_>,
     stage_host: Option<StageHost<'_>>,
     search_buf: &mut TextBuf,
     playlist_name_buf: &mut TextBuf,
-) {
+) -> Option<WindowAction> {
     let vfx_accent = stage_host
         .as_ref()
         .and_then(|host| host.renderer.vfx().active_accent());
@@ -378,9 +342,8 @@ pub fn build(
     };
     frame.set_theme(frame_theme);
     let language = app.language();
-    let sidebar_width = sidebar_intrinsic_width(frame, language);
-    let queue_progress = app.queue_panel_progress();
-    let shell = shell_geometry(width, height, sidebar_width, queue_progress);
+    let shell = shell_geometry(width, height, app.queue_panel_progress());
+    let controls = window_chrome::cluster(window, width);
 
     let mut stage_host = stage_host;
     if let Some(host) = stage_host.as_mut() {
@@ -405,7 +368,9 @@ pub fn build(
     // Lyrics curtain so the sheet physically covers and uncovers the real page.
     // Once the opaque curtain is settled flush at `1.0`, skip building the
     // occluded shell to save layout and draw work.
-    if !lyrics_settled {
+    let action = if lyrics_settled {
+        None
+    } else {
         let shell_stage_host = if lyrics_visible {
             None
         } else {
@@ -414,71 +379,66 @@ pub fn build(
                 .map(|host| (host.renderer, host.device, host.visuals))
         };
         frame
-            .row()
+            .column()
             .flex(1.0)
-            .gap(0.0)
+            .gap(GAP)
             .padding(shell.pad)
             .cross(Align::Stretch)
             .show(|frame| {
-                if shell.sidebar_width > 0.0 {
-                    sidebar(
-                        app,
-                        frame,
-                        app_icons,
-                        shell.sidebar_width,
-                        height - shell.pad * 2.0,
-                        language,
-                        galleries.playlists,
-                    );
-                    frame.spacer(GAP);
-                }
+                navigation(app, frame, app_icons, language, width, controls);
                 frame
-                    .column()
+                    .row()
                     .flex(1.0)
-                    .gap(GAP)
+                    .gap(0.0)
                     .cross(Align::Stretch)
                     .show(|frame| {
-                        if shell.show_compact_nav {
-                            compact_navigation(app, frame, app_icons, language);
-                        }
-                        main_content(
-                            app,
-                            frame,
-                            app_icons,
-                            shell.content_width,
-                            shell.content_height,
-                            language,
-                            galleries,
-                            shell_stage_host,
-                            search_buf,
-                            playlist_name_buf,
-                        );
-                        if shell.show_player {
-                            player_bar(
+                        frame
+                            .column()
+                            .flex(1.0)
+                            .gap(GAP)
+                            .cross(Align::Stretch)
+                            .show(|frame| {
+                                main_content(
+                                    app,
+                                    frame,
+                                    app_icons,
+                                    shell.content_width,
+                                    shell.content_height,
+                                    language,
+                                    galleries,
+                                    shell_stage_host,
+                                    search_buf,
+                                    playlist_name_buf,
+                                );
+                                player_bar(
+                                    app,
+                                    frame,
+                                    app_icons,
+                                    shell.content_width,
+                                    language,
+                                    galleries.current,
+                                );
+                            });
+                        if shell.show_queue {
+                            frame.spacer(shell.queue_gap);
+                            queue(
                                 app,
                                 frame,
                                 app_icons,
-                                shell.content_width,
+                                shell.body_height,
                                 language,
-                                galleries.current,
+                                galleries.queue,
+                                shell.queue_layout,
+                                shell.queue_animation,
                             );
                         }
                     });
-                if shell.show_queue {
-                    frame.spacer(shell.queue_gap);
-                    queue(
-                        app,
-                        frame,
-                        app_icons,
-                        height - shell.pad * 2.0,
-                        language,
-                        galleries.queue,
-                        shell.queue_layout,
-                        shell.queue_animation,
-                    );
-                }
             });
-    }
+
+        // Window buttons paint beneath the curtain. Its scrim owns input
+        // throughout the transition, including a pending button release.
+        window_chrome::draw(frame, app_icons, language, width, window).filter(|_| !lyrics_visible)
+    };
 
     if lyrics_visible {
         let curtain = lyrics_curtain_geometry(height, lyrics_progress);
@@ -501,6 +461,16 @@ pub fn build(
             h: height,
         };
         let fg_offset_y = curtain.sheet_y + curtain.content_parallax_y;
+        let stage_geometry = |presentation| {
+            StageFloatingChromeGeometry::resolve(
+                width,
+                height,
+                fg_offset_y,
+                presentation,
+                galleries.current.is_some(),
+            )
+        };
+        let mut geometry = stage_geometry(presentation);
 
         app.set_visual_viewport(Some((0.0, curtain.sheet_y, width, height)));
         let overlay_post_active = stage_host.as_ref().is_some_and(|host| {
@@ -527,19 +497,13 @@ pub fn build(
             let is_playing = app.playback_state.is_playing();
             let artwork_arg = galleries.current.map(|tex| (tex.raw, tex.revision));
             let (px, py) = app.pointer_pos();
-            let pointer_occluded = curtain.mid_flight
-                || app.lyrics_drag_active()
-                || floating_chrome_hits_pointer(
-                    width,
-                    height,
-                    fg_offset_y,
-                    presentation,
-                    galleries.current.is_some(),
-                    app.fullscreen_chrome_opacity(),
-                    frame.reduced_motion(),
-                    px,
-                    py,
-                );
+            let over_chrome = geometry.hit_contains(
+                px,
+                py,
+                app.fullscreen_chrome_opacity(),
+                frame.reduced_motion(),
+            );
+            let pointer_occluded = curtain.mid_flight || app.lyrics_drag_active() || over_chrome;
             {
                 let vfx = host.renderer.vfx_mut();
                 vfx.set_display_scale(frame.scale());
@@ -576,20 +540,8 @@ pub fn build(
                         || presentation.deck.style == wavora_visuals::vfx::DeckStyle::Custom
                         || presentation.layout != wavora_visuals::vfx::PresentationLayout::Split;
 
-                    let (px, py) = app.pointer_pos();
-                    let suppress_pointer = curtain.mid_flight
-                        || (!app.lyrics_drag_active()
-                            && floating_chrome_hits_pointer(
-                                width,
-                                height,
-                                fg_offset_y,
-                                presentation,
-                                galleries.current.is_some(),
-                                app.fullscreen_chrome_opacity(),
-                                frame.reduced_motion(),
-                                px,
-                                py,
-                            ));
+                    let suppress_pointer =
+                        curtain.mid_flight || (!app.lyrics_drag_active() && over_chrome);
 
                     let capture = host.device.and_then(|device| {
                         if host.compositor.is_none() {
@@ -654,6 +606,7 @@ pub fn build(
                                                     language,
                                                     galleries.current,
                                                     presentation,
+                                                    geometry,
                                                 );
                                                 stage_frame.set_opacity(prev_opacity);
                                             },
@@ -757,6 +710,7 @@ pub fn build(
                     wavora_visuals::vfx::AiryDeckConfig::default(),
                 );
             }
+            geometry = stage_geometry(presentation);
         }
         let vfx_takes_over_stage = stage_display.is_some()
             && (presentation.lyrics.style == wavora_visuals::vfx::LyricsStyle::Custom
@@ -847,6 +801,7 @@ pub fn build(
                                 language,
                                 galleries.current,
                                 presentation,
+                                geometry,
                             );
                             frame.set_opacity(prev_opacity);
                         });
@@ -864,8 +819,7 @@ pub fn build(
             app,
             frame,
             app_icons,
-            width,
-            height,
+            geometry,
             fg_offset_y,
             curtain.content_opacity,
             language,
@@ -905,6 +859,7 @@ pub fn build(
     transient_toast(app, frame, app_icons, width, height);
     kit::render_tooltip(frame, height);
     equalizer::end_frame();
+    action
 }
 
 pub(super) fn build_vfx_track_meta(app: &App) -> Option<wavora_visuals::vfx::VfxTrackMeta> {

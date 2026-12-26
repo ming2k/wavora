@@ -24,8 +24,12 @@ fail() {
 [ -f "$desktop_file" ] || fail "missing $desktop_file"
 [ -f "$constant_file" ] || fail "missing $constant_file"
 
-# Extract the declared MIME types from the desktop file.
-declared="$(grep -E '^MimeType=' "$desktop_file" | head -n1 | cut -d= -f2- | tr ';' '\n' | sed '/^$/d' | sort -u)"
+# Require exactly one declaration and compare sorted lists including duplicates.
+mapfile -t lines < <(sed -n 's/^MimeType=//p' "$desktop_file")
+if (( ${#lines[@]} != 1 )); then
+    fail "expected one MimeType= line in $desktop_file"
+fi
+declared="$(tr ';' '\n' <<<"${lines[0]}" | sed '/^$/d' | sort)"
 
 # Extract the constant from the Rust source. Matches the array body between
 # the constant name and its closing bracket, then pulls out quoted strings.
@@ -34,12 +38,8 @@ expected="$(sed -n '/pub const SUPPORTED_AUDIO_MIME_TYPES/,/^];/p' "$constant_fi
 if [ -z "$expected" ]; then
     fail "could not parse SUPPORTED_AUDIO_MIME_TYPES from $constant_file"
 fi
-if [ -z "$declared" -a ! -s /dev/null ]; then
-    fail "desktop file declares no MimeType= line"
-fi
 if [ -z "$declared" ]; then
-    fail "desktop file declares no MimeType= line"
-    exit 1
+    fail "desktop file declares no MIME types"
 fi
 
 if [ "$declared" = "$expected" ]; then

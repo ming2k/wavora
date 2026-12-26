@@ -1,16 +1,5 @@
 //! Shared small UI formatting helpers.
 
-pub(super) fn ellipsize(value: &str, max_chars: usize) -> String {
-    let count = value.chars().count();
-    if count <= max_chars {
-        return value.to_owned();
-    }
-    let keep = max_chars.saturating_sub(1);
-    let mut result = value.chars().take(keep).collect::<String>();
-    result.push('…');
-    result
-}
-
 pub(super) fn track_metadata(artist: &str, album: &str) -> Option<String> {
     let artist = artist.trim();
     let album = album.trim();

@@ -10,6 +10,12 @@ Download the Linux x86-64 `.tar.gz` archive and its matching `.sha256`
 file from the [latest release](https://github.com/ming2k/wavora/releases/latest).
 The archive includes statically linked Optics. The system must provide
 libopus, Vulkan 1.3, Wayland and GStreamer 1.20+ with an audio sink.
+
+The interface and lyrics rely on system font coverage. If Chinese lyrics
+render as boxes, run `fc-list :lang=zh family`. An empty result means
+Fontconfig cannot find a Chinese font. Install a family such as Noto Sans
+CJK SC (`fonts-noto-cjk` on Ubuntu) and restart Wavora.
+
 For Compose key sequences, install your distribution's XKB Compose tables.
 If startup logs `XKB-679`, check for the locale data under
 `/usr/share/X11/locale/` or configure `XCOMPOSEFILE` for your locale.
@@ -78,7 +84,10 @@ cargo build --workspace --release --locked
 ```
 
 Check runtime libraries and create the archive in `target/stage/`. The
-script fails on missing dependencies or dynamically linked Optics libraries.
+script uses `CARGO_TARGET_DIR` when set. It checks runtime dependencies and
+static Optics linkage, unpacks the archive and tests the installed executable
+against a temporary catalog. Run it from a checkout without local Optics
+patches so the release uses the version in `Cargo.lock`.
 
 ```bash
 scripts/package-release.sh
@@ -93,7 +102,7 @@ target/release/wavora ~/Music
 # Open directly into the Visual Stage
 target/release/wavora --visuals
 
-# Queue one or more audio files
+# Start playback with an audio file
 target/release/wavora /path/to/track.flac
 ```
 

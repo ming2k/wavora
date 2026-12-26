@@ -721,14 +721,11 @@ mod tests {
     }
 
     #[test]
-    fn parses_daisy_bell_demo_ttml_with_segments_and_translations() {
-        let xml = include_str!("../../../examples/lyrics/Daisy_Bell.flac.ttml");
-        let doc = parse_ttml(xml).expect("parse daisy bell ttml");
-        assert_eq!(
-            doc.metadata.title.as_deref(),
-            Some("Daisy Bell (Bicycle Built for Two)")
-        );
-        assert_eq!(doc.metadata.artist.as_deref(), Some("DECtalk"));
+    fn parses_coastline_demo_ttml_with_segments_and_translations() {
+        let xml = include_str!("../../../examples/lyrics/Coastline.flac.ttml");
+        let doc = parse_ttml(xml).expect("parse Coastline TTML");
+        assert_eq!(doc.metadata.title.as_deref(), Some("Coastline"));
+        assert_eq!(doc.metadata.artist.as_deref(), Some("Wavora"));
         assert_eq!(doc.cues.len(), 8);
         assert_eq!(doc.tracks.len(), 1);
         assert_eq!(doc.tracks[0].id, "v1");
@@ -737,13 +734,13 @@ mod tests {
         // Verify word-level segments on first cue
         let first_cue = &doc.cues[0];
         assert_eq!(first_cue.start_ms, 0);
-        assert_eq!(first_cue.end_ms, Some(2098));
+        assert_eq!(first_cue.end_ms, Some(3000));
         let orig = first_cue.original_text().expect("original text");
-        assert_eq!(orig.text, "Daisy, Daisy,");
+        assert_eq!(orig.text, "Morning light");
         assert_eq!(orig.segments.len(), 2);
-        assert_eq!(orig.segments[0].text, "Daisy, ");
+        assert_eq!(orig.segments[0].text, "Morning ");
         assert_eq!(orig.segments[0].start_ms, 0);
-        assert_eq!(orig.segments[0].end_ms, 1050);
+        assert_eq!(orig.segments[0].end_ms, 1500);
 
         // Verify translation text variant
         let trans = first_cue
@@ -751,7 +748,7 @@ mod tests {
             .iter()
             .find(|t| t.kind == "translation")
             .expect("translation");
-        assert_eq!(trans.text, "黛西，黛西，");
+        assert_eq!(trans.text, "晨光初现");
     }
 
     #[test]
@@ -780,17 +777,14 @@ mod tests {
     }
 
     #[test]
-    fn daisy_bell_demo_sidecar_loads_and_binds() {
+    fn coastline_demo_sidecar_loads_and_binds() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let audio_path = manifest_dir.join("../../examples/lyrics/Daisy_Bell.flac");
+        let audio_path = manifest_dir.join("../../examples/lyrics/Coastline.flac");
         let uri = path_to_file_uri(&audio_path);
         let loaded = load_sidecar_lyrics(&uri)
             .expect("load sidecar")
             .expect("sidecar exists");
-        assert_eq!(
-            loaded.document.metadata.title.as_deref(),
-            Some("Daisy Bell (Bicycle Built for Two)")
-        );
+        assert_eq!(loaded.document.metadata.title.as_deref(), Some("Coastline"));
         assert_eq!(loaded.document.cues.len(), 8);
     }
 

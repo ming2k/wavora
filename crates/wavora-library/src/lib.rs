@@ -2325,12 +2325,8 @@ mod tests {
 
     #[test]
     fn ambiguous_missing_fuzzy_matches_do_not_merge() {
-        let root = std::env::temp_dir().join(format!(
-            "wavora-catalog-fuzzy-ambiguity-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("test directory");
+        let sandbox = tempfile::tempdir().unwrap();
+        let root = sandbox.path();
         let first_path = root.join("first.flac");
         let second_path = root.join("second.flac");
         std::fs::write(&first_path, b"first").expect("first file");
@@ -2353,7 +2349,6 @@ mod tests {
 
         assert_ne!(restored.id, first.id);
         assert_ne!(restored.id, second.id);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -2434,10 +2429,8 @@ mod tests {
 
     #[test]
     fn an_existing_identical_copy_gets_its_own_track_identity() {
-        let root =
-            std::env::temp_dir().join(format!("wavora-catalog-copy-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("test directory");
+        let sandbox = tempfile::tempdir().unwrap();
+        let root = sandbox.path();
         let first_path = root.join("first.flac");
         let copy_path = root.join("copy.flac");
         std::fs::write(&first_path, b"same audio").expect("first file");
@@ -2453,7 +2446,6 @@ mod tests {
 
         assert_ne!(first.id, second.id);
         assert_eq!(catalog.available_tracks().expect("tracks").len(), 2);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -2491,9 +2483,8 @@ mod tests {
         // checkpointed batch: dropping the catalog mid-scan (crash/quit)
         // reopens with all reconciled rows present, so the next scan is a
         // cheap warm pass instead of a full cold re-fingerprint.
-        let root =
-            std::env::temp_dir().join(format!("wavora-checkpoint-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let sandbox = tempfile::tempdir().unwrap();
+        let root = sandbox.path();
         let path = root.join("library.sqlite3");
         let expected;
         {
@@ -2521,16 +2512,12 @@ mod tests {
             let tracks = catalog.available_tracks().expect("load tracks");
             assert_eq!(tracks.len(), expected, "checkpointed batches must persist");
         }
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn reconcile_batch_applies_every_observation_and_reports_per_item_errors() {
-        let root = std::env::temp_dir().join(format!(
-            "wavora-reconcile-batch-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let sandbox = tempfile::tempdir().unwrap();
+        let root = sandbox.path();
         let path = root.join("library.sqlite3");
         let mut catalog = Catalog::open(&path).expect("open catalog");
 
@@ -2554,16 +2541,12 @@ mod tests {
             assert!(track.available);
         }
         drop(catalog);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn catalog_and_playlist_ids_survive_reopening_the_database() {
-        let root = std::env::temp_dir().join(format!(
-            "wavora-catalog-persistence-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let sandbox = tempfile::tempdir().unwrap();
+        let root = sandbox.path();
         let path = root.join("library.sqlite3");
         let (track_id, playlist_id) = {
             let mut catalog = Catalog::open(&path).expect("open catalog");
@@ -2607,7 +2590,6 @@ mod tests {
             );
         }
         drop(catalog);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -3153,9 +3135,8 @@ mod tests {
 
     #[test]
     fn reconcile_persists_artwork_hash_across_queries_and_active_set() {
-        let root = std::env::temp_dir().join(format!("wavora-art-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let _ = std::fs::create_dir_all(&root);
+        let sandbox = tempfile::tempdir().unwrap();
+        let root = sandbox.path();
         let db_path = root.join("catalog.db");
 
         let mut catalog = Catalog::open(&db_path).expect("open catalog");
@@ -3182,14 +3163,12 @@ mod tests {
 
         drop(reader);
         drop(catalog);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn batch_presence_and_unavailability_update_catalog_atomically() {
-        let root = std::env::temp_dir().join(format!("wavora-batch-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let _ = std::fs::create_dir_all(&root);
+        let sandbox = tempfile::tempdir().unwrap();
+        let root = sandbox.path();
         let db_path = root.join("catalog.db");
 
         let mut catalog = Catalog::open(&db_path).expect("open catalog");
@@ -3224,6 +3203,5 @@ mod tests {
         assert_eq!(restored[0].id, a.id);
 
         drop(catalog);
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -51,8 +51,8 @@ The workspace cleanly splits UI presentation and business logic:
 | Layer | Responsibility |
 |-------|----------------|
 | `wavora-app` (headless) | The `App` state type, split by concern (`lifecycle`, `frame`, `playback`, `playback_io`, `library`, `albums`, `playlists`, `queue`, `lyrics`, `menu`, `page`, `visual`, `toast`, `persist`, `helpers`), configuration schema (`config`), background debounced persistence writer (`persistence`), and abstract action dispatch |
-| `wavora-ui` (presentation) | Page composition and product widgets (`ui/`: `chrome`, `home`, `recent`, `library`, `albums`, `folders`, `playlists`, `lyrics`, `visuals`, `equalizer`, `settings`, `queue`, `player`, `kit`, `compose`, `menu_ui`, `icons`, `fonts`, `shared`, `stage_compositor`, `style`, `vfx_port`), palette and design tokens (`ui_widgets/`: `theme`, `tokens`), artwork image caches (`artwork`), and Optics window lifecycle runner (`runner`) |
-| `wavora` (launcher) | Minimal binary entry point parsing command-line flags and launching `wavora_ui::run()` |
+| `wavora-ui` (presentation) | Page composition and product widgets (`ui/`: `chrome`, `window_chrome`, `home`, `recent`, `library`, `albums`, `folders`, `playlists`, `lyrics`, `visuals`, `equalizer`, `settings`, `queue`, `player`, `kit`, `compose`, `menu_ui`, `icons`, `fonts`, `shared`, `stage_compositor`, `style`, `vfx_port`), palette and design tokens (`ui_widgets/`: `theme`, `tokens`), artwork image caches (`artwork`), and Optics window lifecycle runner (`runner`) |
+| `wavora` (launcher) | Dispatches headless commands through `cli` and launches `wavora_ui::run()` for desktop use |
 
 ## Runtime Boundaries
 
@@ -64,7 +64,7 @@ The workspace cleanly splits UI presentation and business logic:
 | Playback I/O worker | Ordered history updates on its own SQLite connection and sidecar validation | Queue selection and output timing |
 | Library worker | Streaming traversal, metadata, duration, and PCM-signature observations | UI and gfx |
 | Media catalog | Track identity, availability, playlists, favorites, history, and restart selection | UI layout and audio-output state |
-| gfx record callback | A lightweight visual-state snapshot | Application-state locks and the media layer |
+| Visual renderer | GPU resources, scene passes and stage textures prepared during UI build | Decoder state and catalog writes |
 | Audio analysis | PCM feature frames and transient history | Decoder, GStreamer, and UI types |
 
 The application owns playback queue source and cursor state. `wavora-domain`
@@ -127,7 +127,9 @@ The manifest pins all Optics wrappers to one tag. The lockfile resolves
 the wrappers, native bindings and build helper together. Cargo builds
 the native static archives from that source. The sibling development
 checkout can use dynamic libraries. The runner checks their reported
-versions against `MINIMUM_LINKED_OPTICS` at startup.
+versions against `MINIMUM_LINKED_OPTICS` at startup. The release pin test
+uses that same floor and checks that every Optics package in the lockfile
+shares one version and source revision.
 
 ## Localization Boundary
 

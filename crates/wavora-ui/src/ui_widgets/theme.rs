@@ -56,12 +56,8 @@ pub struct Palette {
     /// Subtle tonal fill for resting controls inside `surface` (`Tone::Filled`
     /// buttons, chips, nested rows).
     pub surface_control: Color,
-    /// Selected navigation tile / row.
+    /// Selected navigation row.
     pub surface_selected: Color,
-    /// Navigation tiles resting on the canvas (one step off it).
-    pub tile: Color,
-    /// The selected navigation tile.
-    pub tile_selected: Color,
     /// Pointer-over wash for interactive rows and tiles.
     pub hover: Color,
     /// Pressed wash.
@@ -157,8 +153,6 @@ impl Palette {
                     surface_sunken: rgb([234, 237, 242]),
                     surface_control: rgb([238, 240, 244]),
                     surface_selected: rgb([224, 227, 232]),
-                    tile: rgb([225, 228, 233]),
-                    tile_selected: rgb([210, 214, 221]),
                     hover: Color::rgba(20, 24, 32, 12),
                     pressed: Color::rgba(20, 24, 32, 22),
                     border: Color::rgba(20, 24, 32, 22),
@@ -192,8 +186,6 @@ impl Palette {
                     surface_sunken: rgb([14, 15, 19]),
                     surface_control: rgb([39, 43, 52]),
                     surface_selected: rgb([48, 53, 64]),
-                    tile: rgb([25, 27, 33]),
-                    tile_selected: rgb([42, 46, 55]),
                     hover: Color::rgba(120, 132, 162, 10),
                     pressed: Color::rgba(120, 132, 162, 18),
                     border: Color::rgba(140, 154, 188, 16),
@@ -242,7 +234,7 @@ impl Palette {
         rgb(mix(base, accent, blend))
     }
 
-    /// Flat elevation for 2D flow panels (sidebar, main content, player bar,
+    /// Flat elevation for 2D flow panels (navigation, main content, player bar,
     /// queue panel, cards): resting panels never cast drop shadows (ADR-0009).
     #[must_use]
     pub const fn elevation_flat(&self) -> Shadow {

@@ -1633,12 +1633,8 @@ mod tests {
 
     #[test]
     fn reads_riff_info_metadata_with_symphonia() {
-        let root = std::env::temp_dir().join(format!(
-            "wavora-symphonia-metadata-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("test directory");
+        let sandbox = tempfile::tempdir().unwrap();
+        let root = sandbox.path();
         let path = root.join("fallback.wav");
         std::fs::write(&path, tagged_wav()).expect("tagged wav");
         let mut track = Track::from_path(TrackId::new(), path_to_file_uri(&path), &path);
@@ -1648,7 +1644,6 @@ mod tests {
         assert_eq!(track.title, "Symphonia title");
         assert_eq!(track.artist, "Symphonia artist");
         assert_eq!(track.album, "Symphonia album");
-        let _ = std::fs::remove_dir_all(root);
     }
 
     fn tagged_wav() -> Vec<u8> {
@@ -1728,13 +1723,10 @@ mod tests {
     fn scanner_populates_deduplicated_cas_cache_and_guards_prune_generation() {
         use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
         use std::io::Cursor;
-        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+        use std::time::{Duration, Instant};
 
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("wavora-scan-cas-{unique}"));
+        let sandbox = tempfile::tempdir().unwrap();
+        let root = sandbox.path();
         let album_dir = root.join("album");
         let cache_dir = root.join("artwork-cache");
         std::fs::create_dir_all(&album_dir).expect("create album dir");
@@ -1797,7 +1789,6 @@ mod tests {
         assert!(cache.contains(&expected_hash));
 
         drop(scanner);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -1,23 +1,8 @@
-# Architectural Decision Records (ADR) Standards
+# Architecture decision records
 
-This document establishes the qualification criteria, lifecycle progression,
-frontmatter schema, and canonical template for Architectural Decision Records
-(ADRs) in Wavora.
+## 1. Scope
 
----
-
-## 1. Intent & Qualification (The 3-Question Test)
-
-To prevent ADR inflation and maintain a high-signal log, author an ADR only if
-a proposal meets **at least two** of these criteria:
-
-1. **High Reversal Cost**: Would reversing this decision require multi-week
-   refactoring or breaking migration paths?
-2. **Cross-Boundary Blast Radius**: Does it alter subsystem boundaries, crate
-   dependency policy, persistence schema, presentation contracts, or
-   non-functional budgets?
-3. **Generates Binding Red-Lines**: Does it establish hard structural
-   boundaries that contributors must follow?
+Apply the [project decision criteria](../../governance.md#decisions). This standard defines the local record format and lifecycle.
 
 ### Anti-Patterns to Reject
 
@@ -141,7 +126,7 @@ with its enforcement mechanism:
 - `[INV-<DOMAIN>-NN] Name`: Mandatory constraint backed by a test, sync guard,
   or compiler type.
 
-Follow the admissibility rules in [Invariants](../invariants.md). A tag
+Follow the admissibility rules in [Invariants](invariants.md). A tag
 without a mechanism is not an invariant.
 
 ## Consequences

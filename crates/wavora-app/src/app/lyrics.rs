@@ -256,45 +256,21 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    struct TestSandbox(PathBuf);
-
-    impl TestSandbox {
-        fn new(label: &str) -> Self {
-            static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
-                "wavora-lyrics-test-{label}-{}-{id}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&root);
-            std::fs::create_dir_all(&root).expect("create test sandbox");
-            Self(root)
-        }
-
-        fn app(&self) -> App {
-            let store = PersistenceStore::in_dir(&self.0);
-            App::new(
-                AppConfig::default(),
-                store,
-                &[],
-                SharedVisualState::default(),
-            )
-            .expect("create test app")
-        }
-    }
-
-    impl Drop for TestSandbox {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+    fn test_app(root: &Path) -> App {
+        App::new(
+            AppConfig::default(),
+            PersistenceStore::in_dir(root),
+            &[],
+            SharedVisualState::default(),
+        )
+        .expect("create test app")
     }
 
     #[test]
     fn lyrics_auto_scroll_snaps_on_first_frame_and_glides_smoothly_to_center() {
-        let sandbox = TestSandbox::new("auto-scroll");
-        let mut app = sandbox.app();
+        let sandbox = tempfile::tempdir().unwrap();
+        let mut app = test_app(sandbox.path());
         app.last_frame_dt = 1.0 / 60.0;
 
         // First frame initializes directly onto vertical center (center 500 - 600*0.5 = 200).
@@ -312,8 +288,8 @@ mod tests {
 
     #[test]
     fn lyrics_pointer_drag_scrolls_and_reports_release_only_past_threshold() {
-        let sandbox = TestSandbox::new("pointer-drag");
-        let mut app = sandbox.app();
+        let sandbox = tempfile::tempdir().unwrap();
+        let mut app = test_app(sandbox.path());
         app.lyrics_scroll_current = 200.0;
         app.lyrics_scroll_initialized = true;
 
@@ -333,8 +309,8 @@ mod tests {
 
     #[test]
     fn smooth_position_ms_freezes_when_paused_and_caps_extrapolation_when_playing() {
-        let sandbox = TestSandbox::new("smooth-pos");
-        let mut app = sandbox.app();
+        let sandbox = tempfile::tempdir().unwrap();
+        let mut app = test_app(sandbox.path());
         app.duration_ms = 180_000;
         app.position_ms = 10_000;
         app.position_synced_at = Instant::now()
@@ -353,8 +329,8 @@ mod tests {
 
     #[test]
     fn audio_position_event_guards_small_backward_jitter_but_honors_real_seeks() {
-        let sandbox = TestSandbox::new("jitter-guard");
-        let mut app = sandbox.app();
+        let sandbox = tempfile::tempdir().unwrap();
+        let mut app = test_app(sandbox.path());
         app.duration_ms = 180_000;
         app.playback_state = PlaybackState::Playing;
         app.position_ms = 10_000;
@@ -387,8 +363,8 @@ mod tests {
 
     #[test]
     fn stale_position_and_eos_events_from_prior_epoch_are_ignored_after_seek() {
-        let sandbox = TestSandbox::new("seek-epoch-guard");
-        let mut app = sandbox.app();
+        let sandbox = tempfile::tempdir().unwrap();
+        let mut app = test_app(sandbox.path());
         app.duration_ms = 180_000;
         app.playback_state = PlaybackState::Playing;
         app.position_ms = 10_000;
@@ -447,8 +423,8 @@ mod tests {
     fn anchor_lyric_cue_holds_through_instrumental_gaps_and_anticipates_next_cue() {
         use wavora_domain::{LyricCue, LyricText, LyricTrack, LyricsMetadata};
 
-        let sandbox = TestSandbox::new("anchor-cue");
-        let mut app = sandbox.app();
+        let sandbox = tempfile::tempdir().unwrap();
+        let mut app = test_app(sandbox.path());
         app.lyrics = Some(LyricsDocument {
             offset_ms: 0,
             media: None,
@@ -506,8 +482,8 @@ mod tests {
     fn anchor_lyric_cue_pre_glides_across_contiguous_cues_and_av_sync_shifts_audible_clock() {
         use wavora_domain::{LyricCue, LyricText, LyricTrack, LyricsMetadata};
 
-        let sandbox = TestSandbox::new("contiguous-and-av-sync");
-        let mut app = sandbox.app();
+        let sandbox = tempfile::tempdir().unwrap();
+        let mut app = test_app(sandbox.path());
         app.duration_ms = 60_000;
         app.position_ms = 10_000;
         app.playback_state = PlaybackState::Paused;

@@ -1,5 +1,4 @@
 use directories::{ProjectDirs, UserDirs};
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{self, Write};
@@ -26,8 +25,7 @@ pub enum ScanPolicy {
     /// Reconcile the library on every launch.
     #[default]
     Startup,
-    /// Launch with the catalog as-is; refresh only via the explicit
-    /// "Rescan library" action.
+    /// Skip automatic scans on launch. Explicit paths and live watches still apply.
     Manual,
 }
 
@@ -64,17 +62,13 @@ pub struct AppConfig {
     pub av_sync_offset_ms: i32,
     pub vfx: wavora_visuals::vfx::VfxConfig,
     pub language: LanguagePreference,
-    pub playlist_display: PlaylistDisplay,
     /// When the library is (re)scanned.
     ///
     /// `Startup` (default): every launch walks the library roots and
     /// reconciles what changed — a few seconds of stat traffic for a warm
     /// library, full decode for new or retagged files.
-    /// `Manual`: launches show the catalog as-is (instant, zero I/O) and
-    /// the library refreshes only through the explicit "Rescan library"
-    /// action in Settings. For users who edit tags or re-encode often, the
-    /// decode-heavy reconciliation is better run on demand than on every
-    /// launch.
+    /// `Manual`: skip bulk reconciliation until the user requests a rescan.
+    /// Explicit paths and the live folder watcher still update the catalog.
     pub scan_policy: ScanPolicy,
     /// Light, dark, or follow the desktop.
     pub appearance: AppearancePreference,
@@ -96,20 +90,10 @@ impl Default for AppConfig {
             av_sync_offset_ms: DEFAULT_AV_SYNC_OFFSET_MS,
             vfx: wavora_visuals::vfx::VfxConfig::default(),
             language: LanguagePreference::System,
-            playlist_display: PlaylistDisplay::List,
             scan_policy: ScanPolicy::Startup,
             appearance: AppearancePreference::System,
         }
     }
-}
-
-/// Preferred presentation for the playlist collection selector.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum PlaylistDisplay {
-    #[default]
-    List,
-    Covers,
 }
 
 impl AppConfig {
@@ -158,6 +142,10 @@ impl AppConfig {
 pub enum PersistenceError {
     #[error("the operating system did not provide application storage directories")]
     NoStorageDirectory,
+    #[error(
+        "config.json uses version {0}, this build supports up to version {CONFIG_VERSION}. Open it with a newer Wavora release"
+    )]
+    UnsupportedVersion(u32),
     #[error("persistence I/O failed: {0}")]
     Io(#[from] io::Error),
     #[error("stored data is invalid JSON: {0}")]
@@ -249,11 +237,33 @@ impl PersistenceStore {
     ///
     /// # Errors
     ///
-    /// Returns an I/O error when the file cannot be read or backed up.
+    /// Returns an error for newer schemas or if reading or backing up the file fails.
     pub fn load_resilient(&self) -> Result<(AppConfig, Option<PathBuf>), PersistenceError> {
-        let (mut config, outcome) = load_file_resilient::<AppConfig>(&self.config)?;
-        config.normalize();
-        Ok((config, outcome.recovered_path()))
+        #[derive(Deserialize)]
+        struct Header {
+            version: u32,
+        }
+        let bytes = match fs::read(&self.config) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok((AppConfig::default(), None));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        // Check the schema before decoding fields a later release may have changed.
+        if let Ok(header) = serde_json::from_slice::<Header>(&bytes)
+            && header.version > CONFIG_VERSION
+        {
+            return Err(PersistenceError::UnsupportedVersion(header.version));
+        }
+        if let Ok(mut config) = serde_json::from_slice::<AppConfig>(&bytes) {
+            config.normalize();
+            Ok((config, None))
+        } else {
+            let backup = available_invalid_backup(&self.config);
+            fs::rename(&self.config, &backup)?;
+            Ok((AppConfig::default(), Some(backup)))
+        }
     }
 
     /// Atomically saves `config.json` in its platform-native directory.
@@ -265,7 +275,7 @@ impl PersistenceStore {
     ///
     /// Returns an I/O or JSON serialization error.
     pub fn save(&self, config: &AppConfig) -> Result<(), PersistenceError> {
-        save_json(&self.config, config)
+        self.write_config_bytes(&snapshot_config(config)?)
     }
 
     /// Writes pre-serialized `config.json` bytes (as produced by
@@ -294,42 +304,6 @@ pub fn snapshot_config(config: &AppConfig) -> Result<Vec<u8>, PersistenceError> 
     Ok(bytes)
 }
 
-enum LoadOutcome {
-    Loaded,
-    Missing,
-    Recovered(PathBuf),
-}
-
-impl LoadOutcome {
-    fn recovered_path(self) -> Option<PathBuf> {
-        match self {
-            Self::Recovered(path) => Some(path),
-            Self::Loaded | Self::Missing => None,
-        }
-    }
-}
-
-fn load_file_resilient<T>(path: &Path) -> Result<(T, LoadOutcome), PersistenceError>
-where
-    T: Default + DeserializeOwned,
-{
-    match fs::read(path) {
-        Ok(bytes) => {
-            if let Ok(value) = serde_json::from_slice(&bytes) {
-                Ok((value, LoadOutcome::Loaded))
-            } else {
-                let backup = available_invalid_backup(path);
-                fs::rename(path, &backup)?;
-                Ok((T::default(), LoadOutcome::Recovered(backup)))
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Ok((T::default(), LoadOutcome::Missing))
-        }
-        Err(error) => Err(error.into()),
-    }
-}
-
 fn available_invalid_backup(path: &Path) -> PathBuf {
     let first = path.with_extension("json.invalid");
     if !first.exists() {
@@ -344,17 +318,11 @@ fn available_invalid_backup(path: &Path) -> PathBuf {
     unreachable!("the backup suffix space is finite but cannot be exhausted in practice")
 }
 
-fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<(), PersistenceError> {
-    let mut bytes = serde_json::to_vec_pretty(value)?;
-    bytes.push(b'\n');
-    save_bytes(path, &bytes)
-}
-
 /// Durably writes pre-serialized bytes: private temporary file, fsync,
 /// atomic rename, parent-directory fsync.
 fn save_bytes(path: &Path, bytes: &[u8]) -> Result<(), PersistenceError> {
     let parent = path.parent().ok_or(PersistenceError::NoStorageDirectory)?;
-    create_private_directory(parent)?;
+    wavora_domain::create_private_directory(parent)?;
 
     let (temporary, mut file) = create_private_temporary_file(path)?;
     let write_result = (|| -> io::Result<()> {
@@ -368,10 +336,6 @@ fn save_bytes(path: &Path, bytes: &[u8]) -> Result<(), PersistenceError> {
         let _ = fs::remove_file(&temporary);
     }
     write_result.map_err(Into::into)
-}
-
-fn create_private_directory(path: &Path) -> io::Result<()> {
-    wavora_domain::create_private_directory(path)
 }
 
 fn create_private_temporary_file(path: &Path) -> io::Result<(PathBuf, fs::File)> {
@@ -438,6 +402,19 @@ mod tests {
     }
 
     #[test]
+    fn retired_playlist_display_is_ignored_without_losing_other_preferences() {
+        let config: AppConfig =
+            serde_json::from_str(r#"{"playlist_display":"list","volume_preview":false}"#).unwrap();
+        assert!(!config.volume_preview);
+        assert!(
+            serde_json::to_value(config)
+                .unwrap()
+                .get("playlist_display")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn round_trips_configuration_atomically() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = PersistenceStore::in_dir(dir.path());
@@ -446,7 +423,6 @@ mod tests {
             fader_preview: false,
             playback_mode: PlaybackMode::Shuffle,
             time_stretch_mode: TimeStretchMode::Tape,
-            playlist_display: PlaylistDisplay::Covers,
             ..AppConfig::default()
         };
 
@@ -459,7 +435,6 @@ mod tests {
         assert!(!loaded.fader_preview);
         assert_eq!(loaded.playback_mode, PlaybackMode::Shuffle);
         assert_eq!(loaded.time_stretch_mode, TimeStretchMode::Tape);
-        assert_eq!(loaded.playlist_display, PlaylistDisplay::Covers);
         assert!(!dir.path().join(".config.json.tmp").exists());
     }
 
@@ -475,6 +450,24 @@ mod tests {
         store.save(&loaded).expect("save");
         let (reloaded, _) = store.load_resilient().expect("reload");
         assert_eq!(reloaded.scan_policy, ScanPolicy::Manual);
+    }
+
+    #[test]
+    fn future_config_is_neither_downgraded_nor_treated_as_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PersistenceStore::in_dir(dir.path());
+        let version = CONFIG_VERSION + 1;
+        for volume in [serde_json::json!(0.4), serde_json::json!({"gain": 3})] {
+            let bytes =
+                serde_json::to_vec(&serde_json::json!({"version": version, "volume": volume}))
+                    .unwrap();
+            fs::write(store.config_path(), &bytes).unwrap();
+            assert!(
+                matches!(store.load_resilient(), Err(PersistenceError::UnsupportedVersion(v)) if v == version)
+            );
+            assert_eq!(fs::read(store.config_path()).unwrap(), bytes);
+            assert!(!dir.path().join("config.json.invalid").exists());
+        }
     }
 
     #[test]

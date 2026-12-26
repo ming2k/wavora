@@ -13,11 +13,10 @@ use optics_ui::IconId;
 use optics_ui::motion::{Spring, SpringParams};
 use optics_ui::{
     Align, Band, Color, Frame, Insets, LayoutOpts, PlaceMode, PlaceOpts, Rect, Response,
-    SliderOpts, TextBuf,
+    SliderOpts, Style, TextBuf,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ffi::CString;
 use std::time::{Duration, Instant};
 
 const TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(450);
@@ -491,22 +490,6 @@ pub fn take_search_focus_request() -> bool {
     SEARCH_FOCUS_REQUESTED.replace(false)
 }
 
-/// Move keyboard focus to a widget built under `label` in the current frame.
-#[allow(unsafe_code)]
-pub fn focus_widget(frame: &mut Frame, label: &str) {
-    let Ok(c) = CString::new(label) else {
-        return;
-    };
-    let raw = frame.as_raw();
-    // SAFETY: `raw` is live inside this frame and `c` outlives the lookup.
-    let id = unsafe { optics_ui::sys::optics_ui_current_id(raw, c.as_ptr()) };
-    if id != 0 {
-        // SAFETY: `id` was resolved from `raw`'s current id stack.
-        unsafe { optics_ui::sys::optics_ui_set_focus(raw, id) };
-        mark_animation_pending();
-    }
-}
-
 /// Release keyboard focus from whichever widget currently holds it.
 #[allow(unsafe_code)]
 pub fn clear_focus(frame: &mut Frame) {
@@ -687,39 +670,19 @@ pub fn fill(frame: &mut Frame) {
     frame.spacer(0.0);
 }
 
-/// A page header: title, optional subtitle, and trailing content.
-pub fn page_header(
-    frame: &mut Frame,
-    title: &str,
-    subtitle: Option<&str>,
-    trailing: impl FnOnce(&mut Frame),
-) {
-    let p = palette();
+/// One row for page actions. Navigation already names each collection.
+pub fn toolbar<R>(frame: &mut Frame, body: impl FnOnce(&mut Frame) -> R) -> R {
     frame
         .row()
-        .gap(space::MD)
+        .height(control::SM)
+        .gap(space::SM)
         .padding(Insets {
-            top: 0.0,
             right: super::CONTENT_PAD,
-            bottom: 0.0,
-            left: 0.0,
+            ..Insets::ZERO
         })
         .items_center()
-        .show(|frame| {
-            frame.column().flex(1.0).gap(space::XS).show(|frame| {
-                frame
-                    .text(title)
-                    .size(type_scale::DISPLAY)
-                    .weight(700.0)
-                    .color(p.text)
-                    .ellipsis()
-                    .show();
-                if let Some(subtitle) = subtitle {
-                    text_clip(frame, subtitle, type_scale::LABEL, p.text_secondary);
-                }
-            });
-            trailing(frame);
-        });
+        .show(body)
+        .1
 }
 
 /// A section heading with an optional trailing link-style action. Returns
@@ -1064,144 +1027,86 @@ pub fn button_xs(
     response
 }
 
-/// Interaction result returned by [`search_field`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SearchFieldResult {
-    /// Whether the search text changed (typed, pasted, or cleared).
-    pub changed: bool,
-    /// Whether the search field holds keyboard focus this frame.
-    pub focused: bool,
-    /// Whether the user pressed Enter while focused.
-    pub submitted: bool,
-}
-
-/// Borderless recessed search pill with focus/hover tonal separation, optional
-/// match-count badge, and a discoverable clear button when non-empty.
+/// The outer well owns every surface state. An explicit transparent
+/// background also suppresses Optics' default focused text-edit fill.
 pub fn search_field(
     frame: &mut Frame,
     id: &str,
     buf: &mut TextBuf,
     placeholder: &str,
     clear_label: &str,
-    search_icon: IconId,
-    clear_icon: IconId,
+    icons: &Icons,
     width: f32,
-    result_badge: Option<&str>,
-    request_focus: bool,
-) -> SearchFieldResult {
+) -> Response {
     let p = palette();
     let motion = frame.motion(id);
-    let focused = is_input_focused(id);
+    let request_focus = take_search_focus_request();
+    let focused = request_focus || is_input_focused(id);
     let focus_t = frame.approach(
         &format!("##{id}-focus-t"),
         if focused { 1.0 } else { 0.0 },
         16.0,
     );
-    let bg = recessed_well_bg(focus_t, motion.hover_t);
-    let icon_color = p.text_secondary.lerp(p.accent_ink, focus_t);
     let field_id = format!("##{id}-input");
-    let clear_id = format!("{id}-clear");
-
-    let mut changed = false;
-    let mut now_focused = false;
-    let mut submitted = false;
-    let mut clear_clicked = false;
-
-    let (well_response, ()) = frame
+    let (well, mut field) = frame
         .row()
         .id(id)
         .width(width)
-        .height(control::MD)
-        .gap(space::SM)
-        .padding_xy(space::MD, 0.0)
+        .height(control::SM)
+        .gap(space::XS)
+        .padding(Insets {
+            left: space::MD,
+            right: space::XS,
+            ..Insets::ZERO
+        })
         .items_center()
-        .bg(bg)
+        .bg(recessed_well_bg(focus_t, motion.hover_t))
         .corner_radii(radius::PILL)
         .show(|frame| {
-            glyph(frame, search_icon, icon::SM, icon_color);
-            let field_theme = frame
-                .theme()
-                .with_surface_sunken(Color::TRANSPARENT)
-                .with_hover(Color::TRANSPARENT);
-            let response = with_theme(frame, field_theme, |frame| {
-                frame.flex(1.0);
-                frame
-                    .field(&field_id, buf)
-                    .placeholder(placeholder)
-                    .submit_on_enter(true)
-                    .show()
-            });
-            changed |= response.changed;
-            now_focused = response.focused;
-            submitted = response.submitted;
+            glyph(
+                frame,
+                icons.get(Glyph::Search),
+                icon::SM,
+                p.text_secondary.lerp(p.accent_ink, focus_t),
+            );
             if request_focus {
-                focus_widget(frame, &field_id);
-                now_focused = true;
+                frame.focus(&field_id);
             }
-
-            if !buf.as_str().is_empty() {
-                if let Some(badge) = result_badge {
-                    frame
-                        .text(badge)
-                        .size(type_scale::CAPTION)
-                        .color(p.text_tertiary)
-                        .show();
-                }
-                if frameless_icon_button(
+            let mut field = frame
+                .field(&field_id, buf)
+                .flex(1.0)
+                .height(control::SM)
+                .style(
+                    Style::new()
+                        .with_bg(Color::TRANSPARENT)
+                        .with_padding(space::XS),
+                )
+                .placeholder(placeholder)
+                .submit_on_enter(true)
+                .show();
+            if !buf.as_str().is_empty()
+                && frameless_icon_button(
                     frame,
-                    &clear_id,
+                    &format!("{id}-clear"),
                     clear_label,
-                    clear_icon,
-                    24.0,
-                    14.0,
+                    icons.get(Glyph::X),
+                    control::XS,
+                    icon::SM,
                     false,
                 )
                 .clicked
-                {
-                    clear_clicked = true;
-                }
+            {
+                buf.set("");
+                field.changed = true;
+                field.focused = frame.focus(&field_id);
             }
+            field
         });
-
-    if clear_clicked {
-        buf.set("");
-        changed = true;
-        focus_widget(frame, &field_id);
-        now_focused = true;
-    } else if well_response.clicked && !now_focused {
-        focus_widget(frame, &field_id);
-        now_focused = true;
+    if well.clicked && !field.focused {
+        field.focused = frame.focus(&field_id);
     }
-    track_input_focus(id, now_focused);
-
-    SearchFieldResult {
-        changed,
-        focused: now_focused,
-        submitted,
-    }
-}
-
-/// A small status chip (codec, counts, scan state).
-pub fn chip(frame: &mut Frame, label: &str, leading: Option<IconId>, fg: Color, bg: Color) {
-    frame
-        .row()
-        .height(22.0)
-        .gap(space::XS)
-        .padding_xy(space::SM, 0.0)
-        .items_center()
-        .bg(bg)
-        .corner_radii(radius::PILL)
-        .show(|frame| {
-            if let Some(leading) = leading {
-                glyph(frame, leading, 12.0, fg);
-            }
-            frame
-                .text(label)
-                .size(type_scale::MICRO)
-                .weight(650.0)
-                .color(fg)
-                .show();
-        });
+    track_input_focus(id, field.focused);
+    field
 }
 
 /// Shared underline-indicator segmented control driven by dual inertial springs.
@@ -2090,102 +1995,6 @@ pub fn artwork_with_overlay(
     });
 }
 
-/// One row of a navigation list (sidebar destinations, settings sections).
-pub fn nav_row(
-    frame: &mut Frame,
-    id: &str,
-    label: &str,
-    icon_id: IconId,
-    selected: bool,
-    trailing: Option<&str>,
-) -> Response {
-    let p = palette();
-    let motion = frame.motion(id);
-    let fg = if selected {
-        p.text
-    } else {
-        p.text_secondary.lerp(p.text, motion.hover_t)
-    };
-    let bg = if selected {
-        p.surface_selected.lerp(p.pressed, motion.active_t * 0.45)
-    } else {
-        Color::TRANSPARENT
-            .lerp(p.hover, motion.hover_t)
-            .lerp(p.pressed, motion.active_t)
-    };
-    let (response, ()) = frame
-        .row()
-        .id_label(id, label)
-        .height(control::MD)
-        .gap(space::MD)
-        .padding_xy(space::MD, 0.0)
-        .items_center()
-        .bg(bg)
-        .corner_radii(radius::MD)
-        .show(|frame| {
-            glyph(frame, icon_id, icon::MD, fg);
-            frame
-                .text(label)
-                .size(type_scale::BODY)
-                .weight(if selected { 600.0 } else { 500.0 })
-                .color(fg)
-                .flex(1.0)
-                .ellipsis()
-                .show();
-            if let Some(trailing) = trailing {
-                text(frame, trailing, type_scale::CAPTION, p.text_tertiary);
-            }
-        });
-    response
-}
-
-/// A large destination tile (the sidebar's 2×2 grid).
-pub fn nav_tile(
-    frame: &mut Frame,
-    id: &str,
-    label: &str,
-    icon_id: IconId,
-    selected: bool,
-    width: f32,
-) -> Response {
-    let p = palette();
-    let motion = frame.motion(id);
-    let fg = if selected {
-        p.text
-    } else {
-        p.text_secondary.lerp(p.text, motion.hover_t)
-    };
-    let bg = if selected {
-        p.tile_selected.lerp(p.pressed, motion.active_t * 0.45)
-    } else {
-        p.tile
-            .lerp(p.tile_selected, motion.hover_t * 0.45)
-            .lerp(p.pressed, motion.active_t * 0.55)
-    };
-    let (response, ()) = frame
-        .column()
-        .id_label(id, label)
-        .width(width)
-        .height(56.0)
-        .gap(space::XS)
-        .items_center()
-        .cross(Align::Center)
-        .bg(bg)
-        .corner_radii(radius::MD)
-        .show(|frame| {
-            fill(frame);
-            glyph(frame, icon_id, icon::MD, fg);
-            frame
-                .text(label)
-                .size(type_scale::CAPTION)
-                .weight(if selected { 650.0 } else { 550.0 })
-                .color(fg)
-                .show();
-            fill(frame);
-        });
-    response
-}
-
 /// An artwork card: square cover, title and subtitle under it.
 pub fn cover_card(
     frame: &mut Frame,
@@ -2229,48 +2038,6 @@ pub fn cover_card(
     response
 }
 
-/// A compact list row with a thumbnail, title and subtitle.
-pub fn media_row(
-    frame: &mut Frame,
-    id: &str,
-    icons: &Icons,
-    texture: Option<ArtworkTexture>,
-    placeholder: Glyph,
-    title: &str,
-    subtitle: Option<&str>,
-    selected: bool,
-) -> Response {
-    let p = palette();
-    let (response, ()) = frame
-        .row()
-        .id_label(id, title)
-        .height(52.0)
-        .gap(space::MD)
-        .padding_xy(space::SM, 0.0)
-        .items_center()
-        .bg(if selected {
-            p.surface_selected
-        } else {
-            Color::TRANSPARENT
-        })
-        .corner_radii(radius::MD)
-        .show(|frame| {
-            artwork(frame, icons, texture, 40.0, radius::SM, placeholder);
-            frame.column().flex(1.0).gap(space::XXS).show(|frame| {
-                text_strong(
-                    frame,
-                    title,
-                    type_scale::LABEL,
-                    if selected { p.accent_ink } else { p.text },
-                );
-                if let Some(subtitle) = subtitle {
-                    text_clip(frame, subtitle, type_scale::CAPTION, p.text_secondary);
-                }
-            });
-        });
-    response
-}
-
 pub const CARD_PADDING: f32 = space::LG;
 
 /// Scrollable cards put padding inside the scroll area to keep its gutter clear.
@@ -2297,7 +2064,7 @@ pub fn empty_state(
     frame: &mut Frame,
     icons: &Icons,
     glyph_id: Glyph,
-    title: &str,
+    title: Option<&str>,
     body: &str,
     max_width: f32,
 ) {
@@ -2327,12 +2094,14 @@ pub fn empty_state(
                     glyph(frame, icons.get(glyph_id), icon::XL, p.accent_ink);
                     fill(frame);
                 });
-            frame
-                .text(title)
-                .size(type_scale::TITLE)
-                .weight(650.0)
-                .color(p.text)
-                .show();
+            if let Some(title) = title {
+                frame
+                    .text(title)
+                    .size(type_scale::TITLE)
+                    .weight(650.0)
+                    .color(p.text)
+                    .show();
+            }
             frame
                 .text(body)
                 .size(type_scale::LABEL)

@@ -33,7 +33,10 @@ additions, renames, and deletions.
 
 ## 2. Play a Track and Control Playback
 
-Select any track in **Library** to begin playback. Open **Settings → SFX**
+Choose **Songs** in the top navigation and double-click a track to play it.
+Use `Ctrl+F` to search Songs or Favorites and `Ctrl+K` to search all songs.
+Press `Ctrl+O` to add files.
+Open **Settings → SFX**
 to compare the source and output sample rates. The output describes the
 GStreamer sink. Your system mixer may process the signal further.
 
@@ -50,7 +53,7 @@ While playing:
 
 ## 3. Open the Visual Stage
 
-Click the **Lyrics** button in the player bar, select **Stage** in the sidebar,
+Click the **Lyrics** button in the player bar
 or launch with `wavora --visuals` / `wavora --lyrics` to expand the full-bleed
 Visual Stage. (Clicking the now-playing card in the player bar opens the
 floating **Track Info** popover.)
@@ -58,14 +61,19 @@ floating **Track Info** popover.)
 - Wavora ships with the built-in **Chroma Wave** GPU shader.
 - Open **Settings → VFX** to preview, select, and tune external GPU VFX packs
   or adjust render scale and audio conditioning.
-- Press `Esc` to exit fullscreen or return to the library shell.
+- Press `F11` to toggle fullscreen. Press `Esc` to leave fullscreen or close
+  the stage.
 
 ## 4. Try Synchronized Lyrics
 
 Place a W3C TTML sidecar next to an audio file (for example
 `Song.flac.ttml` or `Song.ttml` beside `Song.flac`) and open the **Lyrics**
-view (or run `wavora --lyrics`). The repository includes ready-to-play sample
-sidecars under `examples/lyrics/`.
+view (or run `wavora --lyrics`). From the repository root, try the instrumental demo with
+timed English and Chinese captions.
+
+```bash
+wavora --lyrics examples/lyrics/Coastline.flac
+```
 
 ## Next Steps
 

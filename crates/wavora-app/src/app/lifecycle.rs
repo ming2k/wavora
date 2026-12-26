@@ -3,6 +3,42 @@
 use super::helpers::*;
 use super::*;
 
+#[derive(Default)]
+struct StartupScan {
+    paths: HashSet<PathBuf>,
+    autoplay_uri: Option<String>,
+    added_root: bool,
+}
+
+impl StartupScan {
+    fn plan(config: &mut AppConfig, paths: &[PathBuf]) -> Self {
+        let mut plan = Self::default();
+        // Manual mode skips automatic reconciliation. Explicit paths still
+        // represent a scan request, even if the directory is already watched.
+        for path in paths {
+            let Ok(path) = path.canonicalize() else {
+                continue;
+            };
+            if path.is_dir() {
+                if !config.library_roots.contains(&path) {
+                    config.library_roots.push(path.clone());
+                    plan.added_root = true;
+                }
+            } else if path.is_file() && is_supported_audio(&path) {
+                plan.autoplay_uri
+                    .get_or_insert_with(|| path_to_file_uri(&path));
+            } else {
+                continue;
+            }
+            plan.paths.insert(path);
+        }
+        if config.scan_policy == ScanPolicy::Startup {
+            plan.paths.extend(config.library_roots.iter().cloned());
+        }
+        plan
+    }
+}
+
 impl App {
     pub fn new(
         mut config: AppConfig,
@@ -10,44 +46,13 @@ impl App {
         paths: &[PathBuf],
         visuals: SharedVisualState,
     ) -> Result<Self, AppError> {
+        let startup = StartupScan::plan(&mut config, paths);
         config.normalize();
-        let mut app = Self::new_inner(config, persistence_store, paths, visuals)?;
-        app.refresh_current_lyrics();
-        app.refresh_recent();
-        Ok(app)
-    }
-
-    pub(crate) fn new_inner(
-        mut config: AppConfig,
-        persistence_store: PersistenceStore,
-        paths: &[PathBuf],
-        visuals: SharedVisualState,
-    ) -> Result<Self, AppError> {
-        let mut dirty_persistence = false;
-        let mut autoplay_uri = None;
-        for path in paths {
-            let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-            if canonical.is_dir() {
-                if !config.library_roots.contains(&canonical) {
-                    config.library_roots.push(canonical);
-                    dirty_persistence = true;
-                }
-            } else if is_supported_audio(&canonical) {
-                let uri = path_to_file_uri(&canonical);
-                autoplay_uri.get_or_insert(uri);
-            }
-        }
-        config.normalize();
-        let mut catalog = Catalog::open(persistence_store.catalog_path())?;
+        let catalog = Catalog::open(persistence_store.catalog_path())?;
         let catalog_version = catalog.data_version()?;
         let tracks = catalog.available_tracks()?;
         let playlists = catalog.playlists()?;
         let playlist_previews = load_playlist_previews(&catalog, &playlists)?;
-        let selected_playlist_id = playlists.first().map(|playlist| playlist.id);
-        let (playlist_entries, playlist_tracks) = selected_playlist_id.map_or_else(
-            || Ok((Vec::new(), Vec::new())),
-            |id| catalog.playlist_detail(id),
-        )?;
         let last_track_id = catalog.last_track_id()?;
         let current_index =
             last_track_id.and_then(|id| tracks.iter().position(|track| track.id == id));
@@ -58,13 +63,6 @@ impl App {
             crate::persistence::PersistenceSaver::spawn(persistence_store.clone())?;
         scanner.set_audio_evidence_cache(catalog.audio_evidence_cache()?);
         scanner.set_artwork_cache_dir(persistence_store.artwork_cache_dir());
-        let mut scheduled = HashSet::new();
-        for root in &config.library_roots {
-            scheduled.insert(root.clone());
-        }
-        for path in paths.iter().filter(|path| path.is_file()) {
-            scheduled.insert(path.canonicalize().unwrap_or_else(|_| path.clone()));
-        }
         if config.scan_policy == ScanPolicy::Startup {
             let root_matchers: Vec<(PathBuf, Option<PathBuf>)> = config
                 .library_roots
@@ -90,23 +88,7 @@ impl App {
         for root in &config.library_roots {
             scanner.watch(root);
         }
-        for path in scheduled {
-            // Manual policy: launching reads the catalog as-is. Bulk roots,
-            // recents, and out-of-root catalog paths stay untouched until
-            // the user asks for a rescan from Settings. Two exceptions stay
-            // explicit: a file passed on the command line (its autoplay
-            // resolves through scan events) and anything the user picked
-            // this launch — both are direct actions on exactly that path.
-            if config.scan_policy == ScanPolicy::Manual
-                && config.library_roots.contains(&path)
-                && autoplay_uri
-                    .as_ref()
-                    .and_then(|uri| file_uri_to_path(uri))
-                    .as_ref()
-                    != Some(&path)
-            {
-                continue;
-            }
+        for path in startup.paths {
             scanner.scan(path);
         }
         let volume = config.volume;
@@ -134,7 +116,7 @@ impl App {
         }
         let mut derived = DerivedCaches::default();
         derived.stats.rebuild(&tracks);
-        let app = Self {
+        let mut app = Self {
             track_index: build_track_index(&tracks),
             track_search_keys: build_search_keys(&tracks),
             tracks,
@@ -154,8 +136,6 @@ impl App {
             audio_effects,
             view,
             search: String::new(),
-            playlist_name: String::new(),
-            selected_playlist_row: None,
             scanning: false,
             language,
             system_locale: None,
@@ -167,11 +147,7 @@ impl App {
             catalog,
             playlists,
             playlist_previews,
-            selected_playlist_id,
-            playlist_level: PlaylistLevel::Collection,
-            playlist_entries,
-            playlist_tracks,
-            pending_playlist_delete: None,
+            playlist_detail: None,
             scanner,
             audio,
             diagnostics: None,
@@ -214,8 +190,8 @@ impl App {
             albums: albums::AlbumShelf::default(),
             selected_album: None,
             loaded_uri: None,
-            autoplay_uri,
-            dirty_persistence,
+            autoplay_uri: startup.autoplay_uri,
+            dirty_persistence: startup.added_root,
             persistence_save_due: Instant::now() + Duration::from_millis(350),
             last_frame: Instant::now(),
             visual_frame_changed: false,
@@ -241,6 +217,8 @@ impl App {
             playlists_changed: false,
             path_clipboard_request: None,
         };
+        app.refresh_current_lyrics();
+        app.refresh_recent();
         Ok(app)
     }
 
@@ -261,5 +239,56 @@ impl App {
         self.playback_io.wake_with(callback.clone());
         self.audio.set_wakeup_callback(callback.clone());
         self.scanner.set_wakeup_callback(callback);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manual_startup_scans_only_explicit_paths_and_keeps_the_first_audio_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let saved = root.join("saved");
+        let requested = root.join("requested");
+        std::fs::create_dir(&saved).unwrap();
+        std::fs::create_dir(&requested).unwrap();
+        let first = root.join("first.wav");
+        let second = root.join("second.flac");
+        let unsupported = root.join("notes.txt");
+        for path in [&first, &second, &unsupported] {
+            std::fs::write(path, []).unwrap();
+        }
+        let mut config = AppConfig {
+            library_roots: vec![saved.clone()],
+            scan_policy: ScanPolicy::Manual,
+            ..AppConfig::default()
+        };
+        let plan = StartupScan::plan(
+            &mut config,
+            &[
+                first.clone(),
+                second.clone(),
+                unsupported,
+                requested.clone(),
+                requested.clone(),
+            ],
+        );
+        assert!(plan.added_root);
+        assert_eq!(plan.autoplay_uri, Some(path_to_file_uri(&first)));
+        assert_eq!(
+            plan.paths,
+            HashSet::from([requested.clone(), first, second])
+        );
+        assert_eq!(config.library_roots, [saved.clone(), requested.clone()]);
+        let again = StartupScan::plan(&mut config, std::slice::from_ref(&requested));
+        assert!(!again.added_root);
+        assert_eq!(again.paths, HashSet::from([requested.clone()]));
+        config.scan_policy = ScanPolicy::Startup;
+        assert_eq!(
+            StartupScan::plan(&mut config, &[]).paths,
+            HashSet::from([saved, requested])
+        );
     }
 }

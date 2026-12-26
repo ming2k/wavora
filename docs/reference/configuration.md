@@ -2,8 +2,8 @@
 
 Wavora stores user preferences in `config.json` and durable library state in
 `library.sqlite3`. The settings interface displays the exact path for the
-current system. Files are replaced atomically and use private user-only
-permissions on Unix.
+current system. Wavora replaces the JSON file atomically and commits catalog
+updates through SQLite transactions. Both files use private Unix permissions.
 
 ## File locations
 
@@ -16,9 +16,9 @@ The project ID is `com.hihusky.wavora`.
 
 | File | Location | Content |
 |---|---|---|
-| `config.json` | Platform config dir (`XDG_CONFIG_HOME` on Linux) | User preferences |
-| `library.sqlite3` | Platform data dir (`XDG_DATA_HOME` on Linux) | Music catalog, playlists, favorites, playback state |
-| `artwork/<ab>/<hash>.jpg` | Platform cache dir (`XDG_CACHE_HOME` on Linux) | Regenerable 384px square content-addressed cover thumbnails |
+| `config.json` | `$XDG_CONFIG_HOME/wavora/` | User preferences |
+| `library.sqlite3` | `$XDG_DATA_HOME/wavora/` | Music catalog, playlists, favorites, playback state |
+| `artwork/<ab>/<hash>.jpg` | `$XDG_CACHE_HOME/wavora/` | Regenerable 384px square content-addressed cover thumbnails |
 
 Favorites, playlists, and the most-recently-played track live in the
 SQLite catalog, not in JSON. See the
@@ -37,7 +37,6 @@ history, and session recovery are keyed on durable track identities.
 | `fader_preview` | `bool` | `true` | Play a tick when adjusting EQ bands, preamp or stereo width |
 | `playback_mode` | `enum` | `sequential` | `sequential` \| `repeat-one` \| `shuffle` |
 | `language` | `enum` | `system` | `system` \| `english` \| `simplified-chinese` |
-| `playlist_display` | `enum` | `list` | `list` \| `covers` |
 | `scan_policy` | `enum` | `startup` | `startup` or `manual` |
 | `appearance` | `enum` | `system` | `system`, `light` or `dark` |
 | `playback_speed` | `enum` | `normal` | `half`, `three-quarters`, `normal`, `one-and-quarter`, `one-and-half`, `double` |
@@ -46,7 +45,16 @@ history, and session recovery are keyed on durable track identities.
 | `av_sync_offset_ms` | `i32` | `0` | Manual A/V & lyric sync calibration offset in milliseconds (`-400`–`600`) |
 | `vfx` | `object` | Built-in shader | `active_pack_id`, `render_scale`, `smoothing`, `spectrum_tilt`, `spectrum_spatial_smooth`, `onset_sensitivity`, and per-pack `pack_params` (including built-in `__builtin__` tuning) |
 
-## Corruption recovery
+When `scan_policy` is `manual`, Wavora skips the automatic startup scan of
+saved folders and loose tracks. Folder watches, explicitly supplied paths and
+**Rescan library** remain active. The retired `playlist_display` preference is
+ignored and disappears on the next save.
+
+## Recovery and version compatibility
+
+If a newer Wavora release wrote a higher schema version, the player stops
+before opening the catalog and leaves the configuration untouched. Open it
+with a release that understands that version.
 
 If `config.json` is corrupted, Wavora renames it to `config.json.invalid` (or
 `config.json.invalid.<N>`) and starts with default preferences. This prevents
@@ -66,20 +74,9 @@ The following environment variables influence behavior on Linux:
 | `XDG_DATA_DIRS` | Additional system visual pack roots |
 | `XDG_MUSIC_DIR` | Default user music directory discovered once on first launch (`~/.config/user-dirs.dirs`) |
 
-When `language` is set to `system`, Wavora evaluates the following locale
-variables in priority order: `LC_ALL`, `LC_MESSAGES`, `LANGUAGE`, and `LANG`.
-
-## Playlist presentation
-
-`playlist_display` controls the selector shown on the Playlists page.
-
-| Value | Behavior |
-|-------|----------|
-| `list` | Compact dropdown selector and full track table |
-| `covers` | Local-artwork card selector and full track table |
-
-The default is `list`. Changing the selector in the interface updates the
-preference automatically.
+With `language` set to `system`, Wavora first uses the locale supplied by
+Optics. If unavailable, it uses the first nonempty value from `LC_ALL`,
+`LC_MESSAGES`, `LANGUAGE` and `LANG`, in that order.
 
 ## Adjustment sounds
 

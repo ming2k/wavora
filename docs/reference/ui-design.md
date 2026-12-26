@@ -13,24 +13,93 @@ For the design philosophy behind these rules, see
 [UI Design Language](../explanation/design-language.md) and
 [ADR-0009](../adr/0009-borderless-tonal-ui-and-elevation.md).
 
+## Shell and window frame
+
+The [shell](../../crates/wavora-ui/src/ui/mod.rs) aligns navigation,
+content and player with the same leading inset. The queue opens on the
+right, keeping the header stationary. Navigation and window controls
+use the same height, pill radius and flat `surface` fill.
+
+Home, Songs, Albums, Favorites and Playlists start at the left of the
+header. Recently Played is a child of Home and keeps Home selected.
+Appearance and Settings sit to the right of the drag area. On compact
+windows, move Settings into navigation. When labels no longer fit,
+retain localized tooltips on every icon.
+
+Playlists opens the responsive cover grid directly. Each card has one
+click target for the sleeve, record and title. Only visible rows and their
+immediate neighbors are built and request artwork. New Playlist opens an
+anchored name editor. The detail view hides the cover on narrow cards to
+keep the action buttons accessible.
+
+Navigation names the top-level collections. Albums starts with the grid.
+Songs, Favorites and Playlists use one compact action row without a repeated
+page title. Keep titles for secondary views such as Recently Played and for
+individual albums and playlists. When space runs out, shorten the library
+summary to the track count, then give the row to search and its action.
+The outer search well owns hover and focus color. Set an explicit transparent
+background on the inner text editor so its focused fill stays transparent.
+
+Text columns share the available row width after reserving numeric
+columns. Songs, Favorites and Recent omit the album column on narrow
+cards. Use the content width so opening the queue can also trigger
+this layout.
+
+Wavora owns its Wayland frame through `Config::client_side_decorations()`.
+Optics skips server decoration negotiation for this window. A preference
+alone would let Tessera's borderless policy take ownership and leave
+the window without controls. The applied `WindowState::needs_client_frame()`
+determines whether to draw them.
+Minimize, maximize or restore, and close appear in that order in the
+upper-right corner. Use Wavora's themed ghost buttons, localized
+tooltips and outline icons. Keep close anchored at the right when
+the compositor disables an operation.
+
+The group shares `Band::Chrome` with the lyrics curtain. Paint it before
+the backdrop scrim, ignore its actions throughout the transition and
+omit it once the curtain is fully open. The stage owns its fullscreen
+and collapse targets regardless of the window decoration mode.
+
+Drag the top margin or the open canvas between navigation and the
+controls. On the lyrics stage only the top margin remains draggable.
+Double-click there to toggle maximization when available. The outer
+`space::XS` strips take precedence for resizing a floating window.
+[Window controls](../../crates/wavora-ui/src/ui/window_chrome.rs) define
+the geometry used for layout and native pointer grabs.
+Fullscreen and native frames disable the group and its gestures.
+
+### Verify on Wayland
+
+1. Launch on GNOME Wayland or another compositor without
+   `zxdg_decoration_manager_v1`. Check the three controls, drag,
+   double-click and edge resize. Repeat with windowed lyrics open.
+2. On Tessera, change `window_decorations` under `[ui]` from
+   `"borderless"` to `"client-side"` and back with Wavora running.
+   Check that the same three controls remain visible in both modes.
+   With `WAYLAND_DEBUG=client`, the main window should never send
+   `get_toplevel_decoration`.
+3. At 150% scale, open a new floating window without saved geometry on
+   a 1920 × 1200 output. Check that the close button is visible and
+   clickable. Toggle fullscreen and confirm the
+   group disappears and returns without displacing the lyrics.
+
 ## Surface Hierarchy
 
 | Role (`Palette`) | Plane | Intended Use | Border | Shadow |
 | :--- | :--- | :--- | :--- | :--- |
 | `canvas` | Ground | Window backdrop behind shell panels | None | None |
-| `surface` | 2D Flow | Primary shell cards: sidebar, main content, player bar, queue panel | None | None |
+| `surface` | 2D Flow | Navigation, window controls, main content, player bar, queue panel | None | None |
 | `surface_card` | 2D Flow | Flat groups within a shell panel, including settings cards and the VFX inspector | None | None |
 | `surface_sunken` | 2D Flow | Recessed wells inside `surface` (strictly deeper than `surface` in both appearances): search/text inputs, artwork placeholders, VFX preview, EQ deck | None | None |
 | `surface_control` | 2D Flow | Subtle tonal fill for resting controls inside `surface`: `Tone::Filled` buttons, format chips, nested settings/folder rows | None | None |
 | `surface_selected` | 2D Flow | Selected navigation rows and active list items | None | None |
-| `tile` / `tile_selected` | 2D Flow | Sidebar destination tiles resting directly on `surface` | None | None |
 | `hover` | 2D Flow | Subtle pointer-over wash for interactive rows (queue, menus) | None | None |
 | `accent_soft` | 2D Flow | Low-emphasis accent fill for active toggles, lossless badges, active queue item | None | None |
 | `surface_raised` | Z Overlay | Floating layers: tooltips, popovers, context menus, toasts, modals | None | Z-band shadow |
 
 ## Settings layout
 
-The shell applies `settings::PAGE_PAD` on the top, left and bottom. Settings
+The content card applies `settings::PAGE_PAD` on the top, left and bottom. Settings
 reserves the same space on the right for every tab. Scrolling pages place
 the scrollbar in this margin. The VFX studio fits inside the content width
 and scrolls only its inspector.
@@ -77,7 +146,7 @@ Optics Z-band:
 
 | Optics Band | Palette Helper | Surfaces | Behavior |
 | :--- | :--- | :--- | :--- |
-| `Band::Base` / `Band::Chrome` | `elevation_flat()` (`Shadow::NONE`) | Shell cards, sidebar, queue panel, player bar, album cards | Flat tonal separation against `canvas` |
+| `Band::Base` / `Band::Chrome` | `elevation_flat()` (`Shadow::NONE`) | Shell cards, navigation, queue panel, player bar, album cards | Flat tonal separation against `canvas` |
 | `Band::Tooltip` | `elevation_tooltip()` | Delayed icon tooltips | Light ambient lift; `interactive: false`, `transient: false`, auto-flips above bottom edge |
 | `Band::Notify` | `elevation_toast(opacity)` | Playback mode/speed toasts, transient status toasts | Light ambient lift scaled smoothly with toast `opacity` |
 | `Band::Popup` | `elevation_popover()` | Volume popover, speed picker, playlist picker, track info popover, context menus | Medium lift; `transient: true` |
@@ -88,7 +157,7 @@ Optics Z-band:
 | Need | Use | Avoid |
 | :--- | :--- | :--- |
 | Player / toolbar icon toggle | `kit::icon_button` or `kit::frameless_icon_button` (auto-registers delayed tooltip) | Raw `frame.icon` without hit target or tooltip |
-| Search input inside a page header | `kit::search_field` (recessed `surface_sunken` pill with focus/hover tint, result badge, clear `×`) | Hand-rolled `frame.field` containers without focus/clear feedback |
+| Search in a collection toolbar | `kit::search_field` (recessed `surface_sunken` pill with focus/hover tint and clear `×`) | Hand-rolled `frame.field` containers without focus/clear feedback |
 | Mode switch inside a card (e.g. Queue `Up next` / `History`, Settings) | `kit::segmented` (`surface_control` track + lighter neutral sliding capsule with quiet text-only hover) | Ad-hoc text links, bordered pill buttons, glow rims, or underline-inside-pill hybrids |
 | Page-level tab bar | `kit::segmented_tabs` | Manual underlines or hairline divider bars |
 | General app-level slider (Settings, VFX, Volume, EQ) | `kit::slider` / `kit::vertical_slider` (tonal track + contrast-adjusted accent fill + tactile cap with a center mark) | Raw `frame.slider` (reserve custom scrub bars strictly for playback timelines such as player bar & lyrics stage) |

@@ -106,36 +106,20 @@ cargo check -p wavora
 
 ## Promoting an Optics Release
 
-Land and tag Optics first (`vX.Y.Z`), then update Wavora's canonical pin:
-
-1. Disable local mode and restore the canonical lockfile:
-
-   ```bash
-   mv .cargo/config.toml /tmp/wavora-optics-local.toml
-   git restore Cargo.lock
-   ```
-
-2. Update all four Optics dependencies in `Cargo.toml` (`optics-app`,
-   `optics-gfx`, `optics-ui`, `optics-window`) to `tag = "vX.Y.Z"` with
-   `features = ["static"]`.
-3. Resolve and verify the canonical lockfile and pin contract:
-
-   ```bash
-   cargo check -p wavora
-   cargo nextest run --locked --test optics_pin
-   cargo nextest run --locked --workspace
-   ```
-
-4. Commit the canonical `Cargo.toml` and `Cargo.lock` update, fast-forward
-   `main` from the primary worktree (`git merge --ff-only dev`), and restore
-   `.cargo/optics-local.toml` in `wavora-dev/` if continuing local iteration.
-
-## Recovering Canonical Mode
-
-If a local patch was accidentally copied into the primary worktree:
+Land and tag Optics first. In an unpatched checkout containing the Wavora
+changes, set all four wrapper tags in `Cargo.toml` to the same release and
+retain `features = ["static"]`. If the new code requires newer native APIs,
+update `MINIMUM_LINKED_OPTICS` in `wavora-ui/src/runner.rs`. The pin tests
+compare both the manifest and the resolved packages against this floor.
 
 ```bash
-rm -f .cargo/config.toml
-git restore Cargo.lock
+cargo check -p wavora
 cargo nextest run --locked --test optics_pin
+git diff -- Cargo.toml Cargo.lock
 ```
+
+Verify that the nine Optics packages resolve to one Git tag and revision.
+Run the [release checks](setup.md#verification) before shipping. Keep the
+sibling checkout's local patch in place throughout. If you switch back to
+a canonical lockfile in a patched worktree, the first `cargo check` there
+must run without `--locked` to resolve the path dependencies again.

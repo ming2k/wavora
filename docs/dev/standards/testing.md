@@ -1,9 +1,8 @@
 # Automated Testing Standards
 
 This document defines how automated tests are written, organized, and run in
-Wavora. Automated tests and compile-free sync guards are Stage 1 of the
-[crystallization pipeline](taxonomy.md#5-experience-crystallization-pipeline):
-any behavior a machine can verify belongs in code, not in a manual checklist.
+Wavora. Use automated assertions for reproducible behavior and run the
+sync checks before compiling.
 
 ---
 

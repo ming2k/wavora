@@ -385,12 +385,6 @@ outline(
     p("M4 7h8M16 7h4M4 17h3M11 17h9") + p(circle(14, 7, 2)) + p(circle(9, 17, 2)),
 )
 outline(
-    "grid",
-    p(rrect(3.5, 3.5, 7, 7, 2)) + p(rrect(13.5, 3.5, 7, 7, 2))
-    + p(rrect(3.5, 13.5, 7, 7, 2)) + p(rrect(13.5, 13.5, 7, 7, 2)),
-)
-outline("list", p("M9 6h11M9 12h11M9 18h11") + p("M4.5 6h.01M4.5 12h.01M4.5 18h.01"))
-outline(
     "folder-plus",
     p(FOLDER) + p("M12 10v6M9 13h6"),
 )
@@ -415,7 +409,6 @@ outline("sun", p(circle(12, 12, 4)) + p(
 ))
 outline("moon", p("M20 14.4A8 8 0 1 1 9.6 4a6.5 6.5 0 0 0 10.4 10.4z"))
 outline("monitor", p(rrect(3, 4, 18, 12.5, 2.5)) + p("M8.5 20.5h7M12 16.5v4"))
-outline("sidebar", p(rrect(3, 4, 18, 16, 3)) + p("M9.5 4v16"))
 outline("info", p(circle(12, 12, 9)) + p("M12 11v5.5M12 7.8h.01"))
 outline("alert", p(circle(12, 12, 9)) + p("M12 7.5V13M12 16.3h.01"))
 outline("globe", p(circle(12, 12, 9)) + p("M3 12h18") + p("M12 3a13.8 13.8 0 0 1 0 18a13.8 13.8 0 0 1 0-18z"))
@@ -430,6 +423,9 @@ outline(
     "minimize",
     p("M9 4v3a2 2 0 0 1-2 2H4M20 9h-3a2 2 0 0 1-2-2V4M15 20v-3a2 2 0 0 1 2-2h3M4 15h3a2 2 0 0 1 2 2v3"),
 )
+outline("window-minimize", p("M4 12h16"))
+outline("window-maximize", p(rrect(4, 4, 16, 16, 2)))
+outline("window-restore", p(rrect(3, 8, 13, 13, 2)) + p("M8 5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2"))
 outline("copy", p(rrect(8.5, 8.5, 12.5, 12.5, 2.5)) + p("M15.5 5.5V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8.5a2 2 0 0 0 2 2h.5"))
 outline("palette", p(
     "M12 21a9 9 0 1 1 9-9c0 2.5-2 3.5-3.5 3.5H15a2 2 0 0 0-1.5 3.3c.5.6.3 2.2-1.5 2.2z"

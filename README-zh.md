@@ -24,6 +24,11 @@ Wavora 是一款面向 **Linux** 的纯本地音乐播放器，原生支持 **Wa
 ./bin/wavora ~/Music
 ```
 
+界面和歌词使用系统字体。如果中文显示为方框，请安装支持中文的字体，例如 Noto Sans CJK SC。
+其他依赖见[运行环境要求](docs/how-to/build-and-run.md#install-a-release-tarball)。
+
+[使用文档](docs/index.md) · [项目治理](docs/governance.md)
+
 ## 许可证
 
 [MIT](LICENSE)

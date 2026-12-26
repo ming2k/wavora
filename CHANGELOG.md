@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Navigation now starts in the upper-left corner, leaving the full width
+  for music and playback. Open Recently Played from Home.
+- The Playlists page opens a responsive cover grid. Select New Playlist to name
+  and create a playlist. Only visible rows and nearby cards request covers.
+  Track lists load when you open a playlist.
+- The lyrics tutorial now uses Coastline, a 24-second instrumental with
+  timed English and Chinese captions.
+
+### Fixed
+
+- Playing a repeated song from its context menu starts at the chosen
+  occurrence. Selection follows that entry when other rows change.
+- Directories passed at launch are scanned even in manual scan mode.
+- Wavora leaves configuration files from newer schemas intact. A successful
+  save on exit clears the error from a previous failed write.
+- English track, album and artist counts now use singular labels for one item.
+- Release builds pin Optics v0.0.125 for the window controls used in development.
+- Wavora now draws its own window controls on Wayland, including on
+  GNOME and in Tessera's borderless mode. It supports dragging,
+  double-clicking to maximize or restore, and resizing from the edges.
+  The controls stay in the upper-right corner across pages. The
+  lyrics curtain and fullscreen mode hide them.
+
 ## [0.0.21] - 2026-12-26
 
 ### Added

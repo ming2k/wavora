@@ -1,12 +1,12 @@
 # CLI Reference
 
-Use `wavora` to open the lyrics stage, queue files, scan directories or
+Use `wavora` to open the lyrics stage, play files, scan directories or
 manage the local catalog from the command line.
 
 ## Synopsis
 
 ```bash
-wavora [OPTIONS] [AUDIO_FILE | MUSIC_DIRECTORY]...
+wavora [OPTIONS] [AUDIO_FILE | MUSIC_DIRECTORY | VFX_PACK]...
 wavora library --help
 wavora playlist --help
 ```
@@ -22,10 +22,15 @@ wavora playlist --help
 
 ## Positional Arguments
 
-- `AUDIO_FILE`: Path or `file://` URI to an audio file. Must exist on
-  disk. Queued for playback.
-- `MUSIC_DIRECTORY`: Path or `file://` URI to a directory. Must exist
-  on disk. Scanned for music.
+Pass existing local paths or `file://` URIs. Wavora ignores nonexistent paths.
+
+- `AUDIO_FILE` adds a supported file to the scan. Wavora starts playback
+  with the first supported file once it appears in the catalog. The library
+  determines the subsequent playback order.
+- `MUSIC_DIRECTORY` adds a watched library root and scans it immediately,
+  including when the saved scan policy is manual.
+- `VFX_PACK` installs a local `.wvfx` archive. Use **Settings → VFX** for
+  [other pack formats](visuals.md#installing-packs).
 
 ## Examples
 
@@ -35,7 +40,7 @@ Open the lyrics stage:
 wavora --visuals
 ```
 
-Queue an audio file for playback on startup:
+Start playback with a file on launch:
 
 ```bash
 wavora /path/to/music.flac

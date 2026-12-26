@@ -514,12 +514,6 @@ impl<Tex> ArtworkCache<Tex> {
         changed || had_previous
     }
 
-    /// Whether an artwork decode job or dirty state is currently awaiting processing.
-    #[must_use]
-    pub fn is_pending(&self) -> bool {
-        self.pending.is_some() || self.dirty
-    }
-
     /// Drops the texture and cancels any in-flight decode.
     ///
     /// Called from Optics' stop hook, before the device is destroyed, so the
@@ -769,13 +763,9 @@ where
         std::mem::replace(&mut self.sync_uploaded, false)
     }
 
-    #[must_use]
-    pub fn is_pending(&self) -> bool {
-        self.active
-            && self.entries.values().any(|entry| {
-                entry.desired
-                    && (entry.pending.is_some() || (!entry.prepared && entry.texture.is_none()))
-            })
+    #[cfg(test)]
+    pub(crate) fn requested_count(&self) -> usize {
+        self.entries.values().filter(|entry| entry.desired).count()
     }
 
     /// Drops every cached texture and cancels in-flight decodes.
@@ -976,7 +966,7 @@ fn decode_artwork(encoded: &[u8], size: u32) -> Option<(u32, u32, Vec<u8>)> {
 mod tests {
     use super::*;
     use image::{DynamicImage, ImageFormat, RgbaImage};
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn decoded_artwork_is_square_and_bounded() {
@@ -1142,11 +1132,8 @@ mod tests {
 
     #[test]
     fn artwork_worker_decodes_submitted_image_in_background() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("wavora-artwork-job-{unique}.png"));
+        let sandbox = tempfile::tempdir().unwrap();
+        let path = sandbox.path().join("cover.png");
         let mut encoded = Cursor::new(Vec::new());
         DynamicImage::ImageRgba8(RgbaImage::from_pixel(48, 48, image::Rgba([9, 8, 7, 255])))
             .write_to(&mut encoded, ImageFormat::Png)
@@ -1163,7 +1150,6 @@ mod tests {
             assert!(Instant::now() < deadline, "worker never finished the job");
             std::thread::sleep(Duration::from_millis(5));
         };
-        let _ = std::fs::remove_file(path);
         let (width, height, pixels) = decoded.expect("decode fixture");
         assert_eq!((width, height), (48, 48));
         assert_eq!(pixels.len(), 48 * 48 * 4);
@@ -1177,11 +1163,8 @@ mod tests {
     /// execute in, the id ends up either never inserted or reclaimed.
     #[test]
     fn cancelled_jobs_never_park_decoded_pixels() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("wavora-artwork-cancel-{unique}.png"));
+        let sandbox = tempfile::tempdir().unwrap();
+        let path = sandbox.path().join("cover.png");
         let mut encoded = Cursor::new(Vec::new());
         DynamicImage::ImageRgba8(RgbaImage::from_pixel(48, 48, image::Rgba([1, 2, 3, 255])))
             .write_to(&mut encoded, ImageFormat::Png)
@@ -1219,18 +1202,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         };
         assert!(decoded.is_some(), "uncancelled job lost its decode");
-        let _ = std::fs::remove_file(path);
     }
 
     #[test]
     fn artwork_worker_uses_catalog_fast_path() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("wavora-ui-artwork-fastpath-{unique}"));
-        let _ = std::fs::remove_dir_all(&root);
-        let _ = std::fs::create_dir_all(&root);
+        let sandbox = tempfile::tempdir().unwrap();
+        let root = sandbox.path();
         let db_path = root.join("catalog.db");
         let cache_dir = root.join("artwork-cache");
 
@@ -1246,7 +1223,8 @@ mod tests {
             .ensure_cached(png_bytes.get_ref())
             .expect("populate disk cache");
 
-        let uri = format!("file:///nonexistent/audio_{unique}.flac");
+        let path = root.join("unavailable.flac");
+        let uri = wavora_media::path_to_file_uri(&path);
         let scanned = wavora_media::ScannedTrack {
             track: wavora_domain::Track {
                 id: wavora_domain::TrackId::new(),
@@ -1260,10 +1238,10 @@ mod tests {
                 available: true,
                 artwork_hash: Some(hash),
             },
-            path: PathBuf::from(format!("/nonexistent/audio_{unique}.flac")),
+            path,
             file: wavora_media::FileIdentity {
                 device: Some(1),
-                inode: Some(unique as u64),
+                inode: Some(1),
                 size_bytes: 1_000,
                 modified_ns: 1,
             },
@@ -1306,7 +1284,7 @@ mod tests {
         heal_scanned.track.id = wavora_domain::TrackId::new();
         heal_scanned.track.uri = heal_uri.clone();
         heal_scanned.path = audio_path;
-        heal_scanned.file.inode = Some(unique as u64 + 1);
+        heal_scanned.file.inode = Some(2);
         heal_scanned.audio_signature = [8_u8; 32];
         catalog.reconcile(&heal_scanned).expect("reconcile heal");
 
@@ -1328,6 +1306,5 @@ mod tests {
         assert!(image::load_from_memory(&repaired).is_ok());
 
         drop(catalog);
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1,7 +1,46 @@
 use super::kit::{self, Tone};
 use super::*;
+use crate::ui_widgets::tokens::{search, track_table};
 
 const IMPORT_OVERLAY_ID: &str = "##library-import-popover";
+
+/// Summary text yields space to the search field. Keep the edit viewport
+/// stationary as queries, result counts and scan status change.
+fn track_summary(
+    app: &mut App,
+    frame: &mut Frame,
+    favorites: bool,
+    language: Language,
+    width: f32,
+) -> String {
+    let total = if favorites {
+        app.favorite_count()
+    } else {
+        app.tracks().len()
+    };
+    let unit = text(language, Key::Tracks(total));
+    if !app.search.is_empty() {
+        let matched = app.visible_track_indices(favorites).len();
+        return format!("{matched} / {total} {unit}");
+    }
+    let tracks = format!("{total} {unit}");
+    if favorites {
+        return tracks;
+    }
+    let stats = app.catalog_stats();
+    let full = format!(
+        "{tracks}  ·  {} {}  ·  {} {}",
+        stats.albums,
+        text(language, Key::Albums(stats.albums)),
+        stats.artists,
+        text(language, Key::Artists(stats.artists))
+    );
+    if frame.measure_text(&full, type_scale::LABEL).width <= width {
+        full
+    } else {
+        tracks
+    }
+}
 
 pub(super) fn library(
     app: &mut App,
@@ -14,143 +53,105 @@ pub(super) fn library(
     search_buf: &mut TextBuf,
 ) {
     let p = palette();
-    let total_tracks = if favorites_only {
-        app.tracks().iter().filter(|track| track.favorite).count()
+    let toolbar_width = (width - CONTENT_PAD).max(1.0);
+    let available = (toolbar_width - control::SM - space::SM).max(1.0);
+    let show_summary = available >= search::MIN_WIDTH + space::SM + search::SUMMARY_MIN;
+    let search_width = if show_summary {
+        (toolbar_width * 0.4).clamp(search::MIN_WIDTH, search::MAX_WIDTH)
     } else {
-        app.tracks().len()
+        available
     };
-    let visible_len = app.visible_track_indices(favorites_only).len();
-    let stats = app.catalog_stats();
-    let subtitle = format!(
-        "{} {}  ·  {} {}  ·  {} {}",
-        visible_len,
-        text(language, Key::TracksInFolder),
-        stats.albums,
-        text(language, Key::Albums),
-        stats.artists,
-        text(language, Key::Artists)
-    );
-    let title = if favorites_only {
-        text(language, Key::Favorites)
-    } else {
-        text(language, Key::Songs)
-    };
-    let inline_search = width >= 600.0;
-    let search_id = if favorites_only {
-        "favorites-search"
-    } else {
-        "library-search"
-    };
-    let search_width = if inline_search {
-        (width * 0.34)
-            .clamp(196.0, 320.0)
-            .min((width - 260.0).max(160.0))
-    } else {
-        (width - CONTENT_PAD).max(160.0)
-    };
-    let has_query = !search_buf.as_str().trim().is_empty();
-    let match_badge = has_query.then(|| format!("{visible_len} / {total_tracks}"));
-    let request_focus = kit::take_search_focus_request();
-
-    let mut import_anchor: Option<Rect> = None;
-    let mut import_clicked = false;
-    let mut play_favorites = false;
-    let mut search_changed = false;
-    let mut search_focused = false;
-
-    kit::page_header(frame, title, Some(&subtitle), |frame| {
-        if !favorites_only && app.scanning {
-            kit::chip(
-                frame,
-                text(language, Key::Scanning),
-                Some(app_icons.get(Glyph::Refresh)),
-                p.accent_ink,
-                p.accent_soft,
-            );
+    let scanning = !favorites_only && app.scanning;
+    let (search, action) = kit::toolbar(frame, |frame| {
+        if show_summary {
+            // Match the first column's text inset.
+            let width = available - search_width - space::SM - space::MD;
+            let summary = if scanning {
+                text(language, Key::Scanning).to_owned()
+            } else {
+                track_summary(app, frame, favorites_only, language, width)
+            };
+            frame
+                .row()
+                .flex(1.0)
+                .padding(Insets {
+                    left: space::MD,
+                    ..Insets::ZERO
+                })
+                .items_center()
+                .show(|frame| {
+                    frame
+                        .text(&summary)
+                        .size(type_scale::LABEL)
+                        .flex(1.0)
+                        .ellipsis()
+                        .color(if scanning {
+                            p.accent_ink
+                        } else {
+                            p.text_secondary
+                        })
+                        .show();
+                });
         }
-        if inline_search {
-            let search = kit::search_field(
-                frame,
-                search_id,
-                search_buf,
-                text(language, Key::SearchLibrary),
-                text(language, Key::ClearSearch),
-                app_icons.get(Glyph::Search),
-                app_icons.get(Glyph::X),
-                search_width,
-                match_badge.as_deref(),
-                request_focus,
-            );
-            search_changed = search.changed;
-            search_focused = search.focused;
-        }
-
-        if favorites_only {
-            if kit::button(
-                frame,
-                "favorites-play",
-                text(language, Key::Play),
-                Some(app_icons.get(Glyph::Play)),
-                Tone::Primary,
-            )
-            .clicked
-            {
-                play_favorites = true;
-            }
+        let hint = if favorites_only {
+            Key::SearchFavorites
+        } else if scanning && !show_summary {
+            Key::Scanning
         } else {
-            let trigger = kit::icon_button(
-                frame,
-                "library-import",
-                text(language, Key::Import),
-                app_icons.get(Glyph::Plus),
-                control::MD,
-                icon_size::MD,
-                if frame.place_is_open(IMPORT_OVERLAY_ID) {
-                    Tone::Active
-                } else {
-                    Tone::Filled
-                },
-            );
-            import_anchor = Some(trigger.rect);
-            import_clicked = trigger.clicked;
-        }
-    });
-
-    if !inline_search {
+            Key::SearchLibrary
+        };
         let search = kit::search_field(
             frame,
-            search_id,
+            if favorites_only {
+                "favorites-search"
+            } else {
+                "library-search"
+            },
             search_buf,
-            text(language, Key::SearchLibrary),
+            text(language, hint),
             text(language, Key::ClearSearch),
-            app_icons.get(Glyph::Search),
-            app_icons.get(Glyph::X),
+            app_icons,
             search_width,
-            match_badge.as_deref(),
-            request_focus,
         );
-        search_changed = search.changed;
-        search_focused = search.focused;
-    }
-
-    app.text_input_focused |= search_focused;
-    if search_changed {
-        app.set_search(search_buf.as_str());
-    }
-    if play_favorites {
-        app.play_favorites();
-    }
-    if import_clicked {
-        if frame.place_is_open(IMPORT_OVERLAY_ID) {
-            frame.place_close(IMPORT_OVERLAY_ID);
+        let (id, label, glyph, tone) = if favorites_only {
+            ("favorites-play", Key::Play, Glyph::Play, Tone::Primary)
         } else {
-            frame.place_open(IMPORT_OVERLAY_ID);
-        }
+            let tone = if frame.place_is_open(IMPORT_OVERLAY_ID) {
+                Tone::Active
+            } else {
+                Tone::Filled
+            };
+            ("library-import", Key::Import, Glyph::Plus, tone)
+        };
+        let action = kit::icon_button(
+            frame,
+            id,
+            text(language, label),
+            app_icons.get(glyph),
+            control::SM,
+            icon_size::MD,
+            tone,
+        );
+        (search, action)
+    });
+
+    app.text_input_focused |= search.focused;
+    if search.changed {
+        app.set_search(search_buf.as_str());
+        // The summary precedes the editor in layout order.
+        kit::mark_animation_pending();
     }
-    if let Some(anchor) = import_anchor
-        && frame.place_is_open(IMPORT_OVERLAY_ID)
-    {
-        import_popover(app, frame, app_icons, anchor, language);
+    if favorites_only {
+        if action.clicked {
+            app.play_favorites();
+        }
+    } else {
+        if action.clicked {
+            frame.place_toggle(IMPORT_OVERLAY_ID);
+        }
+        if frame.place_is_open(IMPORT_OVERLAY_ID) {
+            import_popover(app, frame, app_icons, action.rect, language);
+        }
     }
 
     // Refresh the derived visible index cache after the search field so
@@ -163,34 +164,16 @@ pub(super) fn library(
                 frame,
                 app_icons,
                 Glyph::Search,
-                text(language, Key::NoMatchingTracks),
+                Some(text(language, Key::NoMatchingTracks)),
                 text(language, Key::NoMatchingTracksHint),
                 empty_width,
             );
-            frame
-                .row()
-                .padding_xy(space::XXL, 0.0)
-                .gap(space::SM)
-                .show(|frame| {
-                    if kit::button(
-                        frame,
-                        "library-empty-clear-search",
-                        text(language, Key::ClearSearch),
-                        Some(app_icons.get(Glyph::X)),
-                        Tone::Filled,
-                    )
-                    .clicked
-                    {
-                        search_buf.set("");
-                        app.set_search("");
-                    }
-                });
         } else if favorites_only {
             kit::empty_state(
                 frame,
                 app_icons,
                 Glyph::Heart,
-                text(language, Key::Favorites),
+                None,
                 text(language, Key::EmptyFavorites),
                 empty_width,
             );
@@ -199,13 +182,17 @@ pub(super) fn library(
                 frame,
                 app_icons,
                 Glyph::Music,
-                text(language, Key::Songs),
+                None,
                 text(language, Key::EmptyLibrary),
                 empty_width,
             );
             frame
-                .row()
-                .padding_xy(space::XXL, 0.0)
+                .wrap()
+                .row_gap(space::SM)
+                .padding(Insets {
+                    right: CONTENT_PAD,
+                    ..Insets::ZERO
+                })
                 .gap(space::SM)
                 .show(|frame| {
                     if kit::button(
@@ -241,35 +228,31 @@ pub(super) fn library(
         return;
     }
 
-    //
-    // Track table.
-    //
-    let columns = [
-        TableColumn {
-            title: text(language, Key::Title),
-            width: 0.0,
-        },
-        TableColumn {
-            title: text(language, Key::Artist),
-            width: 220.0,
-        },
-        TableColumn {
-            title: text(language, Key::Album),
-            width: 230.0,
-        },
-        TableColumn {
-            title: text(language, Key::Duration),
-            width: 70.0,
-        },
-    ];
-    let table_width = width.max(280.0);
-    let reserved_height = if inline_search {
-        76.0
-    } else {
-        76.0 + control::MD + space::LG
+    // Share the row equally between visible text columns after reserving time.
+    let show_album = width >= track_table::ALBUM_MIN_WIDTH;
+    let title = TableColumn {
+        title: text(language, Key::Title),
+        width: 0.0,
     };
-    let table_height = (height - reserved_height).max(24.0);
-    frame.size_next(table_width, table_height);
+    let artist = TableColumn {
+        title: text(language, Key::Artist),
+        width: 0.0,
+    };
+    let album = TableColumn {
+        title: text(language, Key::Album),
+        width: 0.0,
+    };
+    let time = TableColumn {
+        title: text(language, Key::Duration),
+        width: track_table::DURATION,
+    };
+    let columns: &[_] = if show_album {
+        &[title, artist, album, time]
+    } else {
+        &[title, artist, time]
+    };
+    let table_height = (height - control::SM - space::SM).max(1.0);
+    frame.size_next(width, table_height);
     // Borrow `tracks` and `visible` by shared reference for the table callbacks
     // only (keeping `app` free to be mutably borrowed again for row activation/menu).
     let tracks: &[Track] = app.tracks();
@@ -281,12 +264,12 @@ pub(super) fn library(
         } else {
             "library-table"
         },
-        &columns,
+        columns,
         visible.len(),
         TableOpts {
             row_height: 44.0,
             show_header: true,
-            viewport_width: Some(table_width),
+            viewport_width: Some(width),
             viewport_height: Some(table_height),
         },
         |row| visible.get(row).copied() == app.current_index,
@@ -297,8 +280,8 @@ pub(super) fn library(
             match column {
                 0 => track.title.clone(),
                 1 => track.artist.clone(),
-                2 => track.album.clone(),
-                3 => format_duration(track.duration_ms),
+                2 if show_album => track.album.clone(),
+                2 | 3 => format_duration(track.duration_ms),
                 _ => String::new(),
             }
         },

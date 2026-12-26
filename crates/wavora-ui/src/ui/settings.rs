@@ -535,30 +535,6 @@ fn interface_settings(app: &mut App, frame: &mut Frame, inner_width: f32, langua
             }
         },
     );
-
-    row(
-        frame,
-        text(language, Key::PlaylistDisplayStyle),
-        text(language, Key::PlaylistDisplayStyleDesc),
-        compact,
-        |frame| {
-            let labels = [
-                text(language, Key::ListView),
-                text(language, Key::CoverView),
-            ];
-            let mut index = match app.playlist_display() {
-                PlaylistDisplay::List => 0,
-                PlaylistDisplay::Covers => 1,
-            };
-            if kit::segmented(frame, "settings-playlist-display", &mut index, &labels) {
-                app.set_playlist_display(if index == 1 {
-                    PlaylistDisplay::Covers
-                } else {
-                    PlaylistDisplay::List
-                });
-            }
-        },
-    );
 }
 
 fn format_count(n: usize) -> String {
@@ -583,7 +559,7 @@ fn format_folders_summary(folder_count: usize, track_count: usize, language: Lan
             } else {
                 "folders"
             };
-            let track_unit = if track_count == 1 { "track" } else { "tracks" };
+            let track_unit = text(language, Key::Tracks(track_count));
             format!("{folders_num} {folder_unit}  ·  {tracks_num} {track_unit}")
         }
         Language::SimplifiedChinese => {
@@ -830,7 +806,6 @@ fn system_settings(
         app.set_playback_speed(PlaybackSpeed::NORMAL);
         app.set_time_stretch_mode(TimeStretchMode::Music);
         app.reset_audio_effects();
-        app.set_playlist_display(PlaylistDisplay::List);
         app.set_toast(text(language, Key::DefaultsRestored).to_string(), false);
     }
 }

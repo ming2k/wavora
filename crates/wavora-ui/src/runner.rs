@@ -72,7 +72,7 @@ pub enum UiError {
     App(#[from] AppError),
     #[error(
         "the linked {library} is {found}, but this build needs Optics {}.{}.{} or newer. \
-         Rebuild and install the Optics release `Cargo.toml` pins, then check \
+         Rebuild the native libraries from the same source as the Rust bindings, then check \
          `pkg-config --modversion optics-window optics-ui optics-gfx`",
         MINIMUM_LINKED_OPTICS.0,
         MINIMUM_LINKED_OPTICS.1,
@@ -88,8 +88,8 @@ pub enum UiError {
     Window(#[from] optics_app::RunError),
 }
 
-/// The VFX compute pipeline requires the adopted Optics graphics ABI.
-const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 122);
+/// The native window state and interactive resize APIs require the matching Optics build.
+pub const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 125);
 
 /// Refuses to start on an Optics older than [`MINIMUM_LINKED_OPTICS`].
 fn require_supported_optics() -> Result<(), UiError> {
@@ -240,6 +240,7 @@ pub fn run() -> Result<(), UiError> {
     let window = Config::new(text(applied_language, Key::WindowTitle))?
         .app_id(wavora_domain::APP_ID)?
         .size(1380, 860)
+        .client_side_decorations()
         .devtools(devtools_mode());
     configure_artwork_store(app.catalog_path(), app.artwork_cache_dir());
     let artwork = Rc::new(RefCell::new(ArtworkCache::default()));
@@ -312,9 +313,14 @@ pub fn run() -> Result<(), UiError> {
     let mut present_log = log_presents.then(PresentLog::new);
 
     let mut search_buf = TextBuf::new(256, &app.search);
-    let mut playlist_name_buf = TextBuf::new(128, &app.playlist_name);
+    let mut playlist_name_buf = TextBuf::new(128, "");
 
+    let mut gestures = crate::ui::window_chrome::Gestures::default();
+    let lyrics_visible = Rc::clone(&gestures.lyrics_visible);
+    let mut previous_window = optics_window::WindowState::default();
+    let mut edge_cursor = optics_window::Cursor::Default;
     Application::builder(window)
+        .on_event(move |event| gestures.on_event(event))
         .on_start(move |host: StartHost| {
             let mut ui = host.ui();
             start_icons.set(Icons::register(&mut ui));
@@ -340,6 +346,18 @@ pub fn run() -> Result<(), UiError> {
         })
         .run(move |frame, input| {
             let (width, height) = input.display_size();
+            let window = optics_window::window_state();
+            let window_changed = previous_window != window;
+            if previous_window.fullscreen && !window.fullscreen && applied_fullscreen {
+                app.exit_stage_fullscreen();
+                applied_fullscreen = false;
+            }
+            previous_window = window;
+            let cursor = crate::ui::window_chrome::cursor(window, (width, height), input.cursor());
+            if edge_cursor != cursor {
+                optics_window::set_cursor(cursor);
+                edge_cursor = cursor;
+            }
             app.set_display_size(width, height);
             app.set_pointer_state(
                 input.cursor(),
@@ -417,7 +435,6 @@ pub fn run() -> Result<(), UiError> {
             frame.set_language(Some(app.language.bcp47()));
             crate::ui::style::set_system_prefers_dark(Application::prefers_dark());
             let is_lyrics_settled = app.lyrics_sheet_settled_open();
-            let show_sidebar = width >= 760.0 && !is_lyrics_settled;
             let optics = build_device.borrow();
             let optics = optics.as_ref();
             // One shared 4 ms synchronous CAS budget across every gallery this
@@ -433,20 +450,13 @@ pub fn run() -> Result<(), UiError> {
                 }
                 cache.texture()
             };
-            if app.view == View::Playlists || show_sidebar {
+            {
                 let mut gallery = build_playlist_artwork.borrow_mut();
                 gallery.set_frame_sync_deadline(frame_sync_deadline);
-                gallery.synchronize(
-                    app.playlist_previews()
-                        .iter()
-                        .map(|preview| (preview.playlist_id, preview.cover_candidates.as_slice())),
-                );
-                gallery.set_active(true);
-                if let Some(device) = optics {
-                    artwork_changed |= gallery.prepare(device);
+                if app.view != View::Playlists || is_lyrics_settled {
+                    gallery.synchronize(std::iter::empty());
+                    gallery.set_active(false);
                 }
-            } else {
-                build_playlist_artwork.borrow_mut().set_active(false);
             }
             if app.queue_panel_progress() > f32::EPSILON {
                 let mut gallery = build_queue_artwork.borrow_mut();
@@ -483,17 +493,18 @@ pub fn run() -> Result<(), UiError> {
             {
                 let mut renderer = build_visual_renderer.borrow_mut();
                 let mut compositor = build_stage_compositor.borrow_mut();
-                let playlist_gallery = build_playlist_artwork.borrow();
                 let queue_gallery = build_queue_artwork.borrow();
-                crate::ui::build(
+                lyrics_visible.set(app.lyrics_sheet_visible());
+                let action = crate::ui::build(
                     &mut app,
                     frame,
                     &current_icons,
                     width,
                     height,
+                    window,
                     crate::ui::Galleries {
                         current: artwork,
-                        playlists: &playlist_gallery,
+                        playlists: &build_playlist_artwork,
                         queue: &queue_gallery,
                         albums: &build_album_artwork,
                         device: optics,
@@ -508,6 +519,9 @@ pub fn run() -> Result<(), UiError> {
                     &mut search_buf,
                     &mut playlist_name_buf,
                 );
+                if let Some(action) = action {
+                    action.apply();
+                }
             }
             if app.language != applied_language {
                 applied_language = app.language;
@@ -558,7 +572,7 @@ pub fn run() -> Result<(), UiError> {
             }
             let decision = app.presentation_decision(
                 streaming,
-                artwork_changed || ui_animating || ui_frame_dirty,
+                window_changed || artwork_changed || ui_animating || ui_frame_dirty,
             );
             match decision {
                 PresentationDecision::Present => {
@@ -599,8 +613,9 @@ mod tests {
         .to_string();
         assert!(message.contains("liboptics_ui"), "{message}");
         assert!(message.contains("0.0.95"), "{message}");
+        let (major, minor, patch) = MINIMUM_LINKED_OPTICS;
         assert!(
-            message.contains("needs Optics 0.0.122 or newer"),
+            message.contains(&format!("needs Optics {major}.{minor}.{patch} or newer")),
             "the message must name the floor it enforces: {message}"
         );
     }

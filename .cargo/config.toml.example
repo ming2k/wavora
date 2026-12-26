@@ -1,25 +1,13 @@
 # Copy to .cargo/config.toml and adjust for your machine.
 # .cargo/config.toml is gitignored because it holds machine-specific paths.
 #
-# See docs/dev/setup.md for the Optics build prerequisites.
+# See docs/dev/guides/setup.md for the Optics build prerequisites.
+
+# Use this only for a native build of the release pinned by Cargo.toml.
+# To develop against newer Rust bindings and C libraries together, copy
+# .cargo/optics-local.toml instead. See docs/dev/guides/local-worktree.md.
 
 [env]
-# Point Optics build scripts at a local (uninstalled) Optics checkout and build tree.
 OPTICS_SOURCE_DIR = "/path/to/optics"
 OPTICS_BUILD_DIR = "/path/to/optics/build"
-# Uncomment for fast shared-library iteration during local development:
 # OPTICS_DYNAMIC = "1"
-
-# Optional: override the optics crates with a local checkout instead of
-# the git tag pinned in Cargo.toml. Remove this block to use the
-# published git sources.
-[patch."https://github.com/ming2k/optics"]
-optics-app = { path = "../optics/crates/optics-app" }
-optics-app-sys = { path = "../optics/crates/optics-app-sys" }
-optics-build = { path = "../optics/crates/optics-build" }
-optics-gfx = { path = "../optics/crates/optics-gfx" }
-optics-gfx-sys = { path = "../optics/crates/optics-gfx-sys" }
-optics-ui = { path = "../optics/crates/optics-ui" }
-optics-ui-sys = { path = "../optics/crates/optics-ui-sys" }
-optics-window = { path = "../optics/crates/optics-window" }
-optics-window-sys = { path = "../optics/crates/optics-window-sys" }

@@ -19,13 +19,8 @@ pub(super) fn last_queue_item_0_rect() -> Rect {
     LAST_QUEUE_ITEM_0_RECT.with(Cell::get)
 }
 
-pub(super) fn queue_layout(width: f32, sidebar_width: f32, show_sidebar: bool) -> QueueLayout {
-    let main_width_with_detailed_queue = width
-        - ROOT_PAD * 2.0
-        - sidebar_width
-        - if show_sidebar { GAP } else { 0.0 }
-        - GAP
-        - QUEUE_PANEL_WIDTH;
+pub(super) fn queue_layout(width: f32) -> QueueLayout {
+    let main_width_with_detailed_queue = width - ROOT_PAD * 2.0 - GAP - QUEUE_PANEL_WIDTH;
     if main_width_with_detailed_queue >= QUEUE_FULL_MIN_CONTENT_WIDTH {
         QueueLayout::Detailed
     } else {
@@ -140,9 +135,9 @@ pub(super) fn queue_panel(
                     });
             }
             let scroll_h = if detailed {
-                (height - 90.0).max(24.0)
+                (height - 90.0).max(control::XS)
             } else {
-                height.max(24.0)
+                height.max(control::XS)
             };
             let scroll_pad = Insets {
                 top: if detailed { 0.0 } else { panel_pad },

@@ -15,7 +15,7 @@ fn main() {
         }
         if argument == "--help" || argument == "-h" {
             println!(
-                "Wavora {}\n\nUsage: wavora [OPTIONS] [AUDIO_FILE | MUSIC_DIRECTORY]...\n\n  --lyrics, --visuals  Open the lyrics stage\n\n  -h, --help       Show this help\n  -V, --version    Show the version\n\n{}",
+                "Wavora {}\n\nUsage: wavora [OPTIONS] [AUDIO_FILE | MUSIC_DIRECTORY | VFX_PACK]...\n\n  --lyrics, --visuals  Open the lyrics stage\n  VFX_PACK             Install a local .wvfx archive\n\n  -h, --help       Show this help\n  -V, --version    Show the version\n\n{}",
                 env!("CARGO_PKG_VERSION"),
                 cli::HELP
             );

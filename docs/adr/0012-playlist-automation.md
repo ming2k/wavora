@@ -33,7 +33,7 @@ versions because resetting an unfamiliar catalog destroys user data.
 - No automatic replacement by name. Names are mutable and nonunique. A UUID
   identifies a live playlist, not a durable request ledger after deletion.
 - Additional descriptions, tags and custom covers need editing, display and
-  migration contracts. Existing v2 clients reset unfamiliar database versions.
+  migration contracts. Wavora rejects unfamiliar database versions.
   Keep derived covers and reject unrecognized document fields until metadata
   can round-trip safely across supported clients.
 - Smart playlists need rule evaluation, update triggers and a decision about

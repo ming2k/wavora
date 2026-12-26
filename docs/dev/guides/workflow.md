@@ -21,10 +21,10 @@ commit:
 | **TTML lyrics parsing or validation rule** | `docs/reference/lyrics-format.md` |
 | **Track reconciliation or catalog schema change** | `docs/reference/track-identity.md` (+ `docs/explanation/track-identity.md` if model changes) |
 | **Workspace crate or dependency boundary change** | `docs/reference/workspace.md`, `docs/dev/project-layout.md`, and an ADR under `docs/adr/` |
-| **Optics version pin or build/worktree change** | `docs/dev/setup.md`, `docs/dev/local-worktree.md`, `docs/how-to/build-and-run.md` |
+| **Optics version pin or build/worktree change** | `docs/dev/guides/setup.md`, `docs/dev/guides/local-worktree.md`, `docs/how-to/build-and-run.md` |
 | **New user-visible workflow or capability** | `CHANGELOG.md`, matching `docs/how-to/` guide, and `docs/tutorials/01-getting-started.md` when first-run flow changes |
-| **User-facing defect or capability drift incident** | Postmortem under `docs/dev/postmortems/` following [Postmortem Standards](standards/postmortems.md) |
-| **New `[INV-*]` invariant tag** | Declaring ADR + [System Invariants](invariants.md) |
+| **User-facing defect or capability drift incident** | Postmortem under `docs/dev/postmortems/` following [Postmortem Standards](../standards/postmortems.md) |
+| **New `[INV-*]` invariant tag** | Declaring ADR + [System Invariants](../standards/invariants.md) |
 
 ---
 
@@ -32,30 +32,30 @@ commit:
 
 ### Gate A: Mechanical Gates
 
-All checks below run in `.github/workflows/ci.yml` (and sync guards also run
-in `.githooks/pre-commit`):
+CI runs these checks. The pre-commit hook also checks packaging and NFR anchors.
 
 | Check | Command | Covers |
 | :--- | :--- | :--- |
 | Packaging sync | `bash scripts/check-packaging-sync.sh` | Desktop `MimeType=` matches `SUPPORTED_AUDIO_MIME_TYPES` (compile-free) |
 | NFR anchor sync | `bash scripts/check-nfr-sync.sh` | `docs/reference/nonfunctional.md` Constant Anchors match source (compile-free) |
+| Icon sync | Regenerate SVGs in a temporary directory and compare both variants | Generated glyphs match checked-in assets |
 | Formatting | `cargo fmt --all --check` | Rust formatting across all 9 crates |
-| Lints | `cargo clippy --workspace --all-targets -- -D warnings` | Pedantic Clippy + `unsafe_code = "deny"` |
+| Lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | Pedantic Clippy + `unsafe_code = "deny"` |
 | Optics pin | `cargo nextest run --locked --test optics_pin` | Single release tag, `features = ["static"]`, 9-package lockfile parity |
-| Unit & integration tests | `cargo nextest run --profile ci --workspace --all-targets` | Full workspace test suite |
-| Doc tests | `cargo test --doc --workspace` | Inline Rust documentation examples |
+| Unit & integration tests | `cargo nextest run --locked --profile ci --workspace --all-targets` | Full workspace test suite |
+| Doc tests | `cargo test --doc --locked --workspace` | Inline Rust documentation examples |
 | Release build & static link | `cargo build --workspace --release --locked` + `scripts/package-release.sh` | Checks native libraries, verifies the release tag when supplied and packages the tested binary |
 
 ### Gate B: Reasoning Gates (Reviewer-Verified)
 
-- [ ] Any new ADR passes the 3-Question Test ([ADR Standards](standards/adr.md))
+- [ ] Any new ADR meets the decision criteria ([ADR Standards](../standards/adr.md))
       and documents rejected alternatives.
 - [ ] Every declared `[INV-*]` tag names a real enforcement mechanism
-      ([System Invariants](invariants.md)).
+      ([System Invariants](../standards/invariants.md)).
 - [ ] Documentation moved in sync with code per the trigger matrix above.
 - [ ] Public documentation (`docs/{tutorials,how-to,reference,explanation}/`)
       contains zero relative links into `docs/dev/**`
-      ([Taxonomy](standards/taxonomy.md)).
+      ([Documentation contracts](../standards/documentation.md)).
 
 ---
 

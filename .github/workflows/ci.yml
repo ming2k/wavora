@@ -34,6 +34,12 @@ jobs:
       - name: NFR reference constants match code
         run: bash scripts/check-nfr-sync.sh
 
+      - name: Generated icons match the shipped SVGs
+        run: |
+          python3 tools/icons/generate.py "$RUNNER_TEMP/icons"
+          diff -r assets/icons/outline "$RUNNER_TEMP/icons/outline"
+          diff -r assets/icons/solid "$RUNNER_TEMP/icons/solid"
+
   verify:
     name: fmt + clippy + test + build
     runs-on: ubuntu-24.04
@@ -86,10 +92,8 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
 
-      - name: Check Optics tag and select the native compiler
-        run: |
-          scripts/optics-release-ref.sh
-          echo "CC=gcc-15" >> "$GITHUB_ENV"
+      - name: Select the native compiler
+        run: echo "CC=gcc-15" >> "$GITHUB_ENV"
 
       - name: cargo fmt
         run: cargo fmt --all --check

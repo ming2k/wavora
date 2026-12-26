@@ -717,6 +717,8 @@ pub(super) fn lyrics(
     artwork: Option<ArtworkTexture>,
     presentation: ResolvedPresentation,
 ) {
+    let geometry =
+        StageFloatingChromeGeometry::resolve(width, height, 0.0, presentation, artwork.is_some());
     lyrics_with_offset(
         app,
         frame,
@@ -727,36 +729,19 @@ pub(super) fn lyrics(
         language,
         artwork,
         presentation,
+        geometry,
     );
     render_stage_floating_chrome(
         app,
         frame,
         app_icons,
-        width,
-        height,
+        geometry,
         0.0,
         1.0,
         language,
         artwork,
         presentation,
     );
-}
-
-/// Returns `true` when `(px, py)` hits any visible floating stage chrome
-/// element (collapse, fullscreen, floating overlay controls, or detached slots).
-pub(super) fn floating_chrome_hits_pointer(
-    width: f32,
-    height: f32,
-    curtain_offset_y: f32,
-    presentation: ResolvedPresentation,
-    has_artwork: bool,
-    chrome_opacity: f32,
-    reduced_motion: bool,
-    px: f32,
-    py: f32,
-) -> bool {
-    StageFloatingChromeGeometry::resolve(width, height, curtain_offset_y, presentation, has_artwork)
-        .hit_contains(px, py, chrome_opacity, reduced_motion)
 }
 
 /// Returns `true` when the active stage presentation renders any native UI
@@ -876,18 +861,11 @@ pub(super) fn lyrics_with_offset(
     language: Language,
     artwork: Option<ArtworkTexture>,
     presentation: ResolvedPresentation,
+    floating_chrome: StageFloatingChromeGeometry,
 ) {
     let custom_lyrics = presentation.lyrics.style == LyricsStyle::Custom;
     let has_ui_lyrics =
         presentation.lyrics.style == LyricsStyle::Scroll && has_active_lyrics_content(app);
-    let floating_chrome = StageFloatingChromeGeometry::resolve(
-        width,
-        height,
-        curtain_offset_y,
-        presentation,
-        artwork.is_some(),
-    );
-
     let has_split_deck = matches!(
         presentation.deck.style,
         DeckStyle::Airy(cfg) if cfg.has_visible_content(artwork.is_some())
@@ -969,14 +947,13 @@ pub(super) fn lyrics_with_offset(
 
 /// Layer 3c: Independent floating stage controls (`Band::Chrome`) rendered
 /// above the full-bleed stage content, occupying zero document-flow space.
-/// Emits exact hit-boxes for the centered collapse handle, top-right
+/// Emits exact hit-boxes for the centered collapse handle,
 /// fullscreen toggle, cohesive overlay group, and any detached presentation slots.
 pub(super) fn render_stage_floating_chrome(
     app: &mut App,
     frame: &mut Frame,
     app_icons: &Icons,
-    width: f32,
-    height: f32,
+    geom: StageFloatingChromeGeometry,
     curtain_offset_y: f32,
     content_opacity: f32,
     language: Language,
@@ -988,13 +965,6 @@ pub(super) fn render_stage_floating_chrome(
         return;
     }
 
-    let geom = StageFloatingChromeGeometry::resolve(
-        width,
-        height,
-        curtain_offset_y,
-        presentation,
-        artwork.is_some(),
-    );
     let reduced_motion = frame.reduced_motion();
     let fullscreen = app.stage_fullscreen();
     if fullscreen {
@@ -1054,7 +1024,7 @@ pub(super) fn render_stage_floating_chrome(
         },
     );
 
-    // 2. Top-right floating fullscreen toggle (exact 34×34 hit-box).
+    // 2. Floating fullscreen toggle (exact 34×34 hit-box).
     frame.place(
         "lyrics-chrome-fullscreen",
         &PlaceOpts {

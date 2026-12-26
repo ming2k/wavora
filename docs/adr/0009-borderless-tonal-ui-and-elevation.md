@@ -26,7 +26,7 @@ Wavora's UI previously lacked a formal chrome design language:
 Establish Wavora's UI design language around three invariants:
 
 1. **Borderless Tonal Surfaces & Gestalt Grouping in 2D Flow**:
-   - Primary panels (`sidebar`, `main_content`, `player_bar`, `queue`) sit on
+   - Primary panels (navigation, `main_content`, `player_bar`, `queue`) sit on
      `canvas` as borderless `surface` blocks (`radius::XL`) with zero drop
      shadow (`elevation_flat()` / `Shadow::NONE`).
    - Internal grouping relies on spacing (Proximity), shared tonal wells

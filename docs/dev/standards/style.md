@@ -18,7 +18,7 @@ standards for all documentation in Wavora.
    Dead links or broken anchors are defects.
 4. **Anchor Hygiene**: When linking to a section header, use GitHub-flavored
    kebab-case anchors matching the heading text.
-5. **Scope Firewall**: See [Taxonomy](taxonomy.md#2-scope-boundaries-public-vs-internal)
+5. **Scope Firewall**: See [Documentation contracts](documentation.md)
    for the rule that public documentation must never link into `docs/dev/**`.
 
 ---

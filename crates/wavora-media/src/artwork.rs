@@ -372,16 +372,6 @@ fn sidecar_candidates(audio_path: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn unique_temp_dir(label: &str) -> PathBuf {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        std::env::temp_dir().join(format!("wavora-artwork-{label}-{unique}"))
-    }
-
     fn png_bytes(width: u32, height: u32, color: [u8; 3]) -> Vec<u8> {
         let mut buf = Cursor::new(Vec::new());
         DynamicImage::ImageRgb8(RgbImage::from_pixel(width, height, Rgb(color)))
@@ -406,8 +396,8 @@ mod tests {
 
     #[test]
     fn track_specific_sidecar_precedes_folder_cover() {
-        let directory = unique_temp_dir("sidecar");
-        fs::create_dir_all(&directory).expect("directory");
+        let sandbox = tempfile::tempdir().unwrap();
+        let directory = sandbox.path();
         let audio = directory.join("Track.FLAC");
         fs::write(directory.join("cover.png"), b"cover").expect("cover");
         fs::write(directory.join("track.cover.jpg"), b"track").expect("track cover");
@@ -417,14 +407,12 @@ mod tests {
             candidates.first().and_then(|path| path.file_name()),
             Some(std::ffi::OsStr::new("track.cover.jpg"))
         );
-
-        fs::remove_dir_all(directory).expect("cleanup");
     }
 
     #[test]
     fn disk_cache_downscales_deduplicates_and_prunes_orphans() {
-        let root = unique_temp_dir("cas");
-        let cache = ArtworkDiskCache::new(&root);
+        let root = tempfile::tempdir().unwrap();
+        let cache = ArtworkDiskCache::new(root.path());
 
         let large_a = png_bytes(1024, 512, [12, 34, 56]);
         let small_b = png_bytes(128, 128, [99, 88, 77]);
@@ -448,7 +436,5 @@ mod tests {
         assert_eq!(removed, 1);
         assert!(cache.contains(&hash_a));
         assert!(!cache.contains(&hash_b));
-
-        fs::remove_dir_all(root).expect("cleanup");
     }
 }

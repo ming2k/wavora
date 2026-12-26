@@ -86,11 +86,12 @@ pub enum Key {
     AddFolder,
     Settings,
     AddMusicFolder,
-    Albums,
+    Albums(usize),
     AlbumsTitle,
-    Artists,
+    Artists(usize),
     Import,
     SearchLibrary,
+    SearchFavorites,
     ClearSearch,
     AddAudioFiles,
     ManageFolders,
@@ -142,8 +143,6 @@ pub enum Key {
     Unfavorited,
     NewPlaylist,
     CreatePlaylist,
-    ListView,
-    CoverView,
     AddCurrentTrack,
     RemoveFromPlaylist,
     MoveUp,
@@ -156,6 +155,7 @@ pub enum Key {
     Songs,
     Folders,
     Stage,
+    UnknownArtist,
     VariousArtists,
     ShuffleAll,
     PlayFavorites,
@@ -169,7 +169,6 @@ pub enum Key {
     PlaysSuffix,
     TodaysPicks,
     GreetingHint,
-    CreateFirstPlaylist,
     SeeAll,
     NoAlbums,
     OfflineReady,
@@ -180,7 +179,7 @@ pub enum Key {
     InterfaceDesc,
     WelcomeTitle,
     WelcomeBody,
-    TracksInFolder,
+    Tracks(usize),
     Minutes,
     Play,
     Pause,
@@ -220,8 +219,6 @@ pub enum Key {
     StretchModeMusic,
     StretchModeSpeech,
     StretchModeTape,
-    PlaylistDisplayStyle,
-    PlaylistDisplayStyleDesc,
     SettingsLibrary,
     SettingsVfx,
     SettingsSfx,
@@ -233,6 +230,10 @@ pub enum Key {
     Mute,
     Unmute,
     WindowTitle,
+    WindowMinimize,
+    WindowMaximize,
+    WindowRestore,
+    WindowClose,
     DefaultPlaylistName,
     CreatePlaylistFailed,
     DeletePlaylistFailed,
@@ -337,6 +338,7 @@ const fn english(key: Key) -> &'static str {
         Key::Songs => "Songs",
         Key::Folders => "Folders",
         Key::Stage => "Visuals",
+        Key::UnknownArtist => "Unknown artist",
         Key::VariousArtists => "Various artists",
         Key::ShuffleAll => "Shuffle all",
         Key::PlayFavorites => "Play favorites",
@@ -350,7 +352,6 @@ const fn english(key: Key) -> &'static str {
         Key::PlaysSuffix => "plays",
         Key::TodaysPicks => "Today's picks",
         Key::GreetingHint => "Put on some music from your library",
-        Key::CreateFirstPlaylist => "Create your first playlist",
         Key::SeeAll => "See all",
         Key::NoAlbums => "No albums yet. Albums appear once your folders are scanned.",
         Key::OfflineReady => "Offline · stored on this device",
@@ -362,7 +363,8 @@ const fn english(key: Key) -> &'static str {
         Key::WelcomeBody => {
             "Wavora plays the files you already own. Point it at a folder; nothing is uploaded, streamed or tracked."
         }
-        Key::TracksInFolder => "tracks",
+        Key::Tracks(1) => "track",
+        Key::Tracks(_) => "tracks",
         Key::Minutes => "min",
         Key::Play => "Play",
         Key::Pause => "Pause",
@@ -404,8 +406,6 @@ const fn english(key: Key) -> &'static str {
         Key::StretchModeMusic => "Music",
         Key::StretchModeSpeech => "Speech",
         Key::StretchModeTape => "Tape",
-        Key::PlaylistDisplayStyle => "Playlist display",
-        Key::PlaylistDisplayStyleDesc => "Show playlists as cover cards or a compact list.",
         Key::SettingsLibrary => "Library",
         Key::SettingsVfx => "VFX",
         Key::SettingsSfx => "SFX",
@@ -433,11 +433,14 @@ const fn english(key: Key) -> &'static str {
         Key::AddFolder => "Add music folder",
         Key::Settings => "Settings",
         Key::AddMusicFolder => "+ Add music folder",
-        Key::Albums => "albums",
+        Key::Albums(1) => "album",
+        Key::Albums(_) => "albums",
         Key::AlbumsTitle => "Albums",
-        Key::Artists => "artists",
+        Key::Artists(1) => "artist",
+        Key::Artists(_) => "artists",
         Key::Import => "Import",
-        Key::SearchLibrary => "Search your library...",
+        Key::SearchLibrary => "Search your library…",
+        Key::SearchFavorites => "Search favorites…",
         Key::ClearSearch => "Clear search",
         Key::AddAudioFiles => "Add audio files...",
         Key::ManageFolders => "Manage music folders",
@@ -490,8 +493,6 @@ const fn english(key: Key) -> &'static str {
         Key::Unfavorited => "Removed from favorites",
         Key::NewPlaylist => "New playlist name",
         Key::CreatePlaylist => "Create",
-        Key::ListView => "List",
-        Key::CoverView => "Covers",
         Key::AddCurrentTrack => "Add playing track",
         Key::RemoveFromPlaylist => "Remove",
         Key::MoveUp => "Move up",
@@ -501,6 +502,10 @@ const fn english(key: Key) -> &'static str {
         Key::NoPlaylists => "Create a playlist to organize your local music.",
         Key::MissingTrack => "Missing file",
         Key::WindowTitle => "Wavora",
+        Key::WindowMinimize => "Minimize",
+        Key::WindowMaximize => "Maximize",
+        Key::WindowRestore => "Restore",
+        Key::WindowClose => "Close window",
         Key::DefaultPlaylistName => "New Playlist",
         Key::CreatePlaylistFailed => "Could not create playlist",
         Key::DeletePlaylistFailed => "Could not delete playlist",
@@ -606,6 +611,7 @@ const fn chinese(key: Key) -> &'static str {
         Key::Songs => "歌曲",
         Key::Folders => "文件夹",
         Key::Stage => "律动背景",
+        Key::UnknownArtist => "未知艺人",
         Key::VariousArtists => "群星",
         Key::ShuffleAll => "随机播放全部",
         Key::PlayFavorites => "播放喜欢",
@@ -619,7 +625,6 @@ const fn chinese(key: Key) -> &'static str {
         Key::PlaysSuffix => "次",
         Key::TodaysPicks => "今日精选",
         Key::GreetingHint => "来点本地音乐提提神吧",
-        Key::CreateFirstPlaylist => "新建第一个歌单",
         Key::SeeAll => "查看全部",
         Key::NoAlbums => "还没有专辑。扫描文件夹后专辑会出现在这里。",
         Key::OfflineReady => "离线 · 存储在本设备",
@@ -632,7 +637,7 @@ const fn chinese(key: Key) -> &'static str {
         Key::WelcomeBody => {
             "Wavora 播放你本地已有的音乐文件。添加一个文件夹即可：不上传、不串流、不追踪。"
         }
-        Key::TracksInFolder => "首",
+        Key::Tracks(_) => "首",
         Key::Minutes => "分钟",
         Key::Play => "播放",
         Key::Pause => "暂停",
@@ -672,8 +677,6 @@ const fn chinese(key: Key) -> &'static str {
         Key::StretchModeMusic => "音乐",
         Key::StretchModeSpeech => "人声",
         Key::StretchModeTape => "磁带",
-        Key::PlaylistDisplayStyle => "歌单视图",
-        Key::PlaylistDisplayStyleDesc => "以封面卡片或紧凑列表展示歌单。",
         Key::SettingsLibrary => "音乐库",
         Key::SettingsVfx => "视效",
         Key::SettingsSfx => "音效",
@@ -699,11 +702,12 @@ const fn chinese(key: Key) -> &'static str {
         Key::AddFolder => "添加音乐文件夹",
         Key::Settings => "设置",
         Key::AddMusicFolder => "＋ 添加音乐文件夹",
-        Key::Albums => "张专辑",
+        Key::Albums(_) => "张专辑",
         Key::AlbumsTitle => "专辑",
-        Key::Artists => "位艺人",
+        Key::Artists(_) => "位艺人",
         Key::Import => "导入",
         Key::SearchLibrary => "搜索你的音乐库…",
+        Key::SearchFavorites => "搜索收藏…",
         Key::ClearSearch => "清除搜索",
         Key::AddAudioFiles => "添加音频文件…",
         Key::ManageFolders => "管理音乐文件夹",
@@ -753,8 +757,6 @@ const fn chinese(key: Key) -> &'static str {
         Key::Unfavorited => "已取消收藏",
         Key::NewPlaylist => "新歌单名称",
         Key::CreatePlaylist => "创建",
-        Key::ListView => "列表",
-        Key::CoverView => "封面",
         Key::AddCurrentTrack => "加入正在播放的曲目",
         Key::RemoveFromPlaylist => "移除",
         Key::MoveUp => "上移",
@@ -764,6 +766,10 @@ const fn chinese(key: Key) -> &'static str {
         Key::NoPlaylists => "创建一个歌单，整理你的本地音乐。",
         Key::MissingTrack => "文件已丢失",
         Key::WindowTitle => "Wavora",
+        Key::WindowMinimize => "最小化",
+        Key::WindowMaximize => "最大化",
+        Key::WindowRestore => "还原",
+        Key::WindowClose => "关闭窗口",
         Key::DefaultPlaylistName => "新建歌单",
         Key::CreatePlaylistFailed => "无法创建歌单",
         Key::DeletePlaylistFailed => "无法删除歌单",
@@ -893,6 +899,23 @@ mod tests {
             Language::SimplifiedChinese
         );
         assert_eq!(language_from_locale("en_US.UTF-8"), Language::English);
+    }
+
+    #[test]
+    fn catalog_units_follow_the_count_and_language() {
+        for (key, singular, plural, chinese) in [
+            (Key::Tracks as fn(usize) -> Key, "track", "tracks", "首"),
+            (Key::Albums, "album", "albums", "张专辑"),
+            (Key::Artists, "artist", "artists", "位艺人"),
+        ] {
+            for count in [0, 1, 2] {
+                assert_eq!(
+                    text(Language::English, key(count)),
+                    if count == 1 { singular } else { plural }
+                );
+                assert_eq!(text(Language::SimplifiedChinese, key(count)), chinese);
+            }
+        }
     }
 
     #[test]

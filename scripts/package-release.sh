@@ -2,7 +2,8 @@
 # Run from the repository root on the Linux release builder.
 set -euo pipefail
 
-binary=target/release/wavora
+target_dir=$(realpath "${CARGO_TARGET_DIR:-target}")
+binary="$target_dir/release/wavora"
 dynamic=$(readelf -dW "$binary")
 if grep -Ei 'NEEDED.*liboptics.*[.]so|[(](RPATH|RUNPATH)[)]' <<<"$dynamic"; then
     echo "Unexpected Optics shared dependency or embedded library search path" >&2
@@ -24,7 +25,7 @@ if [[ "$tag" != "v$version" ]]; then
 fi
 
 name="wavora-$tag-x86_64-linux"
-root=$(mktemp -d "$PWD/target/package.XXXXXXXX")
+root=$(mktemp -d "$target_dir/package.XXXXXXXX")
 trap 'rm -rf "$root"' EXIT
 STAGE_DIR="$root/$name"
 
@@ -55,20 +56,44 @@ for size in 16 24 32 48 64 128 256; do
   install -Dm644 "packaging/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png" \
     "$STAGE_DIR/share/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png"
 done
-install -Dm644 README.md "$STAGE_DIR/README.md"
 install -Dm644 LICENSE "$STAGE_DIR/LICENSE"
+for file in README.md README-zh.md; do
+  # The source docs live outside the archive. Link to the matching release.
+  sed "s|](docs/|](https://github.com/ming2k/wavora/blob/$tag/docs/|g" "$file" > "$STAGE_DIR/$file"
+done
 install -Dm644 assets/fonts/cormorant-garamond/OFL.txt \
   "$STAGE_DIR/share/licenses/wavora/cormorant-garamond/OFL.txt"
 
-stage=${WAVORA_STAGE_DIR:-target/stage}
-mkdir -p "$stage"
 archive="$name.tar.gz"
-tar -C "$root" --owner=0 --group=0 --sort=name -czf "$stage/$archive" "$name"
+tar -C "$root" --owner=0 --group=0 --sort=name -czf "$root/$archive" "$name"
 
 # Test the installed payload, including the executable bit stored in the tarball.
 mkdir "$root/check"
-tar -C "$root/check" -xzf "$stage/$archive"
+tar -C "$root/check" -xzf "$root/$archive"
 unpacked="$root/check/$name/bin/wavora"
 cmp "$binary" "$unpacked"
 test "$("$unpacked" --version)" = "wavora $version"
-(cd "$stage" && sha256sum "$archive" > "$archive.sha256")
+"$unpacked" --help > "$root/help"
+grep -Fq "wavora playlist" "$root/help"
+# Exercise a real write/read round trip without using the builder's catalog.
+(
+    export HOME="$root" XDG_DATA_HOME="$root/data" XDG_CONFIG_HOME="$root/config"
+    export XDG_CACHE_HOME="$root/cache" XDG_STATE_HOME="$root/state"
+    unset DISPLAY WAYLAND_DISPLAY
+    "$unpacked" playlist create "Packaging check" > "$root/created.json"
+    "$unpacked" playlist list > "$root/list.json"
+    python3 - "$root" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+created = json.loads((root / "created.json").read_text())
+if created["name"] != "Packaging check" or json.loads((root / "list.json").read_text()) != [created]:
+    sys.exit("Packaged playlist round trip failed")
+PYTHON
+)
+(cd "$root" && sha256sum "$archive" > "$archive.sha256")
+stage=${WAVORA_STAGE_DIR:-$target_dir/stage}
+mkdir -p "$stage"
+mv "$root/$archive" "$root/$archive.sha256" "$stage/"

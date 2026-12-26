@@ -23,13 +23,13 @@ user input ──> App state (wavora-app) ──> audio worker ──> stretcher
                     │                          │
                     │                          └─> audio features (wavora-audio-analysis)
                     │                                      │
-                    ├─> library & watcher workers          └─> visual snapshot
-                    │         │                                      │
-                    │         ├─> SQLite WAL catalog                 └─> optics-gfx RecordHost
-                    │         │     └── tracks (artwork_hash), playlists, history
-                    │         └─> CAS artwork disk cache ($XDG_CACHE_HOME/wavora/artwork)
-                    │
-                    └─> atomic JSON preferences (config.json)
+                    ├─> SQLite catalog                     └─> visual snapshot
+                    │    ▲                                            │
+                    │    └── batched observations                     └─> GPU stage renderer
+                    │             ▲
+                    ├─> scanner and watcher workers ──> artwork cache
+                    ├─> playback I/O worker ──> history and lyric sidecars
+                    └─> settings writer ──> atomic JSON preferences
 ```
 
 This separation keeps ownership unambiguous: the interface does not touch
@@ -52,9 +52,11 @@ then branches to:
 2. **Native output**, pushing PCM into GStreamer (`appsrc`) for format
    conversion, resampling, volume control, and PipeWire/ALSA output.
 
-The playback queue stores durable `TrackId` values and playlist entry positions
-rather than raw paths, preserving duplicate playlist occurrences as distinct
-queue slots. The [continuation protocol](../adr/0017-playback-pipeline.md)
+The playback queue stores durable `TrackId` values and playlist entry IDs.
+Each occurrence keeps its own identity when a playlist is reordered.
+The application loads entries and tracks together when a playlist opens.
+Closing the detail view releases those rows while the queue keeps its source.
+Row menus and selection follow the entry ID across edits. The [continuation protocol](../adr/0017-playback-pipeline.md)
 prepares one successor and commits the queue at its audible boundary.
 
 Synchronized lyrics live outside both the audio stream and catalog: the media
@@ -77,21 +79,22 @@ fallback ([Track Identity](track-identity.md)). Missing files remain as
 unavailable tombstones (`scan_epoch` reconciliation) so relationships stay
 visible and repairable.
 
-Album thumbnails are downscaled to 384 px square JPEGs, hashed with BLAKE3,
-and stored in a regenerable content-addressed disk cache under
+The scanner hashes the original encoded artwork bytes with BLAKE3 before
+decoding. It stores 384 px square JPEG thumbnails in a regenerable cache under
 `$XDG_CACHE_HOME/wavora/artwork/<ab>/<hash>.jpg`, while the SQLite catalog
 records only the `tracks.artwork_hash` reference
 ([ADR-0008](../adr/0008-xdg-music-discovery-and-cas-artwork-cache.md)). The UI
 artwork worker reads cached thumbnails directly from disk without re-opening
-audio files or bloating `library.sqlite3`.
+audio files. The playlist grid requests textures for the rows it builds,
+allowing the gallery to evict off-screen covers.
 
 ## Presentation and Rendering
 
 Wavora's host loop follows **presentation follows visible change**
 ([ADR-0007](../adr/0007-presentation-follows-visible-change.md)):
 
-- On content pages (Home, Recent, Library, Albums, Folders, Playlists,
-  Settings), surfaces use flat tonal `Palette::canvas` / `surface` roles
+- On content pages (Home, Recently Played, Songs, Albums, Favorites,
+  Playlists and Settings), surfaces use flat tonal `Palette::canvas` / `surface` roles
   (supporting both Light and Dark appearances per
   [ADR-0009](../adr/0009-borderless-tonal-ui-and-elevation.md)). Active
   playback presents only when transport state changes, elapsed-time text
@@ -99,8 +102,10 @@ Wavora's host loop follows **presentation follows visible change**
   pixel; idle frames mark themselves static or skip rendering.
 - On the full-bleed Visual Stage (Lyrics Curtain), `App::tick` publishes a
   lightweight visual snapshot every whole number of host frames
-  selected by the [stage clock](../adr/0017-playback-pipeline.md). The `optics-gfx` record callback reads only
-  that snapshot without locking `App`.
+  selected by the [stage clock](../adr/0017-playback-pipeline.md).
+  During the UI build, `StageHost` supplies the renderer with the visual
+  state, current cover, timing and input. Effects that process the full scene
+  use `StageCompositor` to capture the stage UI before the final GPU pass.
 
 General-purpose UI mechanics belong to Optics (`optics-ui`, `optics-gfx`,
 `optics-window`). `wavora-ui` composes product pages (`ui/`) and design tokens
@@ -119,4 +124,4 @@ Two storage backends (plus a regenerable cache) serve distinct lifetimes:
   `fsync` + rename with `0600` permissions and automatic corruption recovery.
 
 See the [Configuration Reference](../reference/configuration.md) for paths,
-defaults, and legacy migration.
+defaults and recovery behavior.

@@ -10,11 +10,30 @@ pub enum TrackMenuAction {
 
 impl App {
     pub fn open_track_menu(&mut self, track_id: TrackId, anchor: (f32, f32, f32, f32)) -> bool {
-        if !self.track_index.contains_key(&track_id) {
+        self.open_menu(TrackMenuTarget {
+            track_id,
+            anchor,
+            playlist_entry: None,
+        })
+    }
+
+    pub fn open_playlist_row_menu(&mut self, row: usize, anchor: (f32, f32, f32, f32)) -> bool {
+        let Some(entry) = self.playlist_entry_at(row) else {
+            return false;
+        };
+        self.open_menu(TrackMenuTarget {
+            track_id: entry.track_id,
+            anchor,
+            playlist_entry: Some(entry.id),
+        })
+    }
+
+    fn open_menu(&mut self, target: TrackMenuTarget) -> bool {
+        if !self.track_index.contains_key(&target.track_id) {
             return false;
         }
         self.playlist_picker = None;
-        self.track_menu = Some(TrackMenuTarget { track_id, anchor });
+        self.track_menu = Some(target);
         true
     }
 
@@ -61,7 +80,11 @@ impl App {
         };
         match action {
             TrackMenuAction::Play => {
-                self.play_track_in_current_view(target.track_id, index);
+                if let Some(entry) = target.playlist_entry {
+                    self.play_playlist_entry(entry);
+                } else {
+                    self.play_track_in_current_view(target.track_id, index);
+                }
             }
             TrackMenuAction::ToggleFavorite => {
                 self.toggle_favorite(target.track_id);
@@ -116,18 +139,6 @@ impl App {
                     self.play_index(library_index);
                 }
             }
-            View::Playlists => {
-                if self.selected_playlist_id.is_some()
-                    && let Some(row) = self
-                        .playlist_tracks
-                        .iter()
-                        .position(|track| track.id == track_id)
-                {
-                    self.play_selected_playlist_row(row);
-                } else {
-                    self.play_index(library_index);
-                }
-            }
             _ => self.play_index(library_index),
         }
     }
@@ -137,35 +148,7 @@ impl App {
 mod tests {
     use super::*;
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct TempSandbox(PathBuf);
-
-    impl TempSandbox {
-        fn new(label: &str) -> Self {
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            let dir = std::env::temp_dir().join(format!(
-                "wavora-menu-test-{label}-{}-{stamp}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&dir).expect("create sandbox dir");
-            Self(dir)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempSandbox {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn seeded_app(sandbox: &TempSandbox) -> App {
+    fn seeded_app(sandbox: &tempfile::TempDir) -> App {
         let store = PersistenceStore::in_dir(sandbox.path());
         let mut catalog = Catalog::open(store.catalog_path()).expect("open catalog");
         let album_dir = sandbox.path().join("music/album-a");
@@ -213,7 +196,7 @@ mod tests {
 
     #[test]
     fn unified_queue_sources_for_songs_favorites_albums_and_playlists() {
-        let sandbox = TempSandbox::new("queue-sources");
+        let sandbox = tempfile::tempdir().unwrap();
         let mut app = seeded_app(&sandbox);
         assert_eq!(app.tracks().len(), 3);
 
@@ -271,8 +254,7 @@ mod tests {
         assert_eq!(app.queue_items().len(), 1); // Gamma (second of 2 favorites)
 
         // 5. Custom playlist playback sets QueueSource::Playlist(id).
-        app.playlist_name = "Roadtrip".to_owned();
-        app.create_playlist();
+        assert!(app.create_playlist("Roadtrip"));
         let playlist_id = app.selected_playlist_id().expect("playlist created");
         assert!(app.add_track_to_playlist(playlist_id, gamma_id));
         app.play_selected_playlist_row(0);
@@ -282,8 +264,47 @@ mod tests {
     }
 
     #[test]
+    fn playlist_menu_follows_the_clicked_occurrence_across_edits() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let mut app = seeded_app(&sandbox);
+        let mut other = Catalog::open(app.catalog.path()).unwrap();
+        let id = PlaylistId::new();
+        let a = app.tracks()[0].id;
+        let b = app.tracks()[1].id;
+        other
+            .create_playlist_with_tracks(id, "Repeats", &[a, b, a])
+            .unwrap();
+        app.reload_external_playlists().unwrap();
+        app.view = View::Playlists;
+        app.open_playlist(id);
+        let anchor = (0.0, 0.0, 100.0, 40.0);
+        assert!(app.open_playlist_row_menu(2, anchor));
+        app.apply_track_menu_action(TrackMenuAction::Play);
+        assert_eq!(app.playback_queue_position(), Some(2));
+        assert!(app.open_playlist_row_menu(2, anchor));
+        app.remove_track_from_playlist(id, b);
+        assert_eq!(app.selected_playlist_row(), Some(1));
+        app.apply_track_menu_action(TrackMenuAction::Play);
+        assert_eq!(app.playback_queue_position(), Some(1));
+        app.move_selected_playlist_entry(-1);
+        assert_eq!(app.selected_playlist_row(), Some(0));
+        assert!(app.open_playlist_row_menu(0, anchor));
+        app.remove_selected_playlist_entry();
+        app.apply_track_menu_action(TrackMenuAction::Play);
+        assert_eq!(app.selected_playlist_tracks().len(), 1);
+        assert_eq!(app.selected_playlist_row(), Some(0));
+        app.close_playlist_detail();
+        assert_eq!(app.selected_playlist_id(), None);
+        assert_eq!(app.selected_playlist_tracks(), &[]);
+        assert_eq!(app.queue_source(), &QueueSource::Playlist(id));
+        other.delete_playlist(id).unwrap();
+        app.open_playlist(id);
+        assert!(!app.playlist_detail_open());
+    }
+
+    #[test]
     fn external_playlist_commits_refresh_selection_preview_membership_and_queue() {
-        let sandbox = TempSandbox::new("external-playlist");
+        let sandbox = tempfile::tempdir().unwrap();
         let mut app = seeded_app(&sandbox);
         let mut other = Catalog::open(app.catalog.path()).unwrap();
         let a = app.tracks()[0].id;
@@ -296,7 +317,7 @@ mod tests {
         assert!(app.reload_external_playlists().unwrap());
         assert!(!app.reload_external_playlists().unwrap());
         assert!(app.playlists_containing_track(a).contains(&id));
-        assert_eq!(app.playlist_previews()[0].cover_candidates.len(), 2);
+        assert_eq!(app.playlist_cover_candidates(id).len(), 2);
         app.open_playlist(id);
         app.play_selected_playlist_row(2);
         let covers = sandbox.path().join("playlist-covers");
@@ -306,12 +327,12 @@ mod tests {
         other.rename_playlist(id, "Renamed").unwrap();
         assert!(app.reload_external_playlists().unwrap());
         assert_eq!(
-            app.playlist_previews()[0].cover_candidates[0],
+            app.playlist_cover_candidates(id)[0],
             path_to_file_uri(&cover)
         );
         app.refresh_selected_playlist();
         assert_eq!(
-            app.playlist_previews()[0].cover_candidates[0],
+            app.playlist_cover_candidates(id)[0],
             path_to_file_uri(&cover)
         );
         assert_eq!(app.queue_source_label(), "Renamed");
@@ -319,7 +340,7 @@ mod tests {
         let entry = other.playlist_entries(id).unwrap()[2];
         other.edit_manual_entry(id, entry.id, Some(0)).unwrap();
         assert!(app.reload_external_playlists().unwrap());
-        assert_eq!(app.selected_playlist_row, Some(0));
+        assert_eq!(app.selected_playlist_row(), Some(0));
         assert_eq!(app.playback_queue_position(), Some(0));
         other.delete_playlist(id).unwrap();
         assert!(app.reload_external_playlists().unwrap());
@@ -331,10 +352,9 @@ mod tests {
 
     #[test]
     fn add_track_to_playlist_skips_duplicates_and_toasts() {
-        let sandbox = TempSandbox::new("playlist-dedup");
+        let sandbox = tempfile::tempdir().unwrap();
         let mut app = seeded_app(&sandbox);
-        app.playlist_name = "Focus".to_owned();
-        app.create_playlist();
+        assert!(app.create_playlist("Focus"));
         let playlist_id = app.selected_playlist_id().expect("playlist created");
         let track_id = app.tracks()[0].id;
 
@@ -357,7 +377,7 @@ mod tests {
 
     #[test]
     fn track_menu_add_to_playlist_opens_picker_at_same_anchor() {
-        let sandbox = TempSandbox::new("menu-picker");
+        let sandbox = tempfile::tempdir().unwrap();
         let mut app = seeded_app(&sandbox);
         let track_id = app.tracks()[0].id;
         let anchor = (10.0, 20.0, 300.0, 44.0);
@@ -367,27 +387,28 @@ mod tests {
         assert!(!app.track_menu_can_add_to_playlist());
 
         // Creating a playlist enables Add to playlist in the context menu.
-        app.playlist_name = "Mix".to_owned();
-        app.create_playlist();
+        assert!(app.create_playlist("Mix"));
         assert!(app.track_menu_can_add_to_playlist());
 
         app.apply_track_menu_action(TrackMenuAction::AddToPlaylist);
         assert_eq!(app.track_menu(), None);
         assert_eq!(
             app.playlist_picker(),
-            Some(TrackMenuTarget { track_id, anchor })
+            Some(TrackMenuTarget {
+                track_id,
+                anchor,
+                playlist_entry: None
+            })
         );
     }
 
     #[test]
     fn toggle_track_in_playlist_adds_and_removes_continuously() {
-        let sandbox = TempSandbox::new("playlist-toggle");
+        let sandbox = tempfile::tempdir().unwrap();
         let mut app = seeded_app(&sandbox);
-        app.playlist_name = "Night".to_owned();
-        app.create_playlist();
+        assert!(app.create_playlist("Night"));
         let p1 = app.selected_playlist_id().expect("p1");
-        app.playlist_name = "Morning".to_owned();
-        app.create_playlist();
+        assert!(app.create_playlist("Morning"));
         let p2 = app.selected_playlist_id().expect("p2");
         let track_id = app.tracks()[0].id;
 
@@ -412,7 +433,7 @@ mod tests {
 
     #[test]
     fn toggle_playback_after_end_of_stream_preserves_queue_source() {
-        let sandbox = TempSandbox::new("resume-preserves-source");
+        let sandbox = tempfile::tempdir().unwrap();
         let mut app = seeded_app(&sandbox);
         let beta_id = app.tracks().iter().find(|t| t.title == "Beta").unwrap().id;
         app.toggle_favorite(beta_id);

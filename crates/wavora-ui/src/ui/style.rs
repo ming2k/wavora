@@ -12,7 +12,7 @@ use wavora_app::{App, AppearancePreference};
 use wavora_visuals::DEFAULT_STAGE_ACCENT;
 
 thread_local! {
-    static PALETTE: Cell<Palette> = Cell::new(Palette::new(Appearance::Dark, [112, 246, 218]));
+    static PALETTE: Cell<Palette> = Cell::new(Palette::new(Appearance::Dark, DEFAULT_STAGE_ACCENT));
     static SYSTEM_DARK: Cell<bool> = const { Cell::new(true) };
 }
 

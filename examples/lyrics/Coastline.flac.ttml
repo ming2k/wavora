@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml"
+    xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
+    xmlns:ttp="http://www.w3.org/ns/ttml#parameter"
+    xmlns:itunes="http://music.apple.com/lyric-ttml"
+    ttp:timeBase="media" xml:lang="en">
+  <head>
+    <metadata>
+      <ttm:title>Coastline</ttm:title>
+      <ttm:agent xml:id="v1" type="group" role="main">
+        <ttm:name>Wavora</ttm:name>
+      </ttm:agent>
+      <itunes:duration>00:00:24.000</itunes:duration>
+    </metadata>
+  </head>
+  <body>
+    <div>
+      <p begin="00:00:00.000" end="00:00:03.000" ttm:agent="v1">
+        <span begin="00:00:00.000" end="00:00:01.500">Morning </span>
+        <span begin="00:00:01.500" end="00:00:03.000">light</span>
+      </p>
+      <p begin="00:00:00.000" end="00:00:03.000" xml:lang="zh-Hans">晨光初现</p>
+      <p begin="00:00:03.000" end="00:00:06.000" ttm:agent="v1">
+        <span begin="00:00:03.000" end="00:00:03.750">Roll </span>
+        <span begin="00:00:03.750" end="00:00:04.500">down </span>
+        <span begin="00:00:04.500" end="00:00:05.250">the </span>
+        <span begin="00:00:05.250" end="00:00:06.000">hill</span>
+      </p>
+      <p begin="00:00:03.000" end="00:00:06.000" xml:lang="zh-Hans">骑下长坡</p>
+      <p begin="00:00:06.000" end="00:00:09.000" ttm:agent="v1">
+        <span begin="00:00:06.000" end="00:00:06.750">Past </span>
+        <span begin="00:00:06.750" end="00:00:07.500">the </span>
+        <span begin="00:00:07.500" end="00:00:08.250">open </span>
+        <span begin="00:00:08.250" end="00:00:09.000">bakery</span>
+      </p>
+      <p begin="00:00:06.000" end="00:00:09.000" xml:lang="zh-Hans">路过开门的面包店</p>
+      <p begin="00:00:09.000" end="00:00:12.000" ttm:agent="v1">
+        <span begin="00:00:09.000" end="00:00:09.750">Warm </span>
+        <span begin="00:00:09.750" end="00:00:10.500">air </span>
+        <span begin="00:00:10.500" end="00:00:11.250">and </span>
+        <span begin="00:00:11.250" end="00:00:12.000">cinnamon</span>
+      </p>
+      <p begin="00:00:09.000" end="00:00:12.000" xml:lang="zh-Hans">暖风里有肉桂香</p>
+      <p begin="00:00:12.000" end="00:00:15.000" ttm:agent="v1">
+        <span begin="00:00:12.000" end="00:00:13.000">One </span>
+        <span begin="00:00:13.000" end="00:00:14.000">more </span>
+        <span begin="00:00:14.000" end="00:00:15.000">turn</span>
+      </p>
+      <p begin="00:00:12.000" end="00:00:15.000" xml:lang="zh-Hans">再拐一个弯</p>
+      <p begin="00:00:15.000" end="00:00:18.000" ttm:agent="v1">
+        <span begin="00:00:15.000" end="00:00:15.750">Blue </span>
+        <span begin="00:00:15.750" end="00:00:16.500">between </span>
+        <span begin="00:00:16.500" end="00:00:17.250">the </span>
+        <span begin="00:00:17.250" end="00:00:18.000">trees</span>
+      </p>
+      <p begin="00:00:15.000" end="00:00:18.000" xml:lang="zh-Hans">树影间露出一抹蓝</p>
+      <p begin="00:00:18.000" end="00:00:21.000" ttm:agent="v1">
+        <span begin="00:00:18.000" end="00:00:19.000">There </span>
+        <span begin="00:00:19.000" end="00:00:20.000">it </span>
+        <span begin="00:00:20.000" end="00:00:21.000">is</span>
+      </p>
+      <p begin="00:00:18.000" end="00:00:21.000" xml:lang="zh-Hans">看见了</p>
+      <p begin="00:00:21.000" end="00:00:24.000" ttm:agent="v1">
+        <span begin="00:00:21.000" end="00:00:21.750">The </span>
+        <span begin="00:00:21.750" end="00:00:22.500">sea </span>
+        <span begin="00:00:22.500" end="00:00:23.250">at </span>
+        <span begin="00:00:23.250" end="00:00:24.000">last</span>
+      </p>
+      <p begin="00:00:21.000" end="00:00:24.000" xml:lang="zh-Hans">终于到了海边</p>
+    </div>
+  </body>
+</tt>

@@ -40,7 +40,7 @@ control, and an audio-reactive visual stage. Start with the
 - Checking supported audio formats, constants, and NFR guards: read the
   [Non-Functional Reference](reference/nonfunctional.md).
 - Setting up a contributor checkout or developing alongside Optics: read
-  [Development Setup](dev/setup.md) and
-  [Local Optics Worktree](dev/local-worktree.md).
+  [Development Setup](dev/guides/setup.md) and
+  [Local Optics Worktree](dev/guides/local-worktree.md).
 - Looking for why a structural choice was made: scan the
   [ADR index](adr/index.md).

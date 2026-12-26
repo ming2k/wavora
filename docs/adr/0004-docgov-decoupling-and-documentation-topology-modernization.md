@@ -41,7 +41,7 @@ documentation (`docs/reference/nonfunctional.md`,
 ## Decision Outcome
 
 1. **Retire `docs/dev/documentation/`**: Replace the nested meta-framework
-   with a flat `docs/dev/standards/` suite (`README.md`, `taxonomy.md`,
+   with a flat `docs/dev/standards/` suite (`README.md`, `documentation.md`,
    `adr.md`, `testing.md`, `postmortems.md`, `style.md`).
 2. **Full Four-Quadrant Diátaxis**: Maintain `docs/tutorials/`,
    `docs/how-to/`, `docs/reference/`, and `docs/explanation/` as the public
@@ -55,7 +55,7 @@ documentation (`docs/reference/nonfunctional.md`,
    `deprecated`, `rejected`).
 5. **Invariant Realism & Agent Decoupling**: System invariants are declared
    only in ratified ADRs with concrete enforcement mechanisms (indexed in
-   `docs/dev/invariants.md`). `AGENTS.md` is a developer-tooling surface, not
+   `docs/dev/standards/invariants.md`). `AGENTS.md` is a developer-tooling surface, not
    a documentation governance authority.
 
 ## Consequences
@@ -70,7 +70,7 @@ documentation (`docs/reference/nonfunctional.md`,
 ### Negative / Trade-offs
 
 - Contributors accustomed to `docs/dev/documentation/` must use
-  `docs/dev/standards/` and `docs/dev/workflow.md`.
+  `docs/dev/standards/` and `docs/dev/guides/workflow.md`.
 
 ## Rejected Alternatives & Negative Knowledge
 

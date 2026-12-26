@@ -24,6 +24,12 @@ Download the **Linux x86-64** archive (`.tar.gz`) from the [latest release](http
 ./bin/wavora ~/Music
 ```
 
+Wavora uses system fonts for the interface and lyrics. If Chinese text
+appears as boxes, install a font such as Noto Sans CJK SC.
+See the [runtime requirements](docs/how-to/build-and-run.md#install-a-release-tarball).
+
+[Documentation](docs/index.md) · [Project governance](docs/governance.md)
+
 ## License
 
 [MIT](LICENSE)

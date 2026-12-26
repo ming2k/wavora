@@ -51,8 +51,9 @@ the accent tint instead of a second glyph.
 | Destinations | `home` `music` `album` `stage` `heart` `clock` `folder` `playlist` `settings` |
 | Player | `play` `pause` `skip-back` `skip-forward` `shuffle` `repeat` `repeat-one` `volume-high` `volume-low` `volume-mute` `lyrics` `queue` `speed` `waveform` `disc-play` |
 | Library | `artist` `drive` `folder-plus` `playlist-plus` `image` |
-| Actions | `search` `plus` `x` `check` `chevron-left` `chevron-right` `chevron-down` `chevron-up` `more` `trash` `edit` `refresh` `rotate-ccw` `sliders` `grid` `list` `arrow-up` `arrow-down` `external` `copy` |
-| Interface | `sun` `moon` `monitor` `sidebar` `info` `alert` `globe` `palette` `maximize` `minimize` |
+| Actions | `search` `plus` `x` `check` `chevron-left` `chevron-right` `chevron-down` `chevron-up` `more` `trash` `edit` `refresh` `rotate-ccw` `sliders` `arrow-up` `arrow-down` `external` `copy` |
+| Interface | `sun` `moon` `monitor` `info` `alert` `globe` `palette` `maximize` `minimize` |
+| Window | `window-minimize` `window-maximize` `window-restore` |
 | Brand | `wavora` — the logo's waveform W on the glyph grid |
 
 The application logo,

@@ -1,4 +1,4 @@
-use super::home::album_subtitle;
+use super::albums::album_artist;
 use super::kit;
 use super::*;
 
@@ -12,64 +12,74 @@ pub(super) fn recent(
     galleries: Galleries<'_>,
 ) {
     app.albums();
-    let subtitle = format!(
-        "{} {}",
-        app.recent.len(),
-        text(language, Key::TracksInFolder)
-    );
-    kit::page_header(
-        frame,
-        text(language, Key::RecentlyPlayed),
-        Some(&subtitle),
-        |_| {},
-    );
-    if app.recent.is_empty() {
-        kit::empty_state(
+    kit::toolbar(frame, |frame| {
+        frame
+            .text(text(language, Key::RecentlyPlayed))
+            .size(type_scale::TITLE)
+            .weight(650.0)
+            .color(palette().text)
+            .flex(1.0)
+            .ellipsis()
+            .show();
+        if kit::button_sm(
             frame,
-            app_icons,
-            Glyph::Clock,
-            text(language, Key::RecentlyPlayed),
-            text(language, Key::NoRecentTracks),
-            (width - 80.0).clamp(240.0, 420.0),
-        );
+            "recent-back-home",
+            text(language, Key::Home),
+            Some(app_icons.get(Glyph::ChevronLeft)),
+            kit::Tone::Ghost,
+        )
+        .clicked
+        {
+            app.view = View::Home;
+        }
+    });
+    if app.recent.is_empty() {
+        frame
+            .column()
+            .width((width - CONTENT_PAD).max(1.0))
+            .gap(space::MD)
+            .cross(Align::Center)
+            .show(|frame| {
+                kit::glyph(
+                    frame,
+                    app_icons.get(Glyph::Clock),
+                    icon_size::XL,
+                    palette().accent_ink,
+                );
+                frame
+                    .text(text(language, Key::NoRecentTracks))
+                    .size(type_scale::BODY)
+                    .color(palette().text_secondary)
+                    .wrap(true)
+                    .show();
+            });
         return;
     }
 
     // The albums behind the recent tracks, as a single shelf.
     let (columns, card) = kit::columns_for((width - CONTENT_PAD).max(160.0), 148.0, space::SM, 8);
-    let albums: Vec<(String, String, String, String)> = app
-        .recent_albums(columns)
-        .into_iter()
-        .map(|album| {
-            (
-                album.key.clone(),
-                album.title.clone(),
-                album_subtitle(album, language),
-                album.cover_uri.clone(),
-            )
-        })
-        .collect();
+    let albums = app.recent_albums(columns);
     let mut shelf_height = 0.0;
     if !albums.is_empty() && height >= 520.0 {
         shelf_height = card + 64.0;
         let mut opened = None;
         frame.row().gap(space::SM).show(|frame| {
-            for (key, title, subtitle, cover) in &albums {
-                let token = album_token(key);
+            for album in albums {
+                let token = album_token(&album.key);
                 let id = format!("recent-album-{token:x}");
                 if kit::cover_card(
                     frame,
                     &id,
                     app_icons,
-                    galleries.album_cover(token, cover),
+                    galleries.album_cover(token, &album.cover_uri),
                     Glyph::Album,
-                    title,
-                    subtitle,
+                    &album.title,
+                    album_artist(album, language),
                     card,
                 )
                 .clicked
                 {
-                    opened = Some(key.clone());
+                    opened = Some(album.key.clone());
                 }
             }
         });
@@ -78,7 +88,7 @@ pub(super) fn recent(
         }
     }
 
-    let show_album = width >= 640.0;
+    let show_album = width >= crate::ui_widgets::tokens::track_table::ALBUM_MIN_WIDTH;
     let all_columns = [
         TableColumn {
             title: text(language, Key::Title),
@@ -86,11 +96,11 @@ pub(super) fn recent(
         },
         TableColumn {
             title: text(language, Key::Artist),
-            width: if show_album { 200.0 } else { 150.0 },
+            width: 0.0,
         },
         TableColumn {
             title: text(language, Key::Album),
-            width: 200.0,
+            width: 0.0,
         },
     ];
     let columns = if show_album {
@@ -98,7 +108,7 @@ pub(super) fn recent(
     } else {
         &all_columns[..2]
     };
-    let table_height = (height - 72.0 - shelf_height).max(24.0);
+    let table_height = (height - control::SM - space::LG - shelf_height).max(24.0);
     frame.size_next(width, table_height);
     let recent = &app.recent;
     let result = table(

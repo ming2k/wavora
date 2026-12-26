@@ -1,24 +1,17 @@
-use super::chrome::{sidebar, sidebar_intrinsic_width};
 use super::menu_ui::{open_track_row_menu, track_row_menu};
 use super::player::{PlayerIcon, playback_speed_button, playback_speed_toast, player_icon_button};
 use super::queue::{queue_item, queue_layout, queue_panel, queue_panel_animation};
-use super::shared::{ellipsize, track_metadata};
+use super::shared::track_metadata;
 use super::*;
 use optics_ui::{Input, MouseButton, Ui};
 use wavora_app::{AppConfig, PersistenceStore};
 use wavora_visuals::SharedVisualState;
 
 #[test]
-fn ellipsis_is_unicode_safe() {
-    assert_eq!(ellipsize("春日长标题", 4), "春日长…");
-    assert_eq!(ellipsize("short", 8), "short");
-}
-
-#[test]
 fn queue_collapses_to_artwork_before_squeezing_the_content_panel() {
-    assert_eq!(queue_layout(1_380.0, 190.0, true), QueueLayout::Detailed);
-    assert_eq!(queue_layout(1_000.0, 190.0, true), QueueLayout::ArtworkOnly);
-    assert_eq!(queue_layout(759.0, 0.0, false), QueueLayout::ArtworkOnly);
+    assert_eq!(queue_layout(1_380.0), QueueLayout::Detailed);
+    assert_eq!(queue_layout(855.0), QueueLayout::ArtworkOnly);
+    assert_eq!(queue_layout(759.0), QueueLayout::ArtworkOnly);
 }
 
 #[test]
@@ -35,17 +28,8 @@ fn queue_transition_reserves_space_without_squeezing_its_inner_layout() {
 #[test]
 fn queue_opening_compresses_content_panel_symmetrically() {
     let width = 1200.0;
-    let sidebar_width = 190.0;
-    let show_sidebar = true;
-    let layout = queue_layout(width, sidebar_width, show_sidebar);
-
-    let calc_panel_width = |progress: f32| {
-        let animation = queue_panel_animation(layout, progress);
-        let queue_width = animation.reserved_width;
-        let queue_gap = GAP * progress;
-        (width - sidebar_width - queue_width - if show_sidebar { GAP } else { 0.0 } - queue_gap)
-            .max(1.0)
-    };
+    let layout = queue_layout(width);
+    let calc_panel_width = |progress| shell_geometry(width, 800.0, progress).content_width;
 
     let closed_width = calc_panel_width(0.0);
     let half_width = calc_panel_width(0.5);
@@ -79,7 +63,7 @@ fn track_metadata_omits_the_local_music_placeholder() {
 #[test]
 fn visual_theme_uses_default_stage_accent() {
     let accent = wavora_visuals::DEFAULT_STAGE_ACCENT;
-    let themed = super::theme(0);
+    let themed = dark_theme();
     assert_eq!(
         themed.accent(),
         Color::rgba(accent[0], accent[1], accent[2], 255)
@@ -88,35 +72,25 @@ fn visual_theme_uses_default_stage_accent() {
 
 #[test]
 fn shell_geometry_matches_the_layout_reference() {
-    // Desktop: sidebar, gutter, content card above the player card.
-    let shell = shell_geometry(1_280.0, 800.0, SIDEBAR_WIDTH, 0.0);
-    assert!((shell.content_x - (ROOT_PAD + SIDEBAR_WIDTH + GAP)).abs() < 1e-4);
-    assert!((shell.content_y - ROOT_PAD).abs() < 1e-4);
-    assert!((shell.content_width - (1_280.0 - ROOT_PAD * 2.0 - SIDEBAR_WIDTH - GAP)).abs() < 1e-4);
-    assert!((shell.content_height - (800.0 - ROOT_PAD * 2.0 - PLAYER_HEIGHT - GAP)).abs() < 1e-4);
-    assert!(shell.show_player && !shell.show_compact_nav);
+    // The library and player share the full inner width at every breakpoint.
+    let shell = shell_geometry(1_280.0, 800.0, 0.0);
+    assert!((shell.content_y - ROOT_PAD - HEADER_HEIGHT - GAP).abs() < 1e-4);
+    assert!((shell.content_width - (1_280.0 - ROOT_PAD * 2.0)).abs() < 1e-4);
+    assert!(
+        (shell.content_height
+            - (800.0 - ROOT_PAD * 2.0 - HEADER_HEIGHT - PLAYER_HEIGHT - GAP * 2.0))
+            .abs()
+            < 1e-4
+    );
 
-    // Narrow: no sidebar, a compact nav strip above the card.
-    let narrow = shell_geometry(700.0, 800.0, SIDEBAR_WIDTH, 0.0);
-    assert!(narrow.sidebar_width.abs() < f32::EPSILON && narrow.show_compact_nav);
+    let narrow = shell_geometry(700.0, 800.0, 0.0);
+    assert_eq!(narrow.content_width, 700.0 - ROOT_PAD * 2.0);
 
-    // Shell geometry keeps normal chrome for all base views because Lyrics
-    // renders as a Band::Chrome overlay curtain on top of the shell.
-    let home = shell_geometry(1_280.0, 800.0, SIDEBAR_WIDTH, 0.0);
-    assert!((home.pad - ROOT_PAD).abs() < 1e-4 && home.show_player);
-
-    // The queue takes its width from the content card, never from the player.
-    let queued = shell_geometry(1_280.0, 800.0, SIDEBAR_WIDTH, 1.0);
+    // The queue shares the body row and leaves the navigation in place.
+    let queued = shell_geometry(1_280.0, 800.0, 1.0);
     assert!(queued.content_width < shell.content_width);
+    assert_eq!(queued.content_y, shell.content_y);
     assert!((queued.content_height - shell.content_height).abs() < 1e-4);
-}
-
-#[test]
-fn visual_theme_accent_follows_the_active_theme() {
-    let default_accent = active_theme_accent_of(0);
-    assert_eq!(default_accent, [174, 111, 255]);
-    // Out-of-range indices wrap cleanly to the built-in default instead of panicking.
-    assert_eq!(active_theme_accent_of(usize::MAX), default_accent);
 }
 
 #[test]
@@ -178,8 +152,9 @@ fn player_controls_have_distinct_ids_and_render_all_buttons() {
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
     let input = Input::new((800.0, 100.0), 1.0 / 60.0);
-    let root = std::env::temp_dir().join(format!("wavora-ui-test-{}", std::process::id()));
-    let store = PersistenceStore::in_dir(&root);
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     let mut app = App::new(
         AppConfig::default(),
         store,
@@ -215,7 +190,6 @@ fn player_controls_have_distinct_ids_and_render_all_buttons() {
         playback_speed_toast(&app, frame, 800.0, 600.0, Language::English);
     });
     assert!(ui.stats().overflow.is_empty());
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -315,66 +289,108 @@ fn every_destination_has_an_outline_and_a_solid_glyph() {
 }
 
 #[test]
-fn sidebar_width_stays_inside_its_clamp_in_both_languages() {
-    let mut ui = Ui::headless().expect("create headless ui");
-    let input = Input::new((1_380.0, 860.0), 1.0 / 60.0);
-    ui.frame(&input, |frame| {
-        for language in [Language::English, Language::SimplifiedChinese] {
-            let width = sidebar_intrinsic_width(frame, language);
-            assert!(
-                (SIDEBAR_MIN_WIDTH..=SIDEBAR_MAX_WIDTH).contains(&width),
-                "{language:?}: {width} escaped the documented clamp"
-            );
-            for view in [View::Favorites, View::Recent, View::Playlists] {
-                let label = chrome::view_label(language, view);
-                let row = 18.0 + 12.0 * 3.0 + frame.measure_text(label, 13.5).width;
-                assert!(width >= row, "{language:?}: {label} does not fit the rail");
-            }
-        }
-    });
-}
-
-#[test]
-fn sidebar_renders_cleanly_with_playlists() {
-    let mut ui = Ui::headless().expect("create headless ui");
-    let app_icons = Icons::register(&mut ui);
-    let input = Input::new((1_280.0, 800.0), 1.0 / 60.0);
-    let root = std::env::temp_dir().join(format!("wavora-ui-sidebar-test-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::in_dir(&root);
+fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
+    let root = tempfile::tempdir().unwrap();
     let mut app = App::new(
         AppConfig::default(),
-        store,
+        PersistenceStore::in_dir(root.path()),
         &[],
         SharedVisualState::default(),
     )
-    .expect("create test app");
-
-    // Quick create a playlist to ensure inline playlists section is exercised
-    app.create_playlist_quick();
-    assert_eq!(app.playlists().len(), 1);
-    assert!(app.playlist_detail_open());
-
-    for language in [Language::English, Language::SimplifiedChinese] {
-        ui.frame(&input, |frame| {
-            let width = sidebar_intrinsic_width(frame, language);
-            let empty_gallery = ArtworkGallery::default();
-            sidebar(
-                &mut app,
-                frame,
-                &app_icons,
-                width,
-                800.0,
-                language,
-                &empty_gallery,
-            );
+    .unwrap();
+    app.view = View::Playlists;
+    let mut name = TextBuf::new(128, "");
+    let covers = RefCell::new(ArtworkGallery::default());
+    let mut render = |app: &mut App, input: &Input| {
+        let (w, h) = input.display_size();
+        let mut editor_open = false;
+        ui.frame(input, |frame| {
+            kit::begin_tooltip_frame();
+            frame
+                .column()
+                .width(w)
+                .height(h)
+                .gap(space::LG)
+                .cross(Align::Stretch)
+                .show(|frame| {
+                    playlists::playlists(
+                        app,
+                        frame,
+                        &icons,
+                        w,
+                        h,
+                        Language::English,
+                        Galleries {
+                            current: None,
+                            playlists: &covers,
+                            queue: &ArtworkGallery::default(),
+                            albums: &RefCell::new(ArtworkGallery::default()),
+                            device: None,
+                        },
+                        &mut name,
+                    );
+                    editor_open = frame.place_is_open("playlist-name-editor");
+                });
         });
+        let snapshot = ui.snapshot().unwrap();
+        ui.activate(&snapshot).unwrap();
         assert!(
             ui.stats().overflow.is_empty(),
-            "{language:?}: sidebar overflowed"
+            "overflow at {w}: {:?}",
+            ui.stats().overflow
         );
+        editor_open
+    };
+    let size = (440.0, 580.0);
+    let click = |x, y| {
+        let mut press = Input::new(size, 1.0 / 60.0);
+        press
+            .set_cursor(x, y)
+            .set_mouse_down(MouseButton::Left, true)
+            .set_mouse_pressed(MouseButton::Left, true);
+        let mut release = Input::new(size, 1.0 / 60.0);
+        release
+            .set_cursor(x, y)
+            .set_mouse_released(MouseButton::Left, true);
+        [press, release]
+    };
+    let idle = Input::new(size, 1.0 / 60.0);
+    assert!(!render(&mut app, &idle));
+    let [press, release] = click(358.0, 18.0);
+    render(&mut app, &press);
+    assert!(render(&mut app, &release));
+    let mut enter = Input::new(size, 1.0 / 60.0);
+    enter.push_key(optics_ui::key::RETURN, true, false);
+    assert!(render(&mut app, &enter));
+    assert_eq!(app.playlists().len(), 0);
+    let mut input = Input::new(size, 1.0 / 60.0);
+    input.set_text("  After Hours  ");
+    render(&mut app, &input);
+    assert!(!render(&mut app, &enter));
+    assert_eq!(app.playlists()[0].name, "After Hours");
+    let first = app.selected_playlist_id();
+    assert!(app.playlist_detail_open());
+    for i in 0..12 {
+        assert!(app.create_playlist(&format!("Mix {i} {}", "歌单".repeat(20))));
     }
-    let _ = std::fs::remove_dir_all(root);
+    app.close_playlist_detail();
+    for w in [268.0, 440.0, 1080.0, 1400.0, size.0] {
+        assert!(!render(&mut app, &Input::new((w, size.1), 1.0 / 60.0)));
+    }
+    let requested = covers.borrow().requested_count();
+    assert!(requested > 0 && requested < app.playlists().len());
+    let [press, release] = click(120.0, 132.0);
+    render(&mut app, &press);
+    render(&mut app, &release);
+    assert!(app.playlist_detail_open());
+    assert_eq!(app.selected_playlist_id(), first);
+    for w in [268.0, 440.0, 1080.0] {
+        render(&mut app, &Input::new((w, size.1), 1.0 / 60.0));
+        assert_eq!(covers.borrow().requested_count(), usize::from(w >= 1080.0));
+    }
+    icons.unregister(&mut ui);
 }
 
 #[test]
@@ -382,9 +398,9 @@ fn transient_toast_renders_in_top_right_without_overflow() {
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
     let input = Input::new((1_280.0, 800.0), 1.0 / 60.0);
-    let root = std::env::temp_dir().join(format!("wavora-ui-toast-test-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::in_dir(&root);
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     let mut app = App::new(
         AppConfig::default(),
         store,
@@ -402,17 +418,152 @@ fn transient_toast_renders_in_top_right_without_overflow() {
         ui.stats().overflow.is_empty(),
         "transient toast should render without UI overflow"
     );
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
-fn library_and_sidebar_render_scanning_indicator_when_active() {
+fn compact_search_accepts_immediate_typing_and_keeps_focus_after_clear() {
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
+    let mut buf = TextBuf::new(256, "");
+    let size = (280.0, 80.0);
+    let mut render = |input: &Input| {
+        let mut response = Response::default();
+        ui.frame(input, |frame| {
+            kit::begin_tooltip_frame();
+            frame.set_theme(dark_theme());
+            response = kit::search_field(
+                frame,
+                "library-search",
+                &mut buf,
+                "Search",
+                "Clear search",
+                &icons,
+                size.0,
+            );
+        });
+        let snapshot = ui.snapshot().unwrap();
+        let clear = snapshot
+            .accessibility_nodes()
+            .into_iter()
+            .find(|node| node.name.as_deref() == Some("Clear search"))
+            .map(|node| node.bounds);
+        ui.activate(&snapshot).unwrap();
+        assert!(ui.stats().overflow.is_empty(), "{:?}", ui.stats().overflow);
+        (response, clear, buf.as_str().into_owned())
+    };
+    let idle = Input::new(size, 1.0 / 60.0);
+    assert!(render(&idle).1.is_none());
+    kit::request_search_focus();
+    let mut typing = Input::new(size, 1.0 / 60.0);
+    typing.set_text("test");
+    let (edit, _, query) = render(&typing);
+    assert!(edit.focused && edit.changed);
+    assert_eq!(query, "test");
+    let (edit, clear, _) = render(&idle);
+    assert_eq!(edit.rect.h, control::SM);
+    let clear = clear.expect("non-empty query has a localized clear action");
+    for down in [true, false] {
+        let mut click = Input::new(size, 1.0 / 60.0);
+        click
+            .set_cursor(clear.x + clear.w * 0.5, clear.y + clear.h * 0.5)
+            .set_mouse_down(MouseButton::Left, down)
+            .set_mouse_pressed(MouseButton::Left, down)
+            .set_mouse_released(MouseButton::Left, !down);
+        let (edit, _, query) = render(&click);
+        if !down {
+            assert!(edit.changed && edit.focused);
+            assert_eq!(query, "");
+        }
+    }
+    assert!(render(&idle).1.is_none());
+    assert_eq!(render(&typing).2, "test");
+    icons.unregister(&mut ui);
+}
+
+#[test]
+fn collection_toolbar_fits_narrow_and_wide_panels_without_duplicate_titles() {
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
+    let root = tempfile::tempdir().unwrap();
+    let mut app = App::new(
+        AppConfig::default(),
+        PersistenceStore::in_dir(root.path()),
+        &[],
+        SharedVisualState::default(),
+    )
+    .unwrap();
+    let mut buf = TextBuf::new(256, "");
+    for w in [268.0, 395.0, 396.0, 600.0, 1120.0] {
+        let input = Input::new((w, 520.0), 1.0 / 60.0);
+        for (favorites, action, key) in [
+            (false, Key::Import, Key::Songs),
+            (true, Key::Play, Key::Favorites),
+        ] {
+            for query in ["", "very long search text ".repeat(8).as_str()] {
+                app.set_search(query);
+                buf.set(query);
+                for _ in 0..2 {
+                    ui.frame(&input, |frame| {
+                        kit::begin_tooltip_frame();
+                        frame.set_theme(dark_theme());
+                        frame
+                            .column()
+                            .width(w)
+                            .height(520.0)
+                            .cross(Align::Stretch)
+                            .gap(space::SM)
+                            .show(|frame| {
+                                library::library(
+                                    &mut app,
+                                    frame,
+                                    &icons,
+                                    favorites,
+                                    w,
+                                    520.0,
+                                    Language::English,
+                                    &mut buf,
+                                );
+                            });
+                    });
+                    let snapshot = ui.snapshot().unwrap();
+                    ui.activate(&snapshot).unwrap();
+                    assert!(
+                        ui.stats().overflow.is_empty(),
+                        "w={w}, {key:?}: {:?}",
+                        ui.stats().overflow
+                    );
+                    let nodes = snapshot.accessibility_nodes();
+                    let find = |key| {
+                        nodes
+                            .iter()
+                            .find(|n| n.name.as_deref() == Some(text(Language::English, key)))
+                    };
+                    assert!(find(key).is_none());
+                    let field = nodes
+                        .iter()
+                        .find(|n| n.role == optics_ui::A11yRole::TextField)
+                        .expect("search field")
+                        .bounds;
+                    let button = find(action).expect("toolbar action").bounds;
+                    assert_eq!(field.h, control::SM);
+                    assert_eq!(field.y, button.y);
+                    assert!(field.x + field.w <= button.x);
+                    assert!((button.x + button.w + CONTENT_PAD - w).abs() < 0.1);
+                }
+            }
+        }
+    }
+    icons.unregister(&mut ui);
+}
+
+#[test]
+fn library_renders_scanning_indicator_when_active() {
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
     let input = Input::new((1_280.0, 800.0), 1.0 / 60.0);
-    let root = std::env::temp_dir().join(format!("wavora-ui-scan-test-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::in_dir(&root);
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     let mut app = App::new(
         AppConfig::default(),
         store,
@@ -435,33 +586,21 @@ fn library_and_sidebar_render_scanning_indicator_when_active() {
             Language::English,
             &mut search_buf,
         );
-        let sidebar_w = sidebar_intrinsic_width(frame, Language::English);
-        let empty_gallery = ArtworkGallery::default();
-        sidebar(
-            &mut app,
-            frame,
-            &app_icons,
-            sidebar_w,
-            600.0,
-            Language::English,
-            &empty_gallery,
-        );
     });
     assert!(
         ui.stats().overflow.is_empty(),
         "scanning indicators should render cleanly without overflow"
     );
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
-fn sidebar_and_library_scanning_indicators_do_not_leak_theme_fg() {
+fn library_scanning_indicator_does_not_leak_theme_fg() {
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
     let input = Input::new((1_280.0, 800.0), 1.0 / 60.0);
-    let root = std::env::temp_dir().join(format!("wavora-ui-leak-test-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::in_dir(&root);
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     let mut app = App::new(
         AppConfig::default(),
         store,
@@ -474,26 +613,9 @@ fn sidebar_and_library_scanning_indicators_do_not_leak_theme_fg() {
 
     let mut search_buf = TextBuf::new(64, "");
     ui.frame(&input, |frame| {
-        let base_theme = theme(0);
+        let base_theme = dark_theme();
         frame.set_theme(base_theme);
         let expected_fg = base_theme.fg();
-
-        let sidebar_w = sidebar_intrinsic_width(frame, Language::English);
-        let empty_gallery = ArtworkGallery::default();
-        sidebar(
-            &mut app,
-            frame,
-            &app_icons,
-            sidebar_w,
-            600.0,
-            Language::English,
-            &empty_gallery,
-        );
-        assert_eq!(
-            frame.theme().fg(),
-            expected_fg,
-            "sidebar scanning indicator must not leak accent fg into subsequent frame rendering"
-        );
 
         library::library(
             &mut app,
@@ -511,11 +633,11 @@ fn sidebar_and_library_scanning_indicators_do_not_leak_theme_fg() {
             "library scanning indicator must not leak accent fg into subsequent frame rendering"
         );
     });
-    let _ = std::fs::remove_dir_all(root);
 }
 
-fn active_theme_accent_of(_theme: usize) -> [u8; 3] {
-    wavora_visuals::DEFAULT_STAGE_ACCENT
+fn dark_theme() -> optics_ui::Theme {
+    use crate::ui_widgets::{Appearance, Palette};
+    Palette::new(Appearance::Dark, wavora_visuals::DEFAULT_STAGE_ACCENT).theme()
 }
 
 #[test]
@@ -562,9 +684,9 @@ fn visual_theme_rail_pops_all_ids() {
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
     let input = Input::new((800.0, 600.0), 1.0 / 60.0);
-    let root = std::env::temp_dir().join(format!("wavora-ui-rail-test-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::in_dir(&root);
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     let mut app = App::new(
         AppConfig::default(),
         store,
@@ -590,7 +712,6 @@ fn visual_theme_rail_pops_all_ids() {
         ui.stats().overflow.is_empty(),
         "ID stack imbalance would cause arena overflow or corruption"
     );
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -598,9 +719,9 @@ fn main_content_routes_settings_vfx_view() {
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
     let input = Input::new((800.0, 600.0), 1.0 / 60.0);
-    let root = std::env::temp_dir().join(format!("wavora-ui-visuals-test-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::in_dir(&root);
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     let mut app = App::new(
         AppConfig::default(),
         store,
@@ -614,7 +735,7 @@ fn main_content_routes_settings_vfx_view() {
     let mut search_buf = TextBuf::new(64, "");
     let mut pl_buf = TextBuf::new(64, "");
     ui.frame(&input, |frame| {
-        let empty_playlists = ArtworkGallery::default();
+        let empty_playlists = RefCell::new(ArtworkGallery::default());
         let empty_queue = ArtworkGallery::default();
         let empty_albums = RefCell::new(ArtworkGallery::default());
         let galleries = Galleries {
@@ -638,7 +759,6 @@ fn main_content_routes_settings_vfx_view() {
         );
     });
     assert!(ui.stats().overflow.is_empty());
-    let _ = std::fs::remove_dir_all(root);
 }
 
 // Optics scopes node IDs to their parents. Read the previous layout from
@@ -669,11 +789,11 @@ fn settings_shell_preserves_gutters_across_tabs_and_viewports() {
     app.view = View::Settings;
     let mut search = TextBuf::new(64, "");
     let mut playlist = TextBuf::new(64, "");
-    let empty = ArtworkGallery::default();
+    let empty = RefCell::new(ArtworkGallery::default());
     let albums = RefCell::new(ArtworkGallery::default());
     let original = style::palette();
     for appearance in [Appearance::Dark, Appearance::Light] {
-        let palette = Palette::new(appearance, active_theme_accent(&app));
+        let palette = Palette::new(appearance, wavora_visuals::DEFAULT_STAGE_ACCENT);
         style::install(palette);
         for (w, h) in [(1280.0, 800.0), (700.0, 600.0), (480.0, 360.0)] {
             let input = Input::new((w, h), 1.0 / 60.0);
@@ -744,17 +864,11 @@ fn settings_shell_preserves_gutters_across_tabs_and_viewports() {
 
 #[test]
 fn settings_state_mutations_and_actions() {
-    let root = std::env::temp_dir().join(format!(
-        "wavora-ui-settings-actions-test-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::in_dir(&root);
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     let config = AppConfig {
-        library_roots: vec![
-            std::path::PathBuf::from("/music/rock"),
-            std::path::PathBuf::from("/music/jazz"),
-        ],
+        library_roots: vec![root.join("rock"), root.join("jazz")],
         volume: 0.8,
         playback_mode: PlaybackMode::Sequential,
         playback_speed: PlaybackSpeed::NORMAL,
@@ -777,18 +891,11 @@ fn settings_state_mutations_and_actions() {
     app.set_playback_speed(PlaybackSpeed::DOUBLE);
     assert_eq!(app.playback_speed, PlaybackSpeed::DOUBLE);
 
-    // Test playlist display mutation
-    app.set_playlist_display(PlaylistDisplay::Covers);
-    assert_eq!(app.playlist_display(), PlaylistDisplay::Covers);
-
     // Test library root removal (roots are sorted by normalize())
     let removed = app.remove_library_root(0);
-    assert_eq!(removed, Some(std::path::PathBuf::from("/music/jazz")));
+    assert_eq!(removed, Some(root.join("jazz")));
     assert_eq!(app.library_roots().len(), 1);
-    assert_eq!(
-        app.library_roots()[0],
-        std::path::PathBuf::from("/music/rock")
-    );
+    assert_eq!(app.library_roots()[0], root.join("rock"));
 
     // Test settings category (defaults to VFX)
     assert_eq!(app.settings_category, SettingsCategory::Vfx);
@@ -800,8 +907,6 @@ fn settings_state_mutations_and_actions() {
     assert_eq!(app.settings_category, SettingsCategory::System);
     app.set_settings_category(SettingsCategory::Vfx);
     assert_eq!(app.settings_category, SettingsCategory::Vfx);
-
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// The row menu must survive the frame that opened it and stay gone once
@@ -817,9 +922,9 @@ fn settings_state_mutations_and_actions() {
 fn track_row_menu_opens_persists_and_stays_dismissed() {
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
-    let root = std::env::temp_dir().join(format!("wavora-ui-menu-test-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::in_dir(&root);
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     // Put one track in the catalog the way the app does: a catalogue row plus
     // the scan observation that produced it. Seeding `App` with it through a
     // real `Catalog` keeps this test on the same path as a launch, which is
@@ -1002,8 +1107,6 @@ fn track_row_menu_opens_persists_and_stays_dismissed() {
         vacated.w < 1_280.0 || vacated.h < 800.0,
         "vacated damage {vacated:?} spans the whole display — departure damage is not localized"
     );
-
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// An unknown track cannot open a menu: every item would resolve to nothing.
@@ -1011,9 +1114,9 @@ fn track_row_menu_opens_persists_and_stays_dismissed() {
 fn track_row_menu_refuses_a_track_outside_the_catalog() {
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
-    let root = std::env::temp_dir().join(format!("wavora-ui-menu-unknown-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::in_dir(&root);
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     let mut app = App::new(
         AppConfig::default(),
         store,
@@ -1043,8 +1146,6 @@ fn track_row_menu_refuses_a_track_outside_the_catalog() {
         None,
         "a menu with no resolvable track must not be recorded"
     );
-
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -1325,13 +1426,9 @@ fn queue_item_artwork_play_overlay_preserves_hover_and_click() {
 fn home_renders_daily_mix_quick_actions_and_track_grids() {
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
-    let root = std::env::temp_dir().join(format!(
-        "wavora-ui-home-test-{}-{}",
-        std::process::id(),
-        TrackId::new()
-    ));
-    let _ = std::fs::create_dir_all(&root);
-    let store = PersistenceStore::in_dir(&root);
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     {
         let mut catalog =
             wavora_library::Catalog::open(store.catalog_path()).expect("open catalog");
@@ -1403,7 +1500,7 @@ fn home_renders_daily_mix_quick_actions_and_track_grids() {
     app.refresh_daily_mix();
     let refreshed_mix = app.daily_mix().to_vec();
     assert_ne!(initial_mix, refreshed_mix);
-    let store_reopen = PersistenceStore::in_dir(&root);
+    let store_reopen = PersistenceStore::in_dir(root);
     let mut reopened = App::new(
         AppConfig::default(),
         store_reopen,
@@ -1420,7 +1517,7 @@ fn home_renders_daily_mix_quick_actions_and_track_grids() {
     assert_ne!(app.favorite_count(), before_fav);
     assert_eq!(app.daily_mix(), refreshed_mix.as_slice());
 
-    let playlists = ArtworkGallery::<PlaylistId>::default();
+    let playlists = RefCell::new(ArtworkGallery::<PlaylistId>::default());
     let queue = ArtworkGallery::<TrackId>::default();
     let albums = RefCell::new(ArtworkGallery::<u64>::default());
     let galleries = Galleries {
@@ -1445,7 +1542,59 @@ fn home_renders_daily_mix_quick_actions_and_track_grids() {
         }
     }
 
-    let _ = std::fs::remove_dir_all(&root);
+    // Follow both links through their actual hit boxes, including the
+    // nested Home scroll region and the recent page's header.
+    app.view = View::Home;
+    let size = (1024.0, 720.0);
+    let mut render = |app: &mut App, input: &Input| {
+        ui.frame(input, |frame| {
+            frame
+                .column()
+                .width(size.0)
+                .height(size.1)
+                .cross(Align::Stretch)
+                .gap(space::LG)
+                .show(|frame| {
+                    let page = if app.view == View::Home {
+                        home::home
+                    } else {
+                        recent
+                    };
+                    page(
+                        app,
+                        frame,
+                        &app_icons,
+                        size.0,
+                        size.1,
+                        Language::English,
+                        galleries,
+                    );
+                });
+        });
+        let snapshot = ui.snapshot().unwrap();
+        ui.activate(&snapshot).unwrap();
+        snapshot.accessibility_nodes()
+    };
+    for (key, expected) in [(Key::SeeAll, View::Recent), (Key::Home, View::Home)] {
+        let nodes = render(&mut app, &Input::new(size, 1.0 / 60.0));
+        let label = text(Language::English, key);
+        let rect = nodes
+            .iter()
+            .find(|node| node.name.as_deref() == Some(label))
+            .expect("page link")
+            .bounds;
+        for down in [true, false] {
+            let mut input = Input::new(size, 1.0 / 60.0);
+            input
+                .set_cursor(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+                .set_mouse_down(MouseButton::Left, down)
+                .set_mouse_pressed(MouseButton::Left, down)
+                .set_mouse_released(MouseButton::Left, !down);
+            render(&mut app, &input);
+        }
+        assert_eq!(app.view, expected);
+    }
+
     app_icons.unregister(&mut ui);
 }
 
@@ -1521,8 +1670,8 @@ fn lyrics_elastic_stage_renders_without_overflow_across_placements() {
     let display_font = fonts::register_stage_fonts(&mut ui);
     assert!(matches!(display_font, optics_ui::FontFamily::Custom(_)));
     let sandbox = tempfile::tempdir().expect("create UI sandbox");
-    let root = sandbox.path().to_path_buf();
-    let store = PersistenceStore::in_dir(&root);
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     let mut app = App::new(
         AppConfig::default(),
         store,
@@ -1795,13 +1944,9 @@ fn fullscreen_wide_split_layout_expands_on_large_displays_and_stays_centered() {
 
 #[test]
 fn lyrics_curtain_suppresses_frame_scrollbar_theme_and_restores_when_closed() {
-    let root = std::env::temp_dir().join(format!(
-        "wavora-lyrics-scrollbar-theme-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).expect("create test dir");
-    let store = PersistenceStore::in_dir(&root);
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     let mut app = App::new(
         AppConfig::default(),
         store,
@@ -1811,7 +1956,7 @@ fn lyrics_curtain_suppresses_frame_scrollbar_theme_and_restores_when_closed() {
     .expect("create app");
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
-    let playlist_gallery = ArtworkGallery::default();
+    let playlist_gallery = RefCell::new(ArtworkGallery::default());
     let queue_gallery = ArtworkGallery::default();
     let album_gallery = RefCell::new(ArtworkGallery::default());
     let mut search_buf = TextBuf::new(64, "");
@@ -1827,6 +1972,7 @@ fn lyrics_curtain_suppresses_frame_scrollbar_theme_and_restores_when_closed() {
             &app_icons,
             1280.0,
             800.0,
+            optics_window::WindowState::default(),
             Galleries {
                 current: None,
                 playlists: &playlist_gallery,
@@ -1854,6 +2000,7 @@ fn lyrics_curtain_suppresses_frame_scrollbar_theme_and_restores_when_closed() {
             &app_icons,
             1280.0,
             800.0,
+            optics_window::WindowState::default(),
             Galleries {
                 current: None,
                 playlists: &playlist_gallery,
@@ -1870,7 +2017,6 @@ fn lyrics_curtain_suppresses_frame_scrollbar_theme_and_restores_when_closed() {
     let open_theme = open_theme.expect("open frame theme");
     assert!(open_theme.scrollbar_width() < 0.01);
     assert!(!open_theme.scrollbar_auto_hide());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1911,10 +2057,9 @@ fn lyrics_stream_scrolls_optics_viewport_on_seek_and_supports_direct_pointer_dra
     let mut ui = Ui::headless().expect("headless ui");
     let app_icons = Icons::register(&mut ui);
     fonts::register_stage_fonts(&mut ui);
-    let root = std::env::temp_dir().join(format!("wavora-lyrics-e2e-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).expect("create test dir");
-    let store = PersistenceStore::in_dir(&root);
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     let mut app = App::new(
         AppConfig::default(),
         store,
@@ -2035,7 +2180,6 @@ fn lyrics_stream_scrolls_optics_viewport_on_seek_and_supports_direct_pointer_dra
         app.position_ms
     );
 
-    let _ = std::fs::remove_dir_all(&root);
     app_icons.unregister(&mut ui);
 }
 
@@ -2208,7 +2352,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
     .expect("create app");
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
-    let playlists = ArtworkGallery::with_texture_size(64);
+    let playlists = RefCell::new(ArtworkGallery::with_texture_size(64));
     let queue = ArtworkGallery::with_texture_size(64);
     let albums = RefCell::new(ArtworkGallery::with_texture_size(64));
     let galleries = Galleries {
@@ -2231,6 +2375,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
             &app_icons,
             w,
             h,
+            optics_window::WindowState::default(),
             galleries,
             None,
             &mut search_buf,
@@ -2258,6 +2403,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
             &app_icons,
             w,
             h,
+            optics_window::WindowState::default(),
             galleries,
             None,
             &mut search_buf,
@@ -2277,6 +2423,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
             &app_icons,
             w,
             h,
+            optics_window::WindowState::default(),
             galleries,
             None,
             &mut search_buf,
@@ -2302,6 +2449,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
             &app_icons,
             w,
             h,
+            optics_window::WindowState::default(),
             galleries,
             None,
             &mut search_buf,
@@ -2322,6 +2470,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
             &app_icons,
             w,
             h,
+            optics_window::WindowState::default(),
             galleries,
             None,
             &mut search_buf,
@@ -2352,7 +2501,7 @@ fn mid_flight_lyrics_curtain_occludes_itself_dismisses_above_and_moves_chrome_un
     .expect("create app");
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
-    let playlists = ArtworkGallery::with_texture_size(64);
+    let playlists = RefCell::new(ArtworkGallery::with_texture_size(64));
     let queue = ArtworkGallery::with_texture_size(64);
     let albums = RefCell::new(ArtworkGallery::with_texture_size(64));
     let galleries = Galleries {
@@ -2390,6 +2539,7 @@ fn mid_flight_lyrics_curtain_occludes_itself_dismisses_above_and_moves_chrome_un
                 &app_icons,
                 w,
                 h,
+                optics_window::WindowState::default(),
                 galleries,
                 None,
                 &mut search_buf,
@@ -2695,8 +2845,8 @@ fn play_pause_button_keeps_stable_identity_across_toggle() {
 
 fn sfx_test_app() -> (tempfile::TempDir, App) {
     let sandbox = tempfile::tempdir().expect("create UI sandbox");
-    let root = sandbox.path().to_path_buf();
-    let store = PersistenceStore::in_dir(&root);
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     let config = AppConfig {
         library_roots: vec![root.join("music")],
         ..AppConfig::default()
@@ -3171,8 +3321,8 @@ fn fullbleed_floating_lyrics_allows_top_edge_drag_while_excluding_floating_butto
     let app_icons = Icons::register(&mut ui);
     fonts::register_stage_fonts(&mut ui);
     let sandbox = tempfile::tempdir().expect("create UI sandbox");
-    let root = sandbox.path().to_path_buf();
-    let store = PersistenceStore::in_dir(&root);
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     let mut app = App::new(
         AppConfig::default(),
         store,
@@ -3272,8 +3422,8 @@ fn hidden_lyrics_overlay_suppresses_scroll_stream_and_keeps_dock() {
     let app_icons = Icons::register(&mut ui);
     fonts::register_stage_fonts(&mut ui);
     let sandbox = tempfile::tempdir().expect("create UI sandbox");
-    let root = sandbox.path().to_path_buf();
-    let store = PersistenceStore::in_dir(&root);
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     let mut app = App::new(
         AppConfig::default(),
         store,
@@ -3538,8 +3688,8 @@ fn settings_reset_controls_render_cleanly_across_languages_and_viewports() {
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
     let sandbox = tempfile::tempdir().expect("create UI sandbox");
-    let root = sandbox.path().to_path_buf();
-    let store = PersistenceStore::in_dir(&root);
+    let root = sandbox.path();
+    let store = PersistenceStore::in_dir(root);
     let mut app = App::new(
         AppConfig::default(),
         store,
@@ -3618,4 +3768,167 @@ fn settings_reset_controls_render_cleanly_across_languages_and_viewports() {
     );
 
     app_icons.unregister(&mut ui);
+}
+
+#[test]
+fn window_controls_clear_navigation_queue_and_lyrics_at_each_breakpoint() {
+    let client = optics_window::WindowState {
+        decoration: optics_window::DecorationMode::Client,
+        can_minimize: true,
+        can_maximize: true,
+        ..Default::default()
+    };
+    for width in [320.0, 480.0, 760.0, 840.0, 960.0, 1173.0, 1380.0] {
+        let group = window_chrome::cluster(client, width).unwrap();
+        let controls = group.buttons;
+        let right = controls.x + controls.w;
+        assert_eq!(width - right, ROOT_PAD);
+        let layout = chrome::header(width, Some(group));
+        let nav = layout.nav;
+        assert!(nav.x + nav.w <= layout.tools_start);
+        assert!(nav.x + nav.w + GAP <= controls.x);
+        assert_eq!((nav.y, nav.h), (controls.y, controls.h));
+        for progress in [0.0, 0.5, 1.0] {
+            let shell = shell_geometry(width, 650.0, progress);
+            assert_eq!(shell.content_y, controls.y + controls.h + GAP);
+            assert_eq!(ROOT_PAD, nav.x);
+            assert_eq!(shell.body_height, 650.0 - shell.content_y - ROOT_PAD);
+        }
+        let stage = lyrics::StageFloatingChromeGeometry::resolve(
+            width,
+            650.0,
+            0.0,
+            wavora_visuals::vfx::ResolvedPresentation::default(),
+            false,
+        );
+        assert!(
+            stage.fullscreen.x + stage.fullscreen.w <= stage.collapse.x
+                || stage.fullscreen.x >= stage.collapse.x + stage.collapse.w
+        );
+        assert!(!stage.hit_contains(right - space::MD, controls.y + space::MD, 0.0, false));
+    }
+}
+
+#[test]
+fn lyrics_curtain_covers_window_controls_and_owns_their_input() {
+    use optics_window::{DecorationMode, WindowState};
+    let root = tempfile::tempdir().unwrap();
+    let mut app = App::new(
+        AppConfig::default(),
+        PersistenceStore::in_dir(root.path()),
+        &[],
+        SharedVisualState::default(),
+    )
+    .unwrap();
+    let mut ui = Ui::headless().unwrap();
+    ui.set_scale(1.5);
+    let icons = Icons::register(&mut ui);
+    let mut search = TextBuf::new(64, "");
+    let mut playlist = TextBuf::new(64, "");
+    let galleries = Galleries {
+        current: None,
+        playlists: &RefCell::new(ArtworkGallery::default()),
+        queue: &ArtworkGallery::default(),
+        albums: &RefCell::new(ArtworkGallery::default()),
+        device: None,
+    };
+    let size = (960.0, 650.0);
+    let mut render = |app: &mut App, state, input: &Input| {
+        let (width, height) = input.display_size();
+        let mut bounds = None;
+        let mut action = None;
+        ui.frame(input, |frame| {
+            bounds = frame.node_bounds("lyrics-chrome-fullscreen");
+            action = build(
+                app,
+                frame,
+                &icons,
+                width,
+                height,
+                state,
+                galleries,
+                None,
+                &mut search,
+                &mut playlist,
+            );
+        });
+        let snapshot = ui.snapshot().unwrap();
+        let close = text(app.language(), Key::WindowClose);
+        assert_eq!(
+            snapshot
+                .accessibility_nodes()
+                .iter()
+                .any(|node| node.name.as_deref() == Some(close)),
+            state.needs_client_frame() && !app.lyrics_sheet_settled_open()
+        );
+        ui.activate(&snapshot).unwrap();
+        (bounds, action)
+    };
+    let window = WindowState {
+        decoration: DecorationMode::Client,
+        can_minimize: true,
+        can_maximize: true,
+        ..WindowState::default()
+    };
+    let native = WindowState {
+        decoration: DecorationMode::Native,
+        ..window
+    };
+    // Both ends of the navigation remain clickable beside the window capsule.
+    for (width, x, expected) in [
+        (320.0, 28.0, View::Home),
+        (320.0, 168.0, View::Settings),
+        (480.0, 40.0, View::Home),
+        (480.0, 324.0, View::Settings),
+        (760.0, 320.0, View::Favorites),
+        (size.0, 60.0, View::Home),
+        (size.0, 502.0, View::Playlists),
+        (size.0, 810.0, View::Settings),
+    ] {
+        let y = ROOT_PAD + HEADER_HEIGHT * 0.5;
+        let dims = (width, size.1);
+        app.view = View::Library;
+        let idle = Input::new(dims, 1.0 / 60.0);
+        render(&mut app, native, &idle);
+        render(&mut app, window, &idle);
+        let mut press = Input::new(dims, 1.0 / 60.0);
+        press.set_cursor(x, y);
+        press.set_mouse_pressed(MouseButton::Left, true);
+        press.set_mouse_down(MouseButton::Left, true);
+        render(&mut app, window, &press);
+        let mut release = Input::new(dims, 1.0 / 60.0);
+        release.set_cursor(x, y);
+        release.set_mouse_released(MouseButton::Left, true);
+        assert_eq!(render(&mut app, window, &release).1, None);
+        assert_eq!(app.view, expected, "at {width}px, x={x}");
+    }
+    let idle = Input::new(size, 1.0 / 60.0);
+    app.open_lyrics_sheet_immediate();
+    render(&mut app, window, &idle);
+    let windowed = render(&mut app, window, &idle).0.unwrap();
+    assert!(windowed.y < control::SM);
+    let mut press = Input::new(size, 1.0 / 60.0);
+    press.set_cursor(size.0 - 28.0, 36.0);
+    press.set_mouse_pressed(MouseButton::Left, true);
+    press.set_mouse_down(MouseButton::Left, true);
+    render(&mut app, window, &press);
+    let mut release = Input::new(size, 1.0 / 60.0);
+    release.set_cursor(size.0 - 28.0, 36.0);
+    release.set_mouse_released(MouseButton::Left, true);
+    assert_eq!(render(&mut app, window, &release).1, None);
+    assert!(app.lyrics_sheet_open());
+    for state in [
+        WindowState {
+            fullscreen: true,
+            ..window
+        },
+        native,
+    ] {
+        render(&mut app, state, &idle);
+        let full = render(&mut app, state, &idle).0.unwrap();
+        assert_eq!(windowed, full);
+        render(&mut app, state, &press);
+        assert_eq!(render(&mut app, state, &release).1, None);
+    }
+    icons.unregister(&mut ui);
 }

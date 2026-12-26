@@ -1,4 +1,4 @@
-use crate::config::{AppConfig, PersistenceError, PersistenceStore, PlaylistDisplay, ScanPolicy};
+use crate::config::{AppConfig, PersistenceError, PersistenceStore, ScanPolicy};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -95,20 +95,6 @@ pub enum QueueSource {
     Playlist(PlaylistId),
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum PlaylistLevel {
-    #[default]
-    Collection,
-    Detail,
-}
-
-/// Cached, UI-facing metadata for one playlist card.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlaylistPreview {
-    pub playlist_id: PlaylistId,
-    pub cover_candidates: Vec<String>,
-}
-
 const TABLE_ACTIVATION_INTERVAL: Duration = Duration::from_millis(400);
 const RECENT_TRACK_LIMIT: usize = 100;
 const MOST_PLAYED_LIMIT: usize = 24;
@@ -155,8 +141,7 @@ enum TableActivationTarget {
     },
     Playlist {
         playlist_id: PlaylistId,
-        row: usize,
-        track_id: TrackId,
+        entry_id: i64,
     },
 }
 
@@ -216,8 +201,6 @@ pub struct App {
     pub audio_effects: AudioEffects,
     pub view: View,
     pub search: String,
-    pub playlist_name: String,
-    pub selected_playlist_row: Option<usize>,
     pub scanning: bool,
     pub language: Language,
     system_locale: Option<String>,
@@ -228,12 +211,8 @@ pub struct App {
     persistence_store: PersistenceStore,
     catalog: Catalog,
     playlists: Vec<Playlist>,
-    playlist_previews: Vec<PlaylistPreview>,
-    selected_playlist_id: Option<PlaylistId>,
-    playlist_level: PlaylistLevel,
-    playlist_entries: Vec<PlaylistEntry>,
-    playlist_tracks: Vec<Track>,
-    pending_playlist_delete: Option<(PlaylistId, Instant)>,
+    playlist_previews: HashMap<PlaylistId, Vec<String>>,
+    playlist_detail: Option<playlists::PlaylistDetail>,
     scanner: LibraryScanner,
     audio: AudioController,
     playback_io: playback_io::PlaybackIo,
@@ -372,10 +351,6 @@ impl App {
         self.search = search.into();
     }
 
-    pub fn set_playlist_name(&mut self, name: impl Into<String>) {
-        self.playlist_name = name.into();
-    }
-
     pub fn set_settings_category(&mut self, category: SettingsCategory) {
         if self.settings_category != category {
             self.settings_category = category;
@@ -391,6 +366,8 @@ impl App {
 /// a point on screen that only the UI layer will draw at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackMenuTarget {
+    /// Identifies the clicked occurrence when a playlist contains repeats.
+    playlist_entry: Option<i64>,
     pub track_id: TrackId,
     /// Anchored rectangle in logical pixels: `(x, y, w, h)` of the row that
     /// opened the menu. Kept for the menu's lifetime so a scrolling table

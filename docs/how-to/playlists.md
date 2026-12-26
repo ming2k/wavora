@@ -1,19 +1,16 @@
 # How to Organize Music with Playlists
 
-1. Open **Playlists** from the navigation rail, enter a name, and select
-   **Create**. This creates the playlist and enters its detail view.
-2. Use **List** for a compact playlist selector or **Covers** for a visual
-   collection. Cover cards keep the playlist name centered beneath the
-   artwork and use a clear hover treatment without repeating local-only
-   metadata. Wavora saves this selection as a local preference.
-3. Select a playlist to enter its detail level. The header shows a
-   lightweight Unix-style path such as `Playlists / Road trip`.
-4. Hover the parent segment to reveal an accent underline and select it
-   to return to the collection.
-5. In the detail view, use the local editing actions to add the playing
-   track, remove a selected entry, reorder entries, or delete the
-   playlist. Deleting a playlist returns you to the collection. Playback
-   remains available from the detail table and persistent player controls.
+1. Open **Playlists** in the top navigation to browse the cover grid.
+2. Select **New Playlist**, enter a name and press Enter or select
+   **Create**. Wavora opens the new playlist.
+3. Select **Playlists** to return to the collection. Select any cover
+   card to open that playlist.
+4. In the detail view, add the playing track, remove or reorder entries,
+   or delete the playlist. Click once to select an entry and double-click
+   to play it. Right-click and choose **Play** to start at that occurrence
+   even when the same song appears several times.
+5. To delete a playlist, press its delete button twice within four seconds.
+   Wavora returns to the grid and leaves the audio files untouched.
 
 For a custom cover, place a square PNG in `playlist-covers/<playlist-id>.png`
 beside the catalog, under the Wavora data directory. Use `wavora playlist list`
@@ -23,7 +20,7 @@ preserves the cover. Exported playlists do not include image bytes.
 If the custom image is missing or undecodable, Wavora checks the first available
 tracks in order. It uses the first embedded front cover or supported
 sidecar such as `cover.jpg` or `folder.png`. If none is present, the card
-uses a theme-colored Wavora placeholder. No artwork or playlist metadata
+shows initials on a themed sleeve. No artwork or playlist metadata
 is fetched from a network service.
 
 ## Creating playlists with an agent

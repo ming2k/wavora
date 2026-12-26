@@ -52,7 +52,7 @@ impl App {
         // Serialization happens here (cheap, plain data); the atomic write and
         // fsync happen on the persistence writer thread. A still-queued older
         // snapshot is replaced, so bursts collapse into one durable write.
-        match crate::persistence::persistence_payload(&self.config) {
+        match crate::config::snapshot_config(&self.config) {
             Ok(payload) => {
                 self.persistence_saver.save(payload);
                 self.dirty_persistence = false;

@@ -4,6 +4,39 @@
 use super::helpers::*;
 use super::*;
 
+/// Loaded only while a playlist is open. Publish the ID and its rows together
+/// so a failed catalog read cannot attach old rows to a new playlist.
+pub(super) struct PlaylistDetail {
+    id: PlaylistId,
+    entries: Vec<PlaylistEntry>,
+    tracks: Vec<Track>,
+    selected_row: Option<usize>,
+    pending_delete: Option<Instant>,
+}
+
+impl PlaylistDetail {
+    fn load(
+        catalog: &mut Catalog,
+        id: PlaylistId,
+        selection: Option<i64>,
+    ) -> Result<Self, CatalogError> {
+        let (entries, tracks) = catalog.playlist_detail(id)?;
+        let selected_row =
+            selection.and_then(|key| entries.iter().position(|entry| entry.id == key));
+        Ok(Self {
+            id,
+            entries,
+            tracks,
+            selected_row,
+            pending_delete: None,
+        })
+    }
+
+    fn selected_entry(&self) -> Option<&PlaylistEntry> {
+        self.entries.get(self.selected_row?)
+    }
+}
+
 impl App {
     #[must_use]
     pub fn playlists(&self) -> &[Playlist] {
@@ -11,13 +44,8 @@ impl App {
     }
 
     #[must_use]
-    pub fn playlist_previews(&self) -> &[PlaylistPreview] {
-        &self.playlist_previews
-    }
-
-    #[must_use]
-    pub const fn playlist_display(&self) -> PlaylistDisplay {
-        self.config.playlist_display
+    pub fn playlist_cover_candidates(&self, id: PlaylistId) -> &[String] {
+        self.playlist_previews.get(&id).map_or(&[], Vec::as_slice)
     }
 
     // Sample the version before reading so a concurrent commit is retried
@@ -29,28 +57,16 @@ impl App {
         }
         let playlists = self.catalog.playlists()?;
         let previews = load_playlist_previews(&self.catalog, &playlists)?;
-        let selected = self
-            .selected_playlist_id
-            .filter(|id| playlists.iter().any(|p| p.id == *id));
-        let (entries, tracks) = selected.map_or_else(
-            || Ok((Vec::new(), Vec::new())),
-            |id| self.catalog.playlist_detail(id),
-        )?;
-        let selected_entry = self
-            .selected_playlist_row
-            .and_then(|row| self.playlist_entries.get(row));
-        self.selected_playlist_row =
-            selected_entry.and_then(|entry| entries.iter().position(|e| e.id == entry.id));
-        if selected.is_none() {
-            self.playlist_level = PlaylistLevel::Collection;
-        }
-        self.selected_playlist_id = selected;
+        let selection = self.selected_entry_id();
+        let detail = self
+            .selected_playlist_id()
+            .filter(|id| playlists.iter().any(|p| p.id == *id))
+            .map(|id| PlaylistDetail::load(&mut self.catalog, id, selection))
+            .transpose()?;
+        self.playlist_detail = detail;
         self.playlists = playlists;
         self.playlist_previews = previews;
-        self.playlist_entries = entries;
-        self.playlist_tracks = tracks;
         self.playlist_memberships = None;
-        self.pending_playlist_delete = None;
         self.catalog_version = version;
         self.refresh_playlist_queue_source();
         Ok(true)
@@ -67,83 +83,97 @@ impl App {
         }
     }
 
-    pub fn select_playlist(&mut self, playlist_id: PlaylistId) {
-        if self.selected_playlist_id == Some(playlist_id) {
-            return;
+    #[must_use]
+    pub fn selected_playlist_id(&self) -> Option<PlaylistId> {
+        self.playlist_detail.as_ref().map(|detail| detail.id)
+    }
+
+    #[must_use]
+    pub const fn playlist_detail_open(&self) -> bool {
+        self.playlist_detail.is_some()
+    }
+
+    #[must_use]
+    pub fn selected_playlist(&self) -> Option<&Playlist> {
+        let id = self.selected_playlist_id()?;
+        self.playlists.iter().find(|playlist| playlist.id == id)
+    }
+
+    #[must_use]
+    pub fn selected_playlist_tracks(&self) -> &[Track] {
+        self.playlist_detail
+            .as_ref()
+            .map_or(&[], |detail| &detail.tracks)
+    }
+
+    #[must_use]
+    pub fn selected_playlist_row(&self) -> Option<usize> {
+        self.playlist_detail.as_ref()?.selected_row
+    }
+
+    pub fn open_playlist(&mut self, id: PlaylistId) {
+        if self.playlists.iter().any(|playlist| playlist.id == id) {
+            self.load_playlist(id, None);
         }
-        self.selected_playlist_id = Some(playlist_id);
-        self.selected_playlist_row = None;
-        self.pending_playlist_delete = None;
-        self.refresh_selected_playlist();
     }
 
-    pub fn create_playlist(&mut self) {
-        let name = self.playlist_name.trim().to_owned();
-        self.create_named_playlist(&name);
+    pub fn close_playlist_detail(&mut self) {
+        self.playlist_detail = None;
     }
 
-    pub fn create_playlist_quick(&mut self) {
-        let count = self.playlists.len() + 1;
-        let default_name = format!("{} {count}", text(self.language, Key::DefaultPlaylistName));
-        self.create_named_playlist(&default_name);
-    }
-
-    fn create_named_playlist(&mut self, name: &str) {
-        match self.catalog.create_playlist(name) {
+    pub fn create_playlist(&mut self, name: &str) -> bool {
+        match self.catalog.create_playlist(name.trim()) {
             Ok(playlist) => {
-                self.selected_playlist_id = Some(playlist.id);
-                self.playlist_level = PlaylistLevel::Detail;
-                self.playlist_previews.push(PlaylistPreview {
-                    playlist_id: playlist.id,
-                    cover_candidates: Vec::new(),
+                self.playlist_detail = Some(PlaylistDetail {
+                    id: playlist.id,
+                    entries: Vec::new(),
+                    tracks: Vec::new(),
+                    selected_row: None,
+                    pending_delete: None,
                 });
                 self.playlists.push(playlist);
                 self.playlists
                     .sort_by_key(|playlist| playlist.name.to_lowercase());
-                self.playlist_name.clear();
-                self.selected_playlist_row = None;
-                self.refresh_selected_playlist();
+                true
             }
-            Err(error) => self.set_toast(
-                format!(
-                    "{}: {error}",
-                    text(self.language, Key::CreatePlaylistFailed)
-                ),
-                true,
-            ),
+            Err(error) => {
+                self.set_toast(
+                    format!(
+                        "{}: {error}",
+                        text(self.language, Key::CreatePlaylistFailed)
+                    ),
+                    true,
+                );
+                false
+            }
         }
     }
 
     pub fn delete_selected_playlist(&mut self) {
-        let Some(playlist_id) = self.selected_playlist_id else {
+        let Some(detail) = &mut self.playlist_detail else {
             return;
         };
+        let playlist_id = detail.id;
         let now = Instant::now();
-        let confirmed = self
-            .pending_playlist_delete
-            .is_some_and(|(pending, requested_at)| {
-                pending == playlist_id && now.duration_since(requested_at) < Duration::from_secs(4)
-            });
-        if !confirmed {
-            self.pending_playlist_delete = Some((playlist_id, now));
+        if detail
+            .pending_delete
+            .take()
+            .is_none_or(|requested| now.duration_since(requested) >= Duration::from_secs(4))
+        {
+            detail.pending_delete = Some(now);
             self.set_toast(
                 text(self.language, Key::ConfirmDeletePlaylist).to_owned(),
                 true,
             );
             return;
         }
-        self.pending_playlist_delete = None;
         match self.catalog.delete_playlist(playlist_id) {
             Ok(()) => {
                 self.playlist_memberships = None;
                 self.playlists.retain(|playlist| playlist.id != playlist_id);
                 self.refresh_playlist_queue_source();
-                self.playlist_previews
-                    .retain(|preview| preview.playlist_id != playlist_id);
-                self.selected_playlist_id = self.playlists.first().map(|playlist| playlist.id);
-                self.playlist_level = PlaylistLevel::Collection;
-                self.selected_playlist_row = None;
-                self.refresh_selected_playlist();
+                self.playlist_previews.remove(&playlist_id);
+                self.close_playlist_detail();
             }
             Err(error) => self.set_toast(
                 format!(
@@ -155,78 +185,215 @@ impl App {
         }
     }
 
-    pub fn add_current_to_selected_playlist(&mut self) {
-        let Some(track) = self.current_track() else {
-            return;
+    /// Appends one track to the specified playlist, skipping duplicates.
+    ///
+    /// Returns `true` when the track was newly added.
+    pub fn add_track_to_playlist(&mut self, playlist_id: PlaylistId, track_id: TrackId) -> bool {
+        let Some(playlist_name) = self
+            .playlists
+            .iter()
+            .find(|playlist| playlist.id == playlist_id)
+            .map(|playlist| playlist.name.clone())
+        else {
+            return false;
         };
-        let track_id = track.id;
-        self.add_track_to_selected_playlist(track_id);
+        match self.catalog.add_unique(playlist_id, track_id) {
+            Ok(None) => {
+                self.set_toast(
+                    format!(
+                        "{} · {}",
+                        text(self.language, Key::AlreadyInPlaylist),
+                        playlist_name
+                    ),
+                    false,
+                );
+                false
+            }
+            Ok(Some(entry)) => {
+                self.membership_changed(playlist_id, Some(entry.id));
+                self.set_toast(
+                    format!(
+                        "{} · {}",
+                        text(self.language, Key::AddedToPlaylist),
+                        playlist_name
+                    ),
+                    false,
+                );
+                true
+            }
+            Err(error) => {
+                self.set_toast(
+                    format!(
+                        "{}: {error}",
+                        text(self.language, Key::UpdatePlaylistFailed)
+                    ),
+                    true,
+                );
+                false
+            }
+        }
+    }
+
+    /// Returns the cached set of user playlists that currently contain `track_id`.
+    pub fn playlists_containing_track(&mut self, track_id: TrackId) -> &HashSet<PlaylistId> {
+        let needs_load = self
+            .playlist_memberships
+            .as_ref()
+            .is_none_or(|(cached_id, _)| *cached_id != track_id);
+        if needs_load {
+            let set = self
+                .catalog
+                .playlists_containing_track(track_id)
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            return &self.playlist_memberships.insert((track_id, set)).1;
+        }
+        &self
+            .playlist_memberships
+            .get_or_insert_with(|| (track_id, HashSet::new()))
+            .1
+    }
+
+    /// Removes `track_id` from `playlist_id`.
+    ///
+    /// Returns `true` when at least one entry was removed.
+    pub fn remove_track_from_playlist(
+        &mut self,
+        playlist_id: PlaylistId,
+        track_id: TrackId,
+    ) -> bool {
+        let Some(playlist_name) = self
+            .playlists
+            .iter()
+            .find(|playlist| playlist.id == playlist_id)
+            .map(|playlist| playlist.name.clone())
+        else {
+            return false;
+        };
+        match self
+            .catalog
+            .remove_track_from_playlist(playlist_id, track_id)
+        {
+            Ok(removed) if removed > 0 => {
+                self.membership_changed(playlist_id, None);
+                self.set_toast(
+                    format!(
+                        "{} · {}",
+                        text(self.language, Key::RemovedFromPlaylist),
+                        playlist_name
+                    ),
+                    false,
+                );
+                true
+            }
+            Ok(_) => false,
+            Err(error) => {
+                self.set_toast(
+                    format!(
+                        "{}: {error}",
+                        text(self.language, Key::UpdatePlaylistFailed)
+                    ),
+                    true,
+                );
+                false
+            }
+        }
+    }
+
+    /// Toggles membership of `track_id` in `playlist_id`.
+    ///
+    /// Returns `true` if the track is in the playlist after the toggle, or `false` if removed.
+    pub fn toggle_track_in_playlist(&mut self, playlist_id: PlaylistId, track_id: TrackId) -> bool {
+        if self
+            .playlists_containing_track(track_id)
+            .contains(&playlist_id)
+        {
+            self.remove_track_from_playlist(playlist_id, track_id);
+            false
+        } else {
+            self.add_track_to_playlist(playlist_id, track_id)
+        }
+    }
+
+    pub fn add_current_to_selected_playlist(&mut self) {
+        if let (Some(id), Some(track)) = (self.selected_playlist_id(), self.current_track()) {
+            self.add_track_to_playlist(id, track.id);
+        }
+    }
+
+    fn membership_changed(&mut self, id: PlaylistId, added: Option<i64>) {
+        self.playlist_memberships = None;
+        if self.selected_playlist_id() == Some(id) {
+            self.load_playlist(id, added.or_else(|| self.selected_entry_id()));
+        } else {
+            self.refresh_playlist_preview(id);
+        }
+        self.sync_active_playlist_queue(id);
     }
 
     pub fn remove_selected_playlist_entry(&mut self) {
-        let Some(row) = self.selected_playlist_row else {
-            return;
-        };
-        let Some(entry) = self.playlist_entries.get(row).copied() else {
-            return;
-        };
-        match self.catalog.remove_playlist_entry(entry.id) {
-            Ok(()) => {
-                self.playlist_memberships = None;
-                self.refresh_selected_playlist();
-                if let Some(playlist_id) = self.selected_playlist_id {
-                    self.sync_active_playlist_queue(playlist_id);
-                }
-                self.selected_playlist_row = row
-                    .checked_sub(1)
-                    .or_else(|| (!self.playlist_entries.is_empty()).then_some(0));
-            }
-            Err(error) => self.set_toast(
-                format!(
-                    "{}: {error}",
-                    text(self.language, Key::UpdatePlaylistFailed)
-                ),
-                true,
-            ),
-        }
+        self.edit_selected_entry(None);
     }
 
     pub fn move_selected_playlist_entry(&mut self, offset: isize) {
-        let Some(row) = self.selected_playlist_row else {
+        self.edit_selected_entry(Some(offset));
+    }
+
+    fn edit_selected_entry(&mut self, offset: Option<isize>) {
+        let Some(detail) = &self.playlist_detail else {
             return;
         };
-        let Some(entry) = self.playlist_entries.get(row).copied() else {
+        let Some(row) = detail.selected_row else {
             return;
         };
-        let target = row
-            .saturating_add_signed(offset)
-            .min(self.playlist_entries.len() - 1);
-        if target == row {
+        let Some(entry) = detail.entries.get(row) else {
+            return;
+        };
+        let id = detail.id;
+        let target = offset.map(|delta| {
+            row.saturating_add_signed(delta)
+                .min(detail.entries.len() - 1)
+        });
+        if target == Some(row) {
             return;
         }
-        match self.catalog.move_playlist_entry(entry.id, target) {
+        let selection = if target.is_some() {
+            Some(entry.id)
+        } else {
+            // Prefer the previous occurrence, or the next when deleting the first.
+            detail
+                .entries
+                .get(if row == 0 { 1 } else { row - 1 })
+                .map(|e| e.id)
+        };
+        match self.catalog.edit_manual_entry(id, entry.id, target) {
             Ok(()) => {
-                self.refresh_selected_playlist();
-                if let Some(playlist_id) = self.selected_playlist_id {
-                    self.sync_active_playlist_queue(playlist_id);
+                if target.is_none() {
+                    self.playlist_memberships = None;
                 }
-                self.selected_playlist_row = Some(target);
+                self.load_playlist(id, selection);
+                self.sync_active_playlist_queue(id);
             }
-            Err(error) => self.set_toast(
-                format!(
-                    "{}: {error}",
-                    text(self.language, Key::ReorderPlaylistFailed)
-                ),
-                true,
-            ),
+            Err(error) => {
+                let key = if target.is_some() {
+                    Key::ReorderPlaylistFailed
+                } else {
+                    Key::UpdatePlaylistFailed
+                };
+                self.set_toast(format!("{}: {error}", text(self.language, key)), true);
+            }
         }
     }
 
     pub fn play_selected_playlist_row(&mut self, row: usize) {
-        let Some(track) = self.playlist_tracks.get(row) else {
+        let Some(detail) = &mut self.playlist_detail else {
             return;
         };
-        self.selected_playlist_row = Some(row);
+        let Some(track) = detail.tracks.get(row) else {
+            return;
+        };
+        detail.selected_row = Some(row);
         if !track.available {
             self.set_toast(
                 text(self.language, Key::PlaylistItemMissing).to_owned(),
@@ -235,11 +402,9 @@ impl App {
             return;
         }
         let track_id = track.id;
-        let Some(playlist_id) = self.selected_playlist_id else {
-            return;
-        };
-        let entry_id = self.playlist_entries[row].id;
-        let queue = self.playable_items(&self.playlist_entries, &self.playlist_tracks);
+        let playlist_id = detail.id;
+        let entry_id = detail.entries[row].id;
+        let queue = Self::playable_items(&self.track_index, &detail.entries, &detail.tracks);
         let Some(position) = queue.iter().position(|(id, _)| *id == entry_id) else {
             return;
         };
@@ -250,18 +415,17 @@ impl App {
     }
 
     pub fn click_playlist_table_row(&mut self, row: usize) {
-        let Some(track_id) = self.playlist_tracks.get(row).map(|track| track.id) else {
+        let Some(detail) = &mut self.playlist_detail else {
             return;
         };
-        self.selected_playlist_row = Some(row);
-        let Some(playlist_id) = self.selected_playlist_id else {
+        let Some(entry) = detail.entries.get(row) else {
             return;
         };
+        detail.selected_row = Some(row);
         if self.table_activation.register(
             TableActivationTarget::Playlist {
-                playlist_id,
-                row,
-                track_id,
+                playlist_id: detail.id,
+                entry_id: entry.id,
             },
             Instant::now(),
         ) {
@@ -269,29 +433,21 @@ impl App {
         }
     }
 
+    fn selected_entry_id(&self) -> Option<i64> {
+        Some(self.playlist_detail.as_ref()?.selected_entry()?.id)
+    }
+
     pub(crate) fn refresh_selected_playlist(&mut self) {
-        let result: Result<(Vec<PlaylistEntry>, Vec<Track>), CatalogError> =
-            self.selected_playlist_id.map_or_else(
-                || Ok((Vec::new(), Vec::new())),
-                |playlist_id| self.catalog.playlist_detail(playlist_id),
-            );
-        match result {
-            Ok((entries, tracks)) => {
-                if let Some(playlist_id) = self.selected_playlist_id {
-                    let preview =
-                        playlist_preview(playlist_id, &tracks).with_local_cover(&self.catalog);
-                    if let Some(existing) = self
-                        .playlist_previews
-                        .iter_mut()
-                        .find(|candidate| candidate.playlist_id == playlist_id)
-                    {
-                        *existing = preview;
-                    } else {
-                        self.playlist_previews.push(preview);
-                    }
-                }
-                self.playlist_entries = entries;
-                self.playlist_tracks = tracks;
+        if let Some(id) = self.selected_playlist_id() {
+            self.load_playlist(id, self.selected_entry_id());
+        }
+    }
+
+    fn load_playlist(&mut self, id: PlaylistId, selection: Option<i64>) {
+        match PlaylistDetail::load(&mut self.catalog, id, selection) {
+            Ok(detail) => {
+                self.update_preview(id, playlist_preview(&detail.tracks));
+                self.playlist_detail = Some(detail);
             }
             Err(error) => self.set_toast(
                 format!("{}: {error}", text(self.language, Key::ReadPlaylistFailed)),
@@ -300,33 +456,48 @@ impl App {
         }
     }
 
-    pub(crate) fn refresh_playlist_preview(&mut self, playlist_id: PlaylistId) {
-        if let Ok(cover_candidates) = self
+    fn update_preview(&mut self, id: PlaylistId, candidates: Vec<String>) {
+        self.playlist_previews
+            .insert(id, with_local_cover(&self.catalog, id, candidates));
+    }
+
+    fn refresh_playlist_preview(&mut self, playlist_id: PlaylistId) {
+        match self
             .catalog
             .playlist_cover_candidates(playlist_id, COVER_CANDIDATE_LIMIT)
         {
-            let preview = PlaylistPreview {
-                playlist_id,
-                cover_candidates,
-            }
-            .with_local_cover(&self.catalog);
-            if let Some(existing) = self
-                .playlist_previews
-                .iter_mut()
-                .find(|candidate| candidate.playlist_id == playlist_id)
-            {
-                *existing = preview;
-            } else {
-                self.playlist_previews.push(preview);
-            }
+            Ok(candidates) => self.update_preview(playlist_id, candidates),
+            Err(error) => self.set_toast(
+                format!(
+                    "{}: {error}",
+                    text(self.language, Key::ReadPlaylistCoversFailed)
+                ),
+                true,
+            ),
         }
     }
 
-    fn playable_items(&self, entries: &[PlaylistEntry], tracks: &[Track]) -> Vec<(i64, TrackId)> {
+    pub(super) fn playlist_entry_at(&self, row: usize) -> Option<PlaylistEntry> {
+        self.playlist_detail.as_ref()?.entries.get(row).copied()
+    }
+
+    pub(super) fn play_playlist_entry(&mut self, id: i64) {
+        if let Some(detail) = &self.playlist_detail
+            && let Some(row) = detail.entries.iter().position(|entry| entry.id == id)
+        {
+            self.play_selected_playlist_row(row);
+        }
+    }
+
+    fn playable_items(
+        track_index: &HashMap<TrackId, usize>,
+        entries: &[PlaylistEntry],
+        tracks: &[Track],
+    ) -> Vec<(i64, TrackId)> {
         entries
             .iter()
             .zip(tracks)
-            .filter(|(_, track)| track.available && self.track_index.contains_key(&track.id))
+            .filter(|(_, track)| track.available && track_index.contains_key(&track.id))
             .map(|(entry, track)| (entry.id, track.id))
             .collect()
     }
@@ -335,10 +506,12 @@ impl App {
         if self.queue_source != QueueSource::Playlist(playlist_id) {
             return;
         }
-        let items = if self.selected_playlist_id == Some(playlist_id) {
-            self.playable_items(&self.playlist_entries, &self.playlist_tracks)
+        let items = if let Some(detail) = &self.playlist_detail
+            && detail.id == playlist_id
+        {
+            Self::playable_items(&self.track_index, &detail.entries, &detail.tracks)
         } else if let Ok((entries, tracks)) = self.catalog.playlist_detail(playlist_id) {
-            self.playable_items(&entries, &tracks)
+            Self::playable_items(&self.track_index, &entries, &tracks)
         } else {
             return;
         };

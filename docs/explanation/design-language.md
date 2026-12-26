@@ -19,9 +19,12 @@ Wavora avoids structural borders, outlines, and hairline dividers. Boxes do
 not announce themselves with strokes; they separate themselves through
 **deliberate luminance steps** between surfaces:
 
-- The window ground (`canvas`) sits behind the application shell.
-- Primary shell cards (`surface`) — sidebar, main content, player bar, and
-  queue panel — rest directly on `canvas` as rounded tonal blocks.
+- The window ground (`canvas`) separates global navigation from the
+  appearance, settings and window controls. Content and playback share its
+  full width when the queue is closed.
+- Navigation and window controls occupy separate rounded groups on
+  `canvas`. They share the `surface` role with the content, player and
+  queue cards below. Changing pages leaves both groups in place.
 - Flat cards (`surface_card`) group controls within a panel. Settings use
   the same card for the VFX inspector, SFX, Library and System. Cards can
   share a tone with overlays while remaining flat in the page layout.
@@ -61,7 +64,7 @@ than drawn rules:
 
 ### 3. Flat in 2D, Soft Shadows Only Across Z-Axis
 
-Drop shadows are strictly forbidden on resting 2D flow panels (sidebar, main
+Drop shadows are strictly forbidden on resting 2D flow panels (navigation, main
 content, player bar, queue panel, album cards). Those panels sit on the same
 plane and are already separated from `canvas` by clear luminance contrast.
 
