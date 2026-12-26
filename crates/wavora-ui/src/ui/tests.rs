@@ -3866,6 +3866,7 @@ fn lyrics_curtain_covers_window_controls_and_owns_their_input() {
     };
     let window = WindowState {
         decoration: DecorationMode::Client,
+        can_fullscreen: true,
         can_minimize: true,
         can_maximize: true,
         ..WindowState::default()
@@ -3917,6 +3918,9 @@ fn lyrics_curtain_covers_window_controls_and_owns_their_input() {
     release.set_mouse_released(MouseButton::Left, true);
     assert_eq!(render(&mut app, window, &release).1, None);
     assert!(app.lyrics_sheet_open());
+    // The curtain's fullscreen button covers the close target. Drain each
+    // click just as the runner does, leaving the stage unconfirmed.
+    assert_eq!(app.take_stage_fullscreen_request(), Some(true));
     for state in [
         WindowState {
             fullscreen: true,
@@ -3929,6 +3933,30 @@ fn lyrics_curtain_covers_window_controls_and_owns_their_input() {
         assert_eq!(windowed, full);
         render(&mut app, state, &press);
         assert_eq!(render(&mut app, state, &release).1, None);
+        assert_eq!(app.take_stage_fullscreen_request(), Some(true));
+        assert_eq!(app.take_stage_fullscreen_request(), None);
+    }
+    {
+        let restricted = WindowState {
+            can_fullscreen: false,
+            ..window
+        };
+        let x = windowed.x + windowed.w * 0.5;
+        let y = windowed.y + windowed.h * 0.5;
+        press.set_cursor(x, y);
+        release.set_cursor(x, y);
+        for state in [restricted, window] {
+            render(&mut app, state, &idle);
+            render(&mut app, state, &press);
+            render(&mut app, state, &release);
+            assert!(!app.stage_fullscreen());
+            assert_eq!(
+                app.take_stage_fullscreen_request(),
+                state.can_fullscreen.then_some(true)
+            );
+            app.observe_stage_fullscreen(state.can_fullscreen);
+            assert_eq!(app.stage_fullscreen(), state.can_fullscreen);
+        }
     }
     icons.unregister(&mut ui);
 }

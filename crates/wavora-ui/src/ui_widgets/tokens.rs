@@ -61,6 +61,8 @@ pub mod icon {
 
 /// Control heights in logical pixels.
 pub mod control {
+    /// Contrast of the window controls when the compositor deactivates the window.
+    pub const INACTIVE_OPACITY: f32 = 0.72;
     /// Micro pill buttons and inline utility actions.
     pub const XS: f32 = 24.0;
     /// Page tab label and its indicator occupy separate layout rows.

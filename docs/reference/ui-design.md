@@ -67,12 +67,35 @@ Double-click there to toggle maximization when available. The outer
 [Window controls](../../crates/wavora-ui/src/ui/window_chrome.rs) define
 the geometry used for layout and native pointer grabs.
 Fullscreen and native frames disable the group and its gestures.
+Inactive windows dim the controls without changing their hit targets.
+
+On Wayland, the first touch contact can start a native move or resize.
+Right-clicking a draggable area opens the
+compositor window menu when available. A tiled divider can still resize.
+Exclude only constrained sides from resize hit tests and cursors. A corner
+with one constrained side resizes along the remaining axis. Hide the
+lyrics fullscreen button and ignore F11 entry when the compositor omits
+fullscreen support. Preserve the exit action for an active stage.
+
+Use the applied window state for the lyrics stage. F11 and the fullscreen
+button each send one request. Open lyrics only after fullscreen is confirmed.
+If the user collapses a fullscreen stage, wait for the window to leave
+fullscreen before lowering the curtain. An ignored request leaves the page
+unchanged and the same action can be retried immediately. The host reports
+no request ID, so after two seconds a later window-manager change no longer
+opens or collapses lyrics on behalf of that request.
+
+While the compositor reports `suspended`, continue processing playback,
+library and input events on host wakes. Defer artwork uploads, offscreen
+stage rendering and animation requests until the window resumes. Optics
+forces a full repaint on resume even when the window size stays the same.
 
 ### Verify on Wayland
 
 1. Launch on GNOME Wayland or another compositor without
    `zxdg_decoration_manager_v1`. Check the three controls, drag,
    double-click and edge resize. Repeat with windowed lyrics open.
+   On a touchscreen, drag the margin and a resize edge with one finger.
 2. On Tessera, change `window_decorations` under `[ui]` from
    `"borderless"` to `"client-side"` and back with Wavora running.
    Check that the same three controls remain visible in both modes.
@@ -82,6 +105,17 @@ Fullscreen and native frames disable the group and its gestures.
    a 1920 × 1200 output. Check that the close button is visible and
    clickable. Toggle fullscreen and confirm the
    group disappears and returns without displacing the lyrics.
+4. On an xdg-shell v7 compositor, tile the window and check each constrained
+   edge, free divider and corner. Right-click empty header space and then
+   a navigation control. Only the former should request a system menu.
+5. Hide and restore a playing window. Verify uninterrupted audio and a
+   fresh frame with the current playback position on return.
+6. On a touchscreen, use one finger to drag the top margin and resize by
+   a free corner. Cancel the gesture and verify the next mouse click
+   targets the mouse position.
+7. Have the compositor decline fullscreen. Check that F11 preserves the
+   current page and that retrying after the policy changes opens lyrics.
+   Decline an exit as well and check that the stage remains usable.
 
 ## Surface Hierarchy
 

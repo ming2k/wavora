@@ -232,9 +232,9 @@ pub struct App {
     /// Normalized velocity (units/sec) of the Lyrics curtain spring so
     /// mid-flight open/close reversals stay C1-continuous without jumping.
     lyrics_sheet_velocity: f32,
-    /// Whether the window is in fullscreen stage mode (toggled by F11 or the
-    /// stage fullscreen control).
+    /// Confirmed by the window host. Requests never change the layout directly.
     stage_fullscreen: bool,
+    stage_request: Option<visual::StageRequest>,
     /// Whether entering fullscreen automatically opened the Lyrics curtain,
     /// so exiting fullscreen restores the previous page cleanly.
     fullscreen_opened_lyrics: bool,

@@ -461,14 +461,17 @@ pub fn build(
             h: height,
         };
         let fg_offset_y = curtain.sheet_y + curtain.content_parallax_y;
+        let show_fullscreen = window_chrome::can_toggle_fullscreen(window);
         let stage_geometry = |presentation| {
-            StageFloatingChromeGeometry::resolve(
+            let mut geometry = StageFloatingChromeGeometry::resolve(
                 width,
                 height,
                 fg_offset_y,
                 presentation,
                 galleries.current.is_some(),
-            )
+            );
+            geometry.show_fullscreen = show_fullscreen;
+            geometry
         };
         let mut geometry = stage_geometry(presentation);
 

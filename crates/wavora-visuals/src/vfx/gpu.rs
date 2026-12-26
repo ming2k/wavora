@@ -1,5 +1,5 @@
 //! Safe RAII wrapper over Optics GFX's bindless compute pipeline (`OPTICS_GFX_SHADER_ABI = 1`)
-//! and one-shot GPU submission for external VFX packs (ADR-0010).
+//! and ordered GPU submission for external VFX packs (ADR-0010).
 
 #![allow(unsafe_code)]
 
@@ -200,7 +200,11 @@ impl RawGpuStorageBuffer {
 impl Drop for RawGpuStorageBuffer {
     fn drop(&mut self) {
         if self.handle != OPTICS_GFX_BINDLESS_INVALID && !self.device.is_null() {
-            unsafe { sys::optics_gfx_bindless_release(self.device, self.handle) };
+            // The graphics queue may still reference this descriptor after
+            // submission. Retire its slot before dropping the buffer owner.
+            unsafe {
+                sys::optics_gfx_bindless_retire(self.device, self.handle);
+            };
             self.handle = OPTICS_GFX_BINDLESS_INVALID;
         }
         if !self.raw.is_null() {
@@ -291,15 +295,13 @@ impl VfxComputePipeline {
     /// # Errors
     /// Returns a diagnostic string if module or pipeline creation fails.
     pub fn from_spirv(device: &Device, spirv: &[u32]) -> Result<Self, String> {
-        let push_bytes = u32::try_from(std::mem::size_of::<VfxPushConstants>())
-            .map_err(|_| "push constant size overflow".to_owned())?;
         let pipe_desc = sys::optics_gfx_compute_pipeline_desc {
             type_: sys::optics_gfx_struct_type::OPTICS_GFX_TYPE_COMPUTE_PIPELINE_DESC,
             next: ptr::null(),
             spirv: spirv.as_ptr(),
             spirv_word_count: spirv.len(),
             entry_point: c"main".as_ptr(),
-            push_constant_bytes: push_bytes,
+            push_constant_bytes: VfxPushConstants::BYTE_SIZE,
         };
         let mut pipeline = ptr::null_mut();
         let pipe_res = unsafe {
@@ -319,53 +321,71 @@ impl VfxComputePipeline {
         Ok(Self { pipeline })
     }
 
-    fn dispatch(&self, device: &Device, push: &VfxPushConstants) -> Result<(), String> {
-        let group_x = push.width.div_ceil(u32::from(VFX_WORKGROUP_SIZE[0])).max(1);
-        let group_y = push
-            .height
-            .div_ceil(u32::from(VFX_WORKGROUP_SIZE[1]))
-            .max(1);
-        self.dispatch_groups(device, push, group_x, group_y, 1)
-    }
-
-    fn dispatch_particles(&self, device: &Device, push: &VfxPushConstants) -> Result<(), String> {
-        let group_x = push
-            .particle_count
-            .div_ceil(u32::from(VFX_PARTICLE_WORKGROUP_SIZE[0]))
-            .max(1);
-        self.dispatch_groups(device, push, group_x, 1, 1)
-    }
-
-    fn dispatch_groups(
-        &self,
-        device: &Device,
-        push: &VfxPushConstants,
-        group_x: u32,
-        group_y: u32,
-        group_z: u32,
-    ) -> Result<(), String> {
-        let mut cmd: sys::VkCommandBuffer = ptr::null_mut();
-        let begin = unsafe { sys::optics_gfx_oneshot_begin(device.as_raw(), &raw mut cmd) };
-        if begin != sys::optics_gfx_result::OPTICS_GFX_OK || cmd.is_null() {
-            return Err(format!("optics_gfx_oneshot_begin failed ({begin:?})"));
+    fn image(&self, push: VfxPushConstants) -> ComputePass<'_> {
+        ComputePass {
+            pipeline: self,
+            groups: [
+                push.width.div_ceil(u32::from(VFX_WORKGROUP_SIZE[0])).max(1),
+                push.height
+                    .div_ceil(u32::from(VFX_WORKGROUP_SIZE[1]))
+                    .max(1),
+            ],
+            push,
         }
+    }
 
-        let opts = sys::optics_gfx_compute_dispatch_opts {
-            cmd,
-            pipeline: self.pipeline,
-            push_constants: std::ptr::from_ref::<VfxPushConstants>(push).cast::<c_void>(),
-            push_bytes: u32::try_from(std::mem::size_of::<VfxPushConstants>()).unwrap_or(0),
-            group_x,
-            group_y,
-            group_z,
-        };
-        unsafe { sys::optics_gfx_compute_dispatch(&raw const opts) };
+    fn particles(&self, push: VfxPushConstants) -> ComputePass<'_> {
+        ComputePass {
+            pipeline: self,
+            groups: [
+                push.particle_count
+                    .div_ceil(u32::from(VFX_PARTICLE_WORKGROUP_SIZE[0]))
+                    .max(1),
+                1,
+            ],
+            push,
+        }
+    }
+}
 
-        let submit = unsafe { sys::optics_gfx_oneshot_submit_and_end(device.as_raw(), cmd) };
-        if submit != sys::optics_gfx_result::OPTICS_GFX_OK {
-            return Err(format!(
-                "optics_gfx_oneshot_submit_and_end failed ({submit:?})"
-            ));
+/// Own the constants until Optics has recorded all commands. A scene pass
+/// can depend on both a feedback texture and a particle simulation.
+struct ComputePass<'a> {
+    pipeline: &'a VfxComputePipeline,
+    push: VfxPushConstants,
+    groups: [u32; 2],
+}
+
+impl ComputePass<'_> {
+    fn descriptor(&self) -> sys::optics_gfx_compute_dispatch_opts {
+        sys::optics_gfx_compute_dispatch_opts {
+            cmd: ptr::null_mut(),
+            pipeline: self.pipeline.pipeline,
+            push_constants: ptr::from_ref(&self.push).cast(),
+            push_bytes: VfxPushConstants::BYTE_SIZE,
+            group_x: self.groups[0],
+            group_y: self.groups[1],
+            group_z: 1,
+        }
+    }
+
+    fn submit(&self, feedback: Option<&Self>, particles: Option<&Self>) -> Result<(), String> {
+        let output = self.descriptor();
+        // Fill backwards so the final image is always the last dispatch and
+        // missing inputs cost no allocation or dummy dispatch.
+        let mut batch = [output; 3];
+        let mut start = 2;
+        for pass in [particles, feedback].into_iter().flatten() {
+            start -= 1;
+            batch[start] = pass.descriptor();
+        }
+        let batch = &batch[start..];
+        // SAFETY: Every pipeline and push block lives through this call.
+        // Optics copies constants into the command buffer and orders the
+        // batch with uploads and subsequent graphics queue submissions.
+        let result = unsafe { sys::optics_gfx_compute_submit(batch.as_ptr(), batch.len()) };
+        if result != sys::optics_gfx_result::OPTICS_GFX_OK {
+            return Err(format!("optics_gfx_compute_submit failed ({result:?})"));
         }
         Ok(())
     }
@@ -406,8 +426,11 @@ impl PingPongTarget {
             .is_none_or(|img| img.size() != (width, height))
         {
             let usage = sys::optics_gfx_image_usage::OPTICS_GFX_IMAGE_USAGE_COMPUTE_WRITE;
-            self.a = Some(RawGpuImage::create(device, width, height, usage, None)?);
-            self.b = Some(RawGpuImage::create(device, width, height, usage, None)?);
+            // Keep the previous pair intact if either allocation fails.
+            let a = RawGpuImage::create(device, width, height, usage, None)?;
+            let b = RawGpuImage::create(device, width, height, usage, None)?;
+            self.a = Some(a);
+            self.b = Some(b);
             self.flip = false;
             self.prev_valid = false;
         }
@@ -854,7 +877,7 @@ impl VfxGpuState {
 
         if self.main_pipeline.is_some() {
             let mut main_prev_handle = prev_frame_handle;
-            if let Some(buffer_a) = &self.buffer_a_pipeline {
+            let feedback = if let Some(buffer_a) = &self.buffer_a_pipeline {
                 let (curr_buf_a, buf_a_prev_handle) =
                     self.buffer_a.current_and_prev(fallback, "buffer_a")?;
                 let buf_a_push = VfxPushConstants {
@@ -878,39 +901,45 @@ impl VfxGpuState {
                     track_info_handle,
                     pass_scale: uniforms.i_resolution[3],
                 };
-                buffer_a.dispatch(device, &buf_a_push)?;
                 main_prev_handle = curr_buf_a.sampled_handle();
-                self.buffer_a.advance();
-            }
-
-            let (p_buf, a_buf, p_count) = if let Some(particles) = &mut self.primary_particles {
-                let (pb, ab, pc) = particles.ensure_accum(device, width, height)?;
-                let p_push = VfxPushConstants {
-                    out_handle: curr_target.storage_handle(),
-                    sampler_handle,
-                    uniforms_handle: self.uniforms_image.sampled_handle(),
-                    audio_handle: self.audio_image.sampled_handle(),
-                    cover_handle,
-                    prev_frame_handle: main_prev_handle,
-                    backdrop_handle: fallback,
-                    lyric_prev_handle,
-                    lyric_curr_handle,
-                    lyric_next_handle,
-                    width,
-                    height,
-                    flags: track_info_flag,
-                    particle_buf_handle: pb,
-                    accum_buf_handle: ab,
-                    particle_count: pc,
-                    lyric_cue_gen,
-                    track_info_handle,
-                    pass_scale: uniforms.i_resolution[3],
-                };
-                particles.pipeline.dispatch_particles(device, &p_push)?;
-                (pb, ab, pc)
+                Some(buffer_a.image(buf_a_push))
             } else {
-                (OPTICS_GFX_BINDLESS_INVALID, OPTICS_GFX_BINDLESS_INVALID, 0)
+                None
             };
+
+            let (p_buf, a_buf, p_count, simulation) =
+                if let Some(particles) = &mut self.primary_particles {
+                    let (pb, ab, pc) = particles.ensure_accum(device, width, height)?;
+                    let p_push = VfxPushConstants {
+                        out_handle: curr_target.storage_handle(),
+                        sampler_handle,
+                        uniforms_handle: self.uniforms_image.sampled_handle(),
+                        audio_handle: self.audio_image.sampled_handle(),
+                        cover_handle,
+                        prev_frame_handle: main_prev_handle,
+                        backdrop_handle: fallback,
+                        lyric_prev_handle,
+                        lyric_curr_handle,
+                        lyric_next_handle,
+                        width,
+                        height,
+                        flags: track_info_flag,
+                        particle_buf_handle: pb,
+                        accum_buf_handle: ab,
+                        particle_count: pc,
+                        lyric_cue_gen,
+                        track_info_handle,
+                        pass_scale: uniforms.i_resolution[3],
+                    };
+                    (pb, ab, pc, Some(particles.pipeline.particles(p_push)))
+                } else {
+                    (
+                        OPTICS_GFX_BINDLESS_INVALID,
+                        OPTICS_GFX_BINDLESS_INVALID,
+                        0,
+                        None,
+                    )
+                };
 
             if let Some(main) = &self.main_pipeline {
                 let push = VfxPushConstants {
@@ -934,7 +963,11 @@ impl VfxGpuState {
                     track_info_handle,
                     pass_scale: uniforms.i_resolution[3],
                 };
-                main.dispatch(device, &push)?;
+                main.image(push)
+                    .submit(feedback.as_ref(), simulation.as_ref())?;
+                if feedback.is_some() {
+                    self.buffer_a.advance();
+                }
                 backdrop_handle = curr_target.sampled_handle();
                 final_image = Some(curr_target.as_raw());
                 self.output.advance();
@@ -957,34 +990,39 @@ impl VfxGpuState {
                 0
             }) | track_info_flag;
 
-            let (p_buf, a_buf, p_count) = if let Some(particles) = &mut self.lyrics_particles {
-                let (pb, ab, pc) = particles.ensure_accum(device, l_width, l_height)?;
-                let p_push = VfxPushConstants {
-                    out_handle: curr_ov.storage_handle(),
-                    sampler_handle,
-                    uniforms_handle: self.uniforms_image.sampled_handle(),
-                    audio_handle: self.audio_image.sampled_handle(),
-                    cover_handle,
-                    prev_frame_handle: ov_prev_handle,
-                    backdrop_handle,
-                    lyric_prev_handle,
-                    lyric_curr_handle,
-                    lyric_next_handle,
-                    width: l_width,
-                    height: l_height,
-                    flags,
-                    particle_buf_handle: pb,
-                    accum_buf_handle: ab,
-                    particle_count: pc,
-                    lyric_cue_gen,
-                    track_info_handle,
-                    pass_scale: lyrics_uniforms.i_resolution[3],
+            let (p_buf, a_buf, p_count, simulation) =
+                if let Some(particles) = &mut self.lyrics_particles {
+                    let (pb, ab, pc) = particles.ensure_accum(device, l_width, l_height)?;
+                    let p_push = VfxPushConstants {
+                        out_handle: curr_ov.storage_handle(),
+                        sampler_handle,
+                        uniforms_handle: self.uniforms_image.sampled_handle(),
+                        audio_handle: self.audio_image.sampled_handle(),
+                        cover_handle,
+                        prev_frame_handle: ov_prev_handle,
+                        backdrop_handle,
+                        lyric_prev_handle,
+                        lyric_curr_handle,
+                        lyric_next_handle,
+                        width: l_width,
+                        height: l_height,
+                        flags,
+                        particle_buf_handle: pb,
+                        accum_buf_handle: ab,
+                        particle_count: pc,
+                        lyric_cue_gen,
+                        track_info_handle,
+                        pass_scale: lyrics_uniforms.i_resolution[3],
+                    };
+                    (pb, ab, pc, Some(particles.pipeline.particles(p_push)))
+                } else {
+                    (
+                        OPTICS_GFX_BINDLESS_INVALID,
+                        OPTICS_GFX_BINDLESS_INVALID,
+                        0,
+                        None,
+                    )
                 };
-                particles.pipeline.dispatch_particles(device, &p_push)?;
-                (pb, ab, pc)
-            } else {
-                (OPTICS_GFX_BINDLESS_INVALID, OPTICS_GFX_BINDLESS_INVALID, 0)
-            };
 
             if let Some(lyrics_pipe) = &self.lyrics_pipeline {
                 let push = VfxPushConstants {
@@ -1008,7 +1046,7 @@ impl VfxGpuState {
                     track_info_handle,
                     pass_scale: lyrics_uniforms.i_resolution[3],
                 };
-                lyrics_pipe.dispatch(device, &push)?;
+                lyrics_pipe.image(push).submit(None, simulation.as_ref())?;
                 final_image = Some(curr_ov.as_raw());
                 self.overlay.advance();
             }
@@ -1103,7 +1141,7 @@ impl VfxGpuState {
         let Some(overlay_pipe) = &self.overlay_pipeline else {
             return Err("no active VFX overlay compute pipeline".to_owned());
         };
-        overlay_pipe.dispatch(device, &push)?;
+        overlay_pipe.image(push).submit(None, None)?;
         let out = curr_post.as_raw();
         self.post.advance();
         Ok(out)
@@ -1149,6 +1187,89 @@ impl VfxGpuState {
     ) -> Result<(), String> {
         self.post.ensure(device, width, height)
     }
+}
+
+#[test]
+fn compute_batches_survive_resize_and_pack_replacement() {
+    use crate::vfx::{compile_vfx_particle_wgsl, compile_vfx_wgsl};
+
+    let device = match Device::new(true, &[], &[], 0) {
+        Ok(device) => device,
+        Err(error) => {
+            assert!(
+                std::env::var("OPTICS_TEST_REQUIRE_GPU").as_deref() != Ok("1"),
+                "required GPU unavailable: {error:?}"
+            );
+            eprintln!("skipping VFX compute test without GPU: {error:?}");
+            return;
+        }
+    };
+    let image = compile_vfx_wgsl(
+        r"fn main_image(px: vec2<f32>) -> vec4<f32> {
+            let uv = px / i_resolution().xy;
+            let p = sample_particles_and_decay(px, 0.85);
+            return sample_prev_frame(uv) + sample_backdrop(uv) + vec4<f32>(p, 1.0);
+        }",
+        None,
+    )
+    .unwrap();
+    let sim = compile_vfx_particle_wgsl(
+        r"fn main_particle(id: u32) {
+            var particle = particle_load(id);
+            particle.pos_age.x += 0.1;
+            particle_store(id, particle);
+            splat_particle_disc(vec2<f32>(8.0), 1.0, vec3<f32>(0.125));
+        }",
+        None,
+    )
+    .unwrap();
+    let mut gpu = VfxGpuState::new(&device).unwrap();
+    let mut audio = [0_u8; (VFX_AUDIO_TEX_WIDTH * VFX_AUDIO_TEX_HEIGHT * 4) as usize];
+    let mut uniforms = VfxUniforms::default();
+    let lyrics = VfxUniforms::default();
+    // Exercise both attachment points for particles. Odd sizes and 65
+    // particles also exercise partially populated workgroups.
+    for with_lyrics in [false, true] {
+        gpu.set_pack_pipelines(
+            &device,
+            "test",
+            &image.spirv,
+            Some(&image.spirv),
+            with_lyrics.then_some(&image.spirv),
+            Some(&image.spirv),
+            Some((&sim.spirv, 65)),
+            with_lyrics,
+        )
+        .unwrap();
+        for i in 0..16_u8 {
+            let size = 17 + u32::from(i / 4);
+            audio[0] = i;
+            uniforms.i_time[0] = f32::from(i);
+            let output = gpu
+                .render_frame(
+                    &device,
+                    (size, 19),
+                    (size * 2, 39),
+                    &uniforms,
+                    &lyrics,
+                    None,
+                    &audio,
+                    None,
+                    u32::from(i),
+                )
+                .unwrap();
+            // An overlay failure quietly falls back to the scene. Require
+            // the newly rendered post target, including after each resize.
+            let expected = if i % 2 == 0 { &gpu.post.b } else { &gpu.post.a };
+            assert_eq!(output, expected.as_ref().unwrap().as_raw());
+            assert_eq!(gpu.buffer_a.flip, gpu.output.flip);
+            assert_eq!(gpu.overlay.prev_valid, with_lyrics);
+            if i % 4 == 2 {
+                gpu.reset_particles(&device);
+            }
+        }
+    }
+    gpu.clear_pack_pipelines();
 }
 
 /// Migrates existing keyed resources across `{0=prev, 1=curr, 2=next}` slots

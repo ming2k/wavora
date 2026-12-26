@@ -107,8 +107,8 @@ cargo check -p wavora
 ## Promoting an Optics Release
 
 Land and tag Optics first. In an unpatched checkout containing the Wavora
-changes, set all four wrapper tags in `Cargo.toml` to the same release and
-retain `features = ["static"]`. If the new code requires newer native APIs,
+changes, set `optics-build` and all four wrappers in `Cargo.toml` to the same
+release. Keep `features = ["static"]` on the wrappers. If the new code requires newer native APIs,
 update `MINIMUM_LINKED_OPTICS` in `wavora-ui/src/runner.rs`. The pin tests
 compare both the manifest and the resolved packages against this floor.
 

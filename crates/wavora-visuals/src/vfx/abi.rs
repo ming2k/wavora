@@ -189,7 +189,12 @@ pub struct VfxPushConstants {
     pub pass_scale: f32,
 }
 
-const _: () = assert!(std::mem::size_of::<VfxPushConstants>() == 76);
+impl VfxPushConstants {
+    pub(super) const BYTE_SIZE: u32 = 76;
+}
+
+const _: () =
+    assert!(std::mem::size_of::<VfxPushConstants>() == VfxPushConstants::BYTE_SIZE as usize);
 const _: () = assert!(
     std::mem::size_of::<VfxPushConstants>()
         <= optics_gfx::sys::OPTICS_GFX_SHADER_PUSH_CONSTANT_BYTES as usize

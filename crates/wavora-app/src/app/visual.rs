@@ -3,6 +3,19 @@
 
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(super) enum StageRequest {
+    Enter,
+    Exit,
+    Collapse,
+    AwaitingEnter(Instant),
+    AwaitingCollapse(Instant),
+}
+
+// A compositor can ignore a request without reporting a state change.
+// Limit how long a later, unrelated fullscreen transition can open lyrics.
+const STAGE_REQUEST_LIFETIME: Duration = Duration::from_secs(2);
+
 impl App {
     /// Persisted external GPU VFX configuration (ADR-0010 / ADR-0011).
     #[must_use]
@@ -79,9 +92,11 @@ impl App {
     /// lands back in library/browse views stuck in fullscreen.
     pub fn close_lyrics_sheet(&mut self) {
         if self.stage_fullscreen {
-            self.stage_fullscreen = false;
-            self.fullscreen_opened_lyrics = false;
-            self.fullscreen_chrome_opacity = 1.0;
+            self.stage_request = Some(StageRequest::Collapse);
+            return;
+        }
+        if self.entering_stage() {
+            self.exit_stage_fullscreen();
         }
         if self.lyrics_sheet_open {
             if !self.lyrics_sheet_animating() {
@@ -141,33 +156,86 @@ impl App {
         }
     }
 
-    /// Enters fullscreen stage mode. If the Lyrics curtain is not already open,
-    /// opens it automatically and remembers to restore the previous page on exit.
+    fn entering_stage(&self) -> bool {
+        matches!(
+            self.stage_request,
+            Some(StageRequest::Enter | StageRequest::AwaitingEnter(_))
+        )
+    }
+
+    /// Request the fullscreen stage without changing the current page.
     pub fn enter_stage_fullscreen(&mut self) {
         if self.stage_fullscreen {
             self.note_fullscreen_activity();
             return;
         }
-        self.fullscreen_opened_lyrics = !self.lyrics_sheet_open;
-        if !self.lyrics_sheet_open {
-            self.open_lyrics_sheet();
-        }
-        self.stage_fullscreen = true;
-        self.fullscreen_last_activity = Instant::now();
-        self.fullscreen_chrome_opacity = 1.0;
-        self.request_animation_frame();
+        self.stage_request = Some(StageRequest::Enter);
     }
 
-    /// Leaves fullscreen stage mode. If entering fullscreen had automatically
-    /// opened the Lyrics curtain, closes it to restore the underlying page;
-    /// otherwise stays on the Lyrics curtain.
+    /// Request a windowed stage or cancel an outstanding entry.
     pub fn exit_stage_fullscreen(&mut self) {
+        if self.stage_fullscreen
+            || matches!(self.stage_request, Some(StageRequest::AwaitingEnter(_)))
+        {
+            self.stage_request = Some(StageRequest::Exit);
+        } else if matches!(self.stage_request, Some(StageRequest::Enter)) {
+            // An entry cancelled in the same input batch never reached the host.
+            self.stage_request = None;
+        }
+    }
+
+    /// Drain one host command per user action. An ignored request is safe to
+    /// retry immediately because toggles use the confirmed state.
+    pub fn take_stage_fullscreen_request(&mut self) -> Option<bool> {
+        let request = self.stage_request?;
+        self.stage_request = match request {
+            StageRequest::Enter => Some(StageRequest::AwaitingEnter(Instant::now())),
+            StageRequest::Collapse => Some(StageRequest::AwaitingCollapse(Instant::now())),
+            StageRequest::Exit => None,
+            StageRequest::AwaitingEnter(_) | StageRequest::AwaitingCollapse(_) => return None,
+        };
+        // A host already in the target state may not schedule a repaint.
+        self.request_animation_frame();
+        Some(matches!(request, StageRequest::Enter))
+    }
+
+    /// Observe the applied window state before handling new input. The
+    /// compositor may grant, ignore or reverse a request without a resize.
+    pub fn observe_stage_fullscreen(&mut self, fullscreen: bool) {
+        self.observe_stage_fullscreen_at(fullscreen, Instant::now());
+    }
+
+    pub(super) fn observe_stage_fullscreen_at(&mut self, fullscreen: bool, now: Instant) {
+        if let Some(StageRequest::AwaitingEnter(sent) | StageRequest::AwaitingCollapse(sent)) =
+            self.stage_request
+            && now.saturating_duration_since(sent) >= STAGE_REQUEST_LIFETIME
+        {
+            self.stage_request = None;
+        }
+        if fullscreen {
+            if !matches!(self.stage_request, Some(StageRequest::AwaitingEnter(_))) {
+                // A window-manager shortcut must not open the lyrics sheet.
+                return;
+            }
+            self.stage_request = None;
+            self.fullscreen_opened_lyrics = !self.lyrics_sheet_open;
+            self.open_lyrics_sheet();
+            self.stage_fullscreen = true;
+            self.fullscreen_last_activity = now;
+            self.fullscreen_chrome_opacity = 1.0;
+            self.request_animation_frame();
+            return;
+        }
         if !self.stage_fullscreen {
             return;
         }
+        let collapse = matches!(
+            self.stage_request.take(),
+            Some(StageRequest::AwaitingCollapse(_))
+        );
         self.stage_fullscreen = false;
         self.fullscreen_chrome_opacity = 1.0;
-        if std::mem::take(&mut self.fullscreen_opened_lyrics) && self.lyrics_sheet_open {
+        if std::mem::take(&mut self.fullscreen_opened_lyrics) || collapse {
             self.close_lyrics_sheet();
         }
         self.request_animation_frame();
@@ -195,7 +263,7 @@ impl App {
     /// (layered stack), then closes the Lyrics curtain (preserving the
     /// underlying page), otherwise leaves the Visual Stage.
     pub fn leave_visual_stage(&mut self) {
-        if self.stage_fullscreen {
+        if self.stage_fullscreen || self.entering_stage() {
             self.exit_stage_fullscreen();
             return;
         }

@@ -32,20 +32,25 @@ dependencies:
 | Extension | Track | Notes |
 |---|---|---|
 | `.wgsl` | Built-in source language | Compiled and validated in-process via `naga` with automatic Wavora prelude/epilogue wrapping and `blake3` SPIR-V disk caching. |
-| `.spv` | Universal SPIR-V bytecode | Produced by any frontend (Slang, HLSL, GLSL, Rust-GPU, WGSL, etc.) targeting `abi = 1`. Validated in-process against the Optics bindless compute ABI (`GLCompute` entry `main`, workgroup `[8, 8, 1]`, `set = 0` bindings `0..=3`, push constants `<= 72` bytes). |
+| `.spv` | Universal SPIR-V bytecode | Produced by any frontend (Slang, HLSL, GLSL, Rust-GPU, WGSL, etc.) targeting `abi = 1`. Validated in-process against the Optics bindless compute ABI (`GLCompute` entry `main`, workgroup `[8, 8, 1]` for images or `[64, 1, 1]` for particles, `set = 0` bindings `0..=3`, push constants `<= 76` bytes). |
 
 ### Universal SPIR-V ABI v1 contract (Slang / HLSL / GLSL / Rust-GPU)
 
 Any precompiled `.spv` compute shader targeting `abi = 1` must satisfy:
 
-- **Stage & entry point**: `GLCompute`, entry point named `main`, `LocalSize` / `LocalSizeId` = `(8, 8, 1)`.
+- **Stage & entry point**: `GLCompute`, entry point named `main`, `LocalSize` / `LocalSizeId` = `(8, 8, 1)` for image passes or `(64, 1, 1)` for particle simulation.
+- Runtime-sized descriptor arrays require `OpCapability RuntimeDescriptorArray`.
+  Modules targeting SPIR-V before 1.5 also need `SPV_EXT_descriptor_indexing`.
+  A runtime-sized data array inside a storage buffer is independent of this rule.
 - **Descriptor set `0` (Optics bindless heap)**:
   - `binding = 0`: `Texture2D<float4>[]` — sampled 2D float texture array (`VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE`).
   - `binding = 1`: `RWTexture2D<float4>[]` (`rgba8`) — storage 2D image array (`VK_DESCRIPTOR_TYPE_STORAGE_IMAGE`).
   - `binding = 2`: `SamplerState[]` — sampler array (`VK_DESCRIPTOR_TYPE_SAMPLER`).
   - `binding = 3`: `RWStructuredBuffer<uint>[]` — storage buffer array (`VK_DESCRIPTOR_TYPE_STORAGE_BUFFER`) used by optional `[particles]` pools and HDR atomic splat accumulators.
-- **Push constants (`<= 72` bytes, 18 × `uint32_t`)**:
-  `out_handle`, `sampler_handle`, `uniforms_handle`, `audio_handle`, `cover_handle`, `prev_frame_handle`, `backdrop_handle`, `lyric_prev_handle`, `lyric_curr_handle`, `lyric_next_handle`, `width`, `height`, `flags`, `particle_buf_handle`, `accum_buf_handle`, `particle_count`, `lyric_cue_gen`, `track_info_handle`.
+- **Push constants (`<= 76` bytes, 18 × `uint32_t` followed by one `float`)**:
+  `out_handle`, `sampler_handle`, `uniforms_handle`, `audio_handle`, `cover_handle`, `prev_frame_handle`, `backdrop_handle`, `lyric_prev_handle`, `lyric_curr_handle`, `lyric_next_handle`, `width`, `height`, `flags`, `particle_buf_handle`, `accum_buf_handle`, `particle_count`, `lyric_cue_gen`, `track_info_handle`, `pass_scale`.
+  The final float at byte offset 72 supplies `i_resolution().w` for each pass.
+  It carries the render scale for the scene and the display scale for lyrics and overlays.
   Mask every bindless handle with `handle & 0x0fffffffu` before indexing `set = 0`.
   `flags` bit `0` (`1u`) indicates a valid `backdrop_handle`; bit `1` (`2u`) indicates a resident `track_info_handle`.
 - **Uniform texture (`uniforms_handle`)**: `60 × 1` `RGBA8_UNORM` texture storing 15 `vec4<f32>` rows (`i_resolution`, `i_time`, `i_loudness`, `i_loudness_smooth`, `i_bands`, `i_pitch`, `i_accent`, `i_secondary`, `i_lyric_timing`, `i_lyric_flags`, `i_lyric_aspect`, `i_params0`, `i_params1`, `i_pointer`, `i_pointer_click`) as exact IEEE-754 little-endian `f32` bits packed into each pixel's 4 bytes (`pack4x8unorm` → `bitcast<f32>`).
@@ -64,6 +69,7 @@ struct VfxPushConstants {
     uint width, height, flags;
     uint particle_buf_handle, accum_buf_handle, particle_count, lyric_cue_gen;
     uint track_info_handle;
+    float pass_scale;
 };
 
 [[vk::push_constant]] ConstantBuffer<VfxPushConstants> vfx_pc;
@@ -94,6 +100,13 @@ Each pack is a self-contained visual experience placed directly under
 | `lyrics_pass` | Optional Pass 2 (`HiDPI`) | GPU 3D / particle lyrics sampling Pass 1 via `sample_backdrop(uv)` and `iLyric*` |
 | `overlay_pass` | Optional Pass 3 (`HiDPI`) | Full-scene foreground/post-process sampling Pass 1+2 + native UI via `sample_backdrop(uv)` |
 | `[particles]` | Optional 1D compute pass | Persistent GPU particle pool (`binding = 3`) with HDR atomic splat accumulator |
+
+On Linux, Wavora queues the feedback pass, particle
+simulation and their consuming image pass in dependency order. A lyrics
+pass owns its particle simulation when present. The overlay queues after
+the scene. Optics limits outstanding compute batches to eight and defers
+descriptor reuse until the GPU finishes. Wavora advances the feedback
+targets only after a successful submission.
 
 For duplicate IDs, the development directory `WAVORA_VFX_DIR` takes precedence
 over user packs, which take precedence over packs in explicitly configured
@@ -137,9 +150,12 @@ Packs may also declare per-pack defaults under `[conditioning]` in `manifest.tom
 
 Wavora caches compiled WGSL SPIR-V under `$XDG_CACHE_HOME/wavora/vfx-spirv`
 and crash-sentinel state under `$XDG_STATE_HOME/wavora/`.
+Compiler ABI version 8 targets SPIR-V 1.3 and invalidates older WGSL
+cache entries. The loader checks the ABI of cached modules and rebuilds
+invalid entries from WGSL. It rejects incompatible precompiled packs.
 
 - **Crash quarantine**: If startup detects an interrupted pack activation
-  (fewer than 3 presented frames), Wavora quarantines the recorded pack ID,
+  (fewer than three successfully submitted frames), Wavora quarantines the recorded pack ID,
   falls back to **Chroma Wave**, and shows a localized startup toast.
   Quarantined packs are marked in the effect picker and can be recovered
   in-app with **Clear quarantine & retry** (or automatically cleared by

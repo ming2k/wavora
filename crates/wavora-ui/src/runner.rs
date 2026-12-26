@@ -71,14 +71,14 @@ pub enum UiError {
     #[error(transparent)]
     App(#[from] AppError),
     #[error(
-        "the linked {library} is {found}, but this build needs Optics {}.{}.{} or newer. \
+        "the linked {library} is {found}, but this build needs Optics {}.{}.{}. \
          Rebuild the native libraries from the same source as the Rust bindings, then check \
          `pkg-config --modversion optics-window optics-ui optics-gfx`",
-        MINIMUM_LINKED_OPTICS.0,
-        MINIMUM_LINKED_OPTICS.1,
-        MINIMUM_LINKED_OPTICS.2
+        BINDING_VERSION.0,
+        BINDING_VERSION.1,
+        BINDING_VERSION.2
     )]
-    OpticsTooOld {
+    OpticsVersionMismatch {
         library: &'static str,
         found: String,
     },
@@ -88,39 +88,71 @@ pub enum UiError {
     Window(#[from] optics_app::RunError),
 }
 
-/// The native window state and interactive resize APIs require the matching Optics build.
-pub const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 125);
+/// Require Wayland touch grabs, frame hints and queued compute submissions.
+pub const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 128);
 
-/// Refuses to start on an Optics older than [`MINIMUM_LINKED_OPTICS`].
+// A pre-1.0 patch release may change C descriptor layouts. The dependency
+// floor controls the release pin. The selected headers control the binary ABI.
+const BINDING_VERSION: (u32, u32, u32) = (
+    optics_window::sys::OPTICS_WINDOW_VERSION_MAJOR,
+    optics_window::sys::OPTICS_WINDOW_VERSION_MINOR,
+    optics_window::sys::OPTICS_WINDOW_VERSION_PATCH,
+);
+
+const fn packed_version((major, minor, patch): (u32, u32, u32)) -> u32 {
+    (major << 16) | (minor << 8) | patch
+}
+
+const BINDING_ABI: u32 = packed_version(BINDING_VERSION);
+const _: () = {
+    assert!(BINDING_ABI >= packed_version(MINIMUM_LINKED_OPTICS));
+    assert!(
+        BINDING_ABI
+            == packed_version((
+                optics_ui::sys::OPTICS_UI_VERSION_MAJOR,
+                optics_ui::sys::OPTICS_UI_VERSION_MINOR,
+                optics_ui::sys::OPTICS_UI_VERSION_PATCH,
+            ))
+    );
+    assert!(
+        BINDING_ABI
+            == packed_version((
+                optics_gfx::sys::OPTICS_GFX_VERSION_MAJOR,
+                optics_gfx::sys::OPTICS_GFX_VERSION_MINOR,
+                optics_gfx::sys::OPTICS_GFX_VERSION_PATCH,
+            ))
+    );
+};
+
+fn check_library(library: &'static str, number: u32, version: &str) -> Result<(), UiError> {
+    if number != BINDING_ABI {
+        return Err(UiError::OpticsVersionMismatch {
+            library,
+            found: version.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 fn require_supported_optics() -> Result<(), UiError> {
-    let (major, minor, patch) = MINIMUM_LINKED_OPTICS;
-    for (library, ok, version) in [
+    for (library, number, version) in [
         (
             "liboptics_window",
-            optics_window::version_check(major, minor, patch),
+            optics_window::version_number(),
             optics_window::version(),
         ),
         (
             "liboptics_ui",
-            optics_ui::version_check(
-                i32::try_from(major).unwrap_or(i32::MAX),
-                i32::try_from(minor).unwrap_or(i32::MAX),
-                i32::try_from(patch).unwrap_or(i32::MAX),
-            ),
+            optics_ui::version_number(),
             optics_ui::version(),
         ),
         (
             "liboptics_gfx",
-            optics_gfx::version_check(major, minor, patch),
+            optics_gfx::version_number(),
             optics_gfx::version(),
         ),
     ] {
-        if !ok {
-            return Err(UiError::OpticsTooOld {
-                library,
-                found: version.to_owned(),
-            });
-        }
+        check_library(library, number, version)?;
     }
     Ok(())
 }
@@ -194,8 +226,8 @@ fn partition_cli_paths(
 ///
 /// # Errors
 ///
-/// Returns [`UiError::OpticsTooOld`] when the linked Optics libraries are older
-/// than [`MINIMUM_LINKED_OPTICS`], and otherwise when configuration storage,
+/// Returns [`UiError::OpticsVersionMismatch`] when the linked Optics libraries do not
+/// match the build headers, and otherwise when configuration storage,
 /// worker creation, or the platform window/event loop cannot be initialized.
 pub fn run() -> Result<(), UiError> {
     require_supported_optics()?;
@@ -236,7 +268,6 @@ pub fn run() -> Result<(), UiError> {
     // desktop scheme so `Application::prefers_dark` stays live for the
     // "System" appearance.
     let mut applied_language = app.language;
-    let mut applied_fullscreen = false;
     let window = Config::new(text(applied_language, Key::WindowTitle))?
         .app_id(wavora_domain::APP_ID)?
         .size(1380, 860)
@@ -348,10 +379,8 @@ pub fn run() -> Result<(), UiError> {
             let (width, height) = input.display_size();
             let window = optics_window::window_state();
             let window_changed = previous_window != window;
-            if previous_window.fullscreen && !window.fullscreen && applied_fullscreen {
-                app.exit_stage_fullscreen();
-                applied_fullscreen = false;
-            }
+            app.observe_stage_fullscreen(window.fullscreen);
+            let can_toggle_fullscreen = crate::ui::window_chrome::can_toggle_fullscreen(window);
             previous_window = window;
             let cursor = crate::ui::window_chrome::cursor(window, (width, height), input.cursor());
             if edge_cursor != cursor {
@@ -408,7 +437,7 @@ pub fn run() -> Result<(), UiError> {
                     if event.repeat {
                         continue;
                     }
-                    if event.key == key::F11 {
+                    if event.key == key::F11 && can_toggle_fullscreen {
                         crate::ui::kit::clear_focus(frame);
                         app.toggle_stage_fullscreen();
                     } else if event.key == key::ESCAPE {
@@ -426,6 +455,7 @@ pub fn run() -> Result<(), UiError> {
                 for event in input.pressed_keys() {
                     if !event.repeat
                         && let Some(action) = shortcut_action(event.key)
+                        && (action != ShortcutAction::ToggleFullscreen || can_toggle_fullscreen)
                     {
                         app.handle_action(action);
                     }
@@ -436,7 +466,11 @@ pub fn run() -> Result<(), UiError> {
             crate::ui::style::set_system_prefers_dark(Application::prefers_dark());
             let is_lyrics_settled = app.lyrics_sheet_settled_open();
             let optics = build_device.borrow();
-            let optics = optics.as_ref();
+            // Drain audio, library and input events even when occluded. Keep
+            // the widget tree live, but defer texture uploads and offscreen
+            // stage passes until the compositor resumes presentation.
+            let suspended = window.suspended;
+            let optics = optics.as_ref().filter(|_| !suspended);
             // One shared 4 ms synchronous CAS budget across every gallery this
             // frame so cached local covers appear on Frame 1 without ever
             // exceeding the frame budget even when multiple surfaces open at once.
@@ -509,7 +543,7 @@ pub fn run() -> Result<(), UiError> {
                         albums: &build_album_artwork,
                         device: optics,
                     },
-                    Some(crate::ui::StageHost {
+                    (!suspended).then_some(crate::ui::StageHost {
                         renderer: &mut renderer,
                         device: optics,
                         visuals: &build_visuals,
@@ -528,9 +562,8 @@ pub fn run() -> Result<(), UiError> {
                 frame.set_language(Some(applied_language.bcp47()));
                 optics_window::set_title(text(applied_language, Key::WindowTitle));
             }
-            if app.stage_fullscreen() != applied_fullscreen {
-                applied_fullscreen = app.stage_fullscreen();
-                if applied_fullscreen {
+            if let Some(fullscreen) = app.take_stage_fullscreen_request() {
+                if fullscreen {
                     optics_window::window_fullscreen();
                 } else {
                     optics_window::window_windowed();
@@ -567,7 +600,7 @@ pub fn run() -> Result<(), UiError> {
             let ui_animating = crate::ui::take_ui_animations_pending();
             let ui_frame_dirty = crate::ui::take_ui_frame_dirty();
             let streaming = app.animation_pending() || frame.anim_pending() || ui_animating;
-            if streaming {
+            if streaming && !suspended {
                 Application::request_frame();
             }
             let decision = app.presentation_decision(
@@ -597,7 +630,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn linked_optics_libraries_satisfy_minimum_floor() {
+    fn linked_optics_libraries_match_the_bindings() {
         assert!(require_supported_optics().is_ok());
         assert!(!optics_window::version_check(1, 0, 0));
         assert!(!optics_ui::version_check(1, 0, 0));
@@ -605,18 +638,31 @@ mod tests {
     }
 
     #[test]
-    fn the_refusal_names_the_library_and_the_floor() {
-        let message = UiError::OpticsTooOld {
+    fn mismatched_native_libraries_are_rejected_in_both_directions() {
+        for number in [BINDING_ABI - 1, BINDING_ABI + 1] {
+            assert!(matches!(
+                check_library("liboptics_gfx", number, "mismatched"),
+                Err(UiError::OpticsVersionMismatch {
+                    library: "liboptics_gfx",
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn the_refusal_names_the_library_and_the_required_abi() {
+        let message = UiError::OpticsVersionMismatch {
             library: "liboptics_ui",
             found: "0.0.95".to_owned(),
         }
         .to_string();
         assert!(message.contains("liboptics_ui"), "{message}");
         assert!(message.contains("0.0.95"), "{message}");
-        let (major, minor, patch) = MINIMUM_LINKED_OPTICS;
+        let (major, minor, patch) = BINDING_VERSION;
         assert!(
-            message.contains(&format!("needs Optics {major}.{minor}.{patch} or newer")),
-            "the message must name the floor it enforces: {message}"
+            message.contains(&format!("needs Optics {major}.{minor}.{patch}")),
+            "the message must name the ABI it enforces: {message}"
         );
     }
 

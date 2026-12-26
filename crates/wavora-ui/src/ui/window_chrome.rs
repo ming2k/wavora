@@ -34,6 +34,11 @@ impl Action {
     }
 }
 
+/// A compositor can withdraw entry support while a window is fullscreen.
+pub(crate) const fn can_toggle_fullscreen(state: WindowState) -> bool {
+    state.fullscreen || state.can_fullscreen
+}
+
 fn toggle(state: WindowState) -> Action {
     if state.maximized {
         Action::Restore
@@ -119,6 +124,10 @@ pub(super) fn draw(
             ..PlaceOpts::exact(rect)
         },
         |frame| {
+            let opacity = frame.opacity();
+            if !state.activated {
+                frame.set_opacity(opacity * control::INACTIVE_OPACITY);
+            }
             frame
                 .row()
                 .width(rect.w)
@@ -145,6 +154,7 @@ pub(super) fn draw(
                         }
                     }
                 });
+            frame.set_opacity(opacity);
         },
     );
     clicked
@@ -159,6 +169,13 @@ fn resize_edge(state: WindowState, (w, h): (f32, f32), (x, y): (f32, f32)) -> Op
         return None;
     }
     let (left, right, top, bottom) = (x < EDGE, x >= w - EDGE, y < EDGE, y >= h - EDGE);
+    // Keep the free axis of a corner usable. A tiled divider may still resize.
+    let (left, right, top, bottom) = (
+        left && !state.constrained.left,
+        right && !state.constrained.right,
+        top && !state.constrained.top,
+        bottom && !state.constrained.bottom,
+    );
     match (left, right, top, bottom) {
         (true, _, true, _) => Some(ResizeEdge::TopLeft),
         (_, true, true, _) => Some(ResizeEdge::TopRight),
@@ -219,7 +236,27 @@ impl Gestures {
         Some(Action::Move)
     }
 
+    fn menu_target(&self, state: WindowState, size: (f32, f32), pos: (f32, f32)) -> bool {
+        state.can_show_window_menu
+            && resize_edge(state, size, pos).is_none()
+            && cluster(state, size.0)
+                .is_some_and(|c| c.draggable(size.0, pos.0, pos.1, self.lyrics_visible.get()))
+    }
+
     pub(crate) fn on_event(&mut self, event: &optics_window::sys::optics_window_event) -> bool {
+        if let Some(pos) = optics_window::event::secondary_press(event) {
+            self.last_drag_press = None;
+            if let Some(size) = optics_window::window_get_geometry()
+                && self.menu_target(
+                    optics_window::window_state(),
+                    (size.width as f32, size.height as f32),
+                    pos,
+                )
+            {
+                return !optics_window::window_show_window_menu(pos.0 as i32, pos.1 as i32);
+            }
+            return true;
+        }
         let Some(pos) = optics_window::event::primary_press(event) else {
             return true;
         };
@@ -252,6 +289,51 @@ mod tests {
             can_minimize: true,
             ..WindowState::default()
         }
+    }
+
+    #[test]
+    fn fullscreen_exit_remains_available_without_entry_support() {
+        let mut state = WindowState::default();
+        assert!(!can_toggle_fullscreen(state));
+        state.fullscreen = true;
+        assert!(can_toggle_fullscreen(state));
+        state.fullscreen = false;
+        state.can_fullscreen = true;
+        assert!(can_toggle_fullscreen(state));
+    }
+
+    #[test]
+    fn constraints_remove_only_the_blocked_axis() {
+        let size = (640.0, 480.0);
+        let mut state = client();
+        state.tiled.left = true;
+        assert_eq!(
+            resize_edge(state, size, (1.0, 1.0)),
+            Some(ResizeEdge::TopLeft)
+        );
+        state.constrained.left = true;
+        assert_eq!(cursor(state, size, (1.0, 40.0)), Cursor::Default);
+        assert_eq!(resize_edge(state, size, (1.0, 1.0)), Some(ResizeEdge::Top));
+        state.constrained.top = true;
+        assert_eq!(resize_edge(state, size, (1.0, 1.0)), None);
+        assert_eq!(
+            resize_edge(state, size, (639.0, 1.0)),
+            Some(ResizeEdge::Right)
+        );
+    }
+
+    #[test]
+    fn system_menu_requires_capability_and_empty_header() {
+        let gestures = Gestures::default();
+        let size = (640.0, 480.0);
+        let mut state = client();
+        assert!(!gestures.menu_target(state, size, (100.0, 10.0)));
+        state.can_show_window_menu = true;
+        assert!(gestures.menu_target(state, size, (100.0, 10.0)));
+        assert!(!gestures.menu_target(state, size, (100.0, 1.0)));
+        assert!(!gestures.menu_target(state, size, (608.0, 36.0)));
+        state.fullscreen = true;
+        assert!(!gestures.menu_target(state, size, (100.0, 10.0)));
     }
 
     #[test]

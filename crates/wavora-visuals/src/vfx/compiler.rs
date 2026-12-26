@@ -20,7 +20,7 @@ use std::path::Path;
 
 /// Bump whenever the Host↔Shader WGSL prelude or Optics bindless ABI changes so
 /// cached SPIR-V artifacts automatically invalidate.
-pub const VFX_COMPILER_ABI_VERSION: u32 = 7;
+pub const VFX_COMPILER_ABI_VERSION: u32 = 8;
 
 /// Compute workgroup dimensions required for all 2D image VFX passes.
 pub const VFX_WORKGROUP_SIZE: [u16; 3] = [8, 8, 1];
@@ -321,7 +321,12 @@ pub fn compile_vfx_particle_wgsl(
     source: &str,
     cache_dir: Option<&Path>,
 ) -> Result<CompiledVfxShader, String> {
-    compile_vfx_wgsl_with_epilogue(source, WGSL_PARTICLE_EPILOGUE, cache_dir)
+    compile_vfx_wgsl_with_epilogue(
+        source,
+        WGSL_PARTICLE_EPILOGUE,
+        VFX_PARTICLE_WORKGROUP_SIZE,
+        cache_dir,
+    )
 }
 
 /// Wraps, validates, and compiles a WGSL VFX shader into SPIR-V, using
@@ -333,12 +338,13 @@ pub fn compile_vfx_wgsl(
     source: &str,
     cache_dir: Option<&Path>,
 ) -> Result<CompiledVfxShader, String> {
-    compile_vfx_wgsl_with_epilogue(source, WGSL_EPILOGUE, cache_dir)
+    compile_vfx_wgsl_with_epilogue(source, WGSL_EPILOGUE, VFX_WORKGROUP_SIZE, cache_dir)
 }
 
 fn compile_vfx_wgsl_with_epilogue(
     source: &str,
     epilogue: &str,
+    workgroup: [u16; 3],
     cache_dir: Option<&Path>,
 ) -> Result<CompiledVfxShader, String> {
     let wrapped = format!("{WGSL_PRELUDE}\n{source}\n{epilogue}");
@@ -346,6 +352,7 @@ fn compile_vfx_wgsl_with_epilogue(
 
     if let Some(dir) = cache_dir
         && let Some(words) = load_cached_spirv(dir, &cache_hash)
+        && validate_spirv_abi_v1(&words, workgroup).is_ok()
     {
         return Ok(CompiledVfxShader {
             spirv: words,
@@ -355,6 +362,7 @@ fn compile_vfx_wgsl_with_epilogue(
     }
 
     let spirv = compile_wgsl_to_spirv(&wrapped)?;
+    validate_spirv_abi_v1(&spirv, workgroup)?;
 
     if let Some(dir) = cache_dir {
         let _ = store_cached_spirv(dir, &cache_hash, &spirv);
@@ -420,6 +428,8 @@ fn compile_wgsl_to_spirv(wrapped: &str) -> Result<Vec<u32>, String> {
         .map_err(|err| format!("WGSL validation failed: {err}"))?;
 
     let spv_options = spv::Options {
+        // Naga 29 decorates function-local particle structs with member
+        // offsets. Keep the 1.3 layout rules for these generated modules.
         lang_version: (1, 3),
         flags: spv::WriterFlags::ADJUST_COORDINATE_SPACE | spv::WriterFlags::CLAMP_FRAG_DEPTH,
         ..spv::Options::default()
@@ -428,14 +438,55 @@ fn compile_wgsl_to_spirv(wrapped: &str) -> Result<Vec<u32>, String> {
         shader_stage: ShaderStage::Compute,
         entry_point: "main".to_owned(),
     };
-    spv::write_vec(&module, &info, &spv_options, Some(&pipeline_options))
-        .map_err(|err| format!("SPIR-V codegen failed: {err}"))
+    let mut words = spv::write_vec(&module, &info, &spv_options, Some(&pipeline_options))
+        .map_err(|err| format!("SPIR-V codegen failed: {err}"))?;
+    declare_bindless_resources(&mut words);
+    Ok(words)
+}
+
+// Naga 29 emits OpTypeRuntimeArray for bindless resources but omits
+// RuntimeDescriptorArray (VUID-StandaloneSpirv-OpTypeRuntimeArray-04680).
+// Naga adds the extension when emitting non-uniform indexing, which a
+// minimal particle shader can omit. Edit only Naga's own declaration prefix.
+fn declare_bindless_resources(words: &mut Vec<u32>) {
+    let instruction = (2 << 16) | u32::from(OP_CAPABILITY);
+    let mut end = 5;
+    let mut has_capability = false;
+    while words[end] == instruction {
+        has_capability |= words[end + 1] == CAPABILITY_RUNTIME_DESCRIPTOR_ARRAY;
+        end += 2;
+    }
+    if !has_capability {
+        words.splice(end..end, [instruction, CAPABILITY_RUNTIME_DESCRIPTOR_ARRAY]);
+        end += 2;
+    }
+    let mut pos = end;
+    while words[pos] & 0xffff == u32::from(OP_EXTENSION) {
+        let next = pos + (words[pos] >> 16) as usize;
+        if decode_spirv_string(&words[pos + 1..next]).as_deref() == Some(DESCRIPTOR_INDEXING) {
+            return;
+        }
+        pos = next;
+    }
+    let mut name = DESCRIPTOR_INDEXING.as_bytes().to_vec();
+    name.resize((name.len() + 1).next_multiple_of(4), 0);
+    let length = u32::try_from(1 + name.len() / 4).expect("fixed SPIR-V extension name");
+    let header = (length << 16) | u32::from(OP_EXTENSION);
+    let operands = name
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_le_bytes);
+    words.splice(end..end, std::iter::once(header).chain(operands));
 }
 
 // ---------------------------------------------------------------------------
 // Pure-Rust SPIR-V binary framing & Optics Bindless Compute ABI v1 auditor
 // ---------------------------------------------------------------------------
 
+const OP_EXTENSION: u16 = 10;
+const DESCRIPTOR_INDEXING: &str = "SPV_EXT_descriptor_indexing";
 const OP_ENTRY_POINT: u16 = 15;
 const OP_EXECUTION_MODE: u16 = 16;
 const OP_CAPABILITY: u16 = 17;
@@ -462,6 +513,7 @@ const CAPABILITY_RAY_QUERY_KHR: u32 = 4472;
 const CAPABILITY_RAY_TRACING_KHR: u32 = 4479;
 const CAPABILITY_MESH_SHADING_NV: u32 = 5266;
 const CAPABILITY_MESH_SHADING_EXT: u32 = 5283;
+const CAPABILITY_RUNTIME_DESCRIPTOR_ARRAY: u32 = 5302;
 const CAPABILITY_RAY_TRACING_NV: u32 = 5340;
 const CAPABILITY_PHYSICAL_STORAGE_BUFFER_ADDRESSES: u32 = 5347;
 
@@ -550,6 +602,8 @@ fn validate_spirv_abi_v1(words: &[u32], expected_workgroup: [u16; 3]) -> Result<
     }
 
     let mut has_shader_capability = false;
+    let mut runtime_descriptor_array = false;
+    let mut descriptor_indexing = minor >= 5;
     let mut main_compute_id: Option<u32> = None;
     let mut local_sizes: HashMap<u32, [u32; 3]> = HashMap::new();
     let mut local_size_ids: HashMap<u32, [u32; 3]> = HashMap::new();
@@ -581,8 +635,13 @@ fn validate_spirv_abi_v1(words: &[u32], expected_workgroup: [u16; 3]) -> Result<
         let ops = &words[pc + 1..pc + word_count];
 
         match opcode {
+            OP_EXTENSION if !descriptor_indexing => {
+                descriptor_indexing =
+                    decode_spirv_string(ops).as_deref() == Some(DESCRIPTOR_INDEXING);
+            }
             OP_CAPABILITY if !ops.is_empty() => match ops[0] {
                 CAPABILITY_SHADER => has_shader_capability = true,
+                CAPABILITY_RUNTIME_DESCRIPTOR_ARRAY => runtime_descriptor_array = true,
                 CAPABILITY_ADDRESSES
                 | CAPABILITY_KERNEL
                 | CAPABILITY_RAY_QUERY_KHR
@@ -769,7 +828,7 @@ fn validate_spirv_abi_v1(words: &[u32], expected_workgroup: [u16; 3]) -> Result<
         ));
     }
 
-    let max_push_bytes = u32::try_from(std::mem::size_of::<VfxPushConstants>()).unwrap_or(52);
+    let max_push_bytes = VfxPushConstants::BYTE_SIZE;
     let mut push_constant_count = 0usize;
 
     for var in &vars {
@@ -818,7 +877,13 @@ fn validate_spirv_abi_v1(words: &[u32], expected_workgroup: [u16; 3]) -> Result<
                         "SPIR-V ABI violation: descriptor set {set} is not allowed (only set 0 is bound by Optics)"
                     ));
                 }
-                validate_spirv_bindless_slot(var.ptr_type_id, binding, var.storage_class, &types)?;
+                validate_spirv_bindless_slot(
+                    var.ptr_type_id,
+                    binding,
+                    var.storage_class,
+                    &types,
+                    runtime_descriptor_array && descriptor_indexing,
+                )?;
             }
             STORAGE_CLASS_INPUT
             | STORAGE_CLASS_WORKGROUP
@@ -840,17 +905,23 @@ fn validate_spirv_bindless_slot(
     slot: u32,
     storage_class: u32,
     types: &HashMap<u32, SpvType>,
+    runtime_arrays_allowed: bool,
 ) -> Result<(), String> {
     let Some(SpvType::Pointer { pointee }) = types.get(&ptr_type_id) else {
         return Err(format!(
             "SPIR-V ABI violation: set 0 binding {slot} has invalid pointer type"
         ));
     };
-    let Some(SpvType::Array { elem, .. }) = types.get(pointee) else {
+    let Some(SpvType::Array { elem, len_id }) = types.get(pointee) else {
         return Err(format!(
             "SPIR-V ABI violation: set 0 binding {slot} must be a bindless descriptor array"
         ));
     };
+    if len_id.is_none() && !runtime_arrays_allowed {
+        return Err(format!(
+            "SPIR-V ABI violation: set 0 binding {slot} needs RuntimeDescriptorArray and either SPIR-V 1.5+ or SPV_EXT_descriptor_indexing"
+        ));
+    }
     match slot {
         0 if storage_class == STORAGE_CLASS_UNIFORM_CONSTANT => match types.get(elem) {
             Some(SpvType::Image {

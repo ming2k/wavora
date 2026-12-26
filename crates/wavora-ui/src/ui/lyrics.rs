@@ -588,6 +588,7 @@ pub(super) fn collapse_stage_dock_rect(
 pub(super) struct StageFloatingChromeGeometry {
     pub(super) collapse: Rect,
     pub(super) fullscreen: Rect,
+    pub(super) show_fullscreen: bool,
     /// Floating deck resting rect (any `Dock` deck, or an `Airy` deck in `Overlay`/`Cinema` layout).
     pub(super) floating_deck: Option<Rect>,
     /// Anchor placement for a floating `Dock` deck so fullscreen idle auto-hide
@@ -670,6 +671,7 @@ impl StageFloatingChromeGeometry {
         Self {
             collapse,
             fullscreen,
+            show_fullscreen: true,
             floating_deck,
             dock_placement,
         }
@@ -699,7 +701,7 @@ impl StageFloatingChromeGeometry {
             return false;
         }
         rect_contains(self.collapse, px, py)
-            || rect_contains(self.fullscreen, px, py)
+            || (self.show_fullscreen && rect_contains(self.fullscreen, px, py))
             || self
                 .floating_deck_at(dock_collapse_opacity(chrome_opacity, reduced_motion))
                 .is_some_and(|rect| rect_contains(rect, px, py))
@@ -1025,33 +1027,35 @@ pub(super) fn render_stage_floating_chrome(
     );
 
     // 2. Floating fullscreen toggle (exact 34×34 hit-box).
-    frame.place(
-        "lyrics-chrome-fullscreen",
-        &PlaceOpts {
-            band: Band::Chrome,
-            interactive: true,
-            unclamped: true,
-            ..PlaceOpts::exact(geom.fullscreen)
-        },
-        |frame| {
-            let prev = frame.opacity();
-            frame.set_opacity(prev * effective_opacity);
-            if kit::frameless_icon_button(
-                frame,
-                "lyrics-stage-fullscreen",
-                fullscreen_tooltip,
-                app_icons.get(fullscreen_glyph),
-                STAGE_CHROME_BUTTON_SIZE,
-                icon_size::MD,
-                false,
-            )
-            .clicked
-            {
-                app.toggle_stage_fullscreen();
-            }
-            frame.set_opacity(prev);
-        },
-    );
+    if geom.show_fullscreen {
+        frame.place(
+            "lyrics-chrome-fullscreen",
+            &PlaceOpts {
+                band: Band::Chrome,
+                interactive: true,
+                unclamped: true,
+                ..PlaceOpts::exact(geom.fullscreen)
+            },
+            |frame| {
+                let prev = frame.opacity();
+                frame.set_opacity(prev * effective_opacity);
+                if kit::frameless_icon_button(
+                    frame,
+                    "lyrics-stage-fullscreen",
+                    fullscreen_tooltip,
+                    app_icons.get(fullscreen_glyph),
+                    STAGE_CHROME_BUTTON_SIZE,
+                    icon_size::MD,
+                    false,
+                )
+                .clicked
+                {
+                    app.toggle_stage_fullscreen();
+                }
+                frame.set_opacity(prev);
+            },
+        );
+    }
 
     // 3. Floating stage deck (`Dock` in any layout, or `Airy` in `Overlay`/`Cinema`).
     let deck_collapse_opacity = dock_collapse_opacity(chrome_opacity, reduced_motion);

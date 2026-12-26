@@ -123,13 +123,15 @@ presentation props and return interaction results; they do not borrow the
 application's `App` state. Page modules resolve localized copy and translate
 component results into domain actions.
 
-The manifest pins all Optics wrappers to one tag. The lockfile resolves
+The manifest pins all Optics wrappers and `optics-build` to one tag. The lockfile resolves
 the wrappers, native bindings and build helper together. Cargo builds
 the native static archives from that source. The sibling development
-checkout can use dynamic libraries. The runner checks their reported
-versions against `MINIMUM_LINKED_OPTICS` at startup. The release pin test
-uses that same floor and checks that every Optics package in the lockfile
-shares one version and source revision.
+checkout can use dynamic libraries. The release pin and selected bindings
+must meet `MINIMUM_LINKED_OPTICS`. The window, UI and graphics headers
+must match at compile time. At startup their native libraries must match
+the bindings down to the patch version because C layouts can change in a
+pre-1.0 patch release. The release pin test also checks that every Optics
+package in the lockfile shares one version and source revision.
 
 ## Localization Boundary
 

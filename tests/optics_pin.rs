@@ -39,8 +39,12 @@ fn optics_dependencies_share_one_release_tag_and_static_feature() {
         if name.starts_with("optics-")
             || spec.get("git").and_then(toml::Value::as_str) == Some(OPTICS_GIT)
         {
-            wrappers.insert(name.as_str());
             assert_eq!(spec["git"].as_str(), Some(OPTICS_GIT), "{name}");
+            tags.insert(spec["tag"].as_str().unwrap());
+            if name == "optics-build" {
+                continue;
+            }
+            wrappers.insert(name.as_str());
             assert!(
                 spec["features"]
                     .as_array()
@@ -49,9 +53,9 @@ fn optics_dependencies_share_one_release_tag_and_static_feature() {
                     .any(|f| f.as_str() == Some("static")),
                 "{name} needs static linking"
             );
-            tags.insert(spec["tag"].as_str().unwrap());
         }
     }
+    assert!(dependencies.contains_key("optics-build"));
     assert_eq!(wrappers, BTreeSet::from(WRAPPERS));
     assert_eq!(tags.len(), 1, "mixed Optics releases: {tags:?}");
     let tag = tags.first().unwrap();

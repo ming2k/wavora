@@ -1,7 +1,7 @@
 //! Crash / GPU-TDR safe-mode sentinel for external VFX packs (`[INV-VFX-03]`).
 //!
 //! Before activating an external pack, the host records its ID in
-//! `<state_dir>/vfx_pending`. After 3 successfully presented frames, the
+//! `<state_dir>/vfx_pending`. After 3 successful frame submissions, the
 //! sentinel is cleared. If a buggy or infinite-loop shader triggers a process
 //! crash or GPU driver reset, the next startup detects the lingering sentinel,
 //! quarantines that pack ID, and falls back to `Chroma Wave`.
@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Number of consecutive presented frames required before an activated external
+/// Number of successful frame submissions required before an activated external
 /// VFX pack is considered stable.
 pub const STABLE_FRAME_THRESHOLD: u32 = 3;
 
@@ -22,8 +22,7 @@ const QUARANTINE_FILE: &str = "vfx_quarantine.txt";
 pub struct VfxSentinel {
     state_dir: PathBuf,
     quarantined: BTreeSet<String>,
-    pending_id: Option<String>,
-    frames_survived: u32,
+    pending_frames: Option<u32>,
 }
 
 impl VfxSentinel {
@@ -49,8 +48,7 @@ impl VfxSentinel {
             Self {
                 state_dir: state_dir.to_path_buf(),
                 quarantined,
-                pending_id: None,
-                frames_survived: 0,
+                pending_frames: None,
             },
             crashed_id,
         )
@@ -78,31 +76,25 @@ impl VfxSentinel {
 
     /// Marks `pack_id` as pending activation before its first GPU dispatch.
     pub fn begin_activation(&mut self, pack_id: &str) {
-        self.pending_id = Some(pack_id.to_owned());
-        self.frames_survived = 0;
+        self.pending_frames = Some(0);
         let _ = fs::create_dir_all(&self.state_dir);
         let _ = fs::write(self.state_dir.join(PENDING_FILE), pack_id);
     }
 
-    /// Records one successfully presented frame. Clears the pending sentinel
-    /// once [`STABLE_FRAME_THRESHOLD`] frames have succeeded.
-    pub fn note_frame_presented(&mut self) {
-        if self.pending_id.is_none() {
-            return;
-        }
-        self.frames_survived = self.frames_survived.saturating_add(1);
-        if self.frames_survived >= STABLE_FRAME_THRESHOLD {
-            self.pending_id = None;
-            self.frames_survived = 0;
-            let _ = fs::remove_file(self.state_dir.join(PENDING_FILE));
+    /// Count a frame once its final pass is queued. GPU completion is asynchronous.
+    pub fn note_frame_submitted(&mut self) {
+        if let Some(count) = &mut self.pending_frames {
+            *count += 1;
+            if *count >= STABLE_FRAME_THRESHOLD {
+                self.clear_pending();
+            }
         }
     }
 
     /// Clears any active pending sentinel when switching back to a built-in
     /// effect cleanly.
     pub fn clear_pending(&mut self) {
-        if self.pending_id.take().is_some() {
-            self.frames_survived = 0;
+        if self.pending_frames.take().is_some() {
             let _ = fs::remove_file(self.state_dir.join(PENDING_FILE));
         }
     }

@@ -27,7 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Wavora leaves configuration files from newer schemas intact. A successful
   save on exit clears the error from a previous failed write.
 - English track, album and artist counts now use singular labels for one item.
-- Release builds pin Optics v0.0.125 for the window controls used in development.
+- Release builds use Optics v0.0.128. Wayland touch drags now use the
+  active contact for native moves and resizes. Window controls respect
+  compositor restrictions and suspended windows defer GPU work.
+- Linux visual effects queue dependent compute passes together and defer
+  reuse of particle buffer descriptors until the GPU finishes.
 - Wavora now draws its own window controls on Wayland, including on
   GNOME and in Tessera's borderless mode. It supports dragging,
   double-clicking to maximize or restore, and resizing from the edges.

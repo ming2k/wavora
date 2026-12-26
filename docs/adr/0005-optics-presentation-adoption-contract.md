@@ -46,27 +46,30 @@ Wavora builds on the pre-1.0 Optics graphics stack (`optics-app`,
 
 - Reproduce exact Optics builds deterministically from `Cargo.toml` and
   `Cargo.lock` with static linking by default.
-- Fail fast at startup with a typed error when the linked Optics C libraries
-  are older than the ABI floor.
+- Fail fast at startup when the linked Optics C libraries differ from the
+  headers used for the Rust bindings. A patch release can change a C layout.
 - Keep damage localized to actual changed regions and keep transient popup
   ownership authoritative in `optics-ui`.
 
 ## Decision Outcome
 
 1. **Single Release Tag & 9-Package Lockfile Parity (`tests/optics_pin.rs`)**:
-   - `Cargo.toml` declares only the four safe wrappers (`optics-app`,
+   - `Cargo.toml` declares the four safe wrappers (`optics-app`,
      `optics-gfx`, `optics-ui`, `optics-window`), all pointing at one
      immutable release tag on `https://github.com/ming2k/optics` with
-     `features = ["static"]`.
+     `features = ["static"]`. The build dependency `optics-build` shares
+     their tag. Its `relay_rpaths` helper handles local dynamic linking for
+     the executable and the UI and visuals test binaries.
    - `tests/optics_pin.rs` asserts that all 9 Optics packages (4 wrappers,
      4 `-sys` crates, and `optics-build`) resolve to that exact release in
      `Cargo.lock` and retain their Git source lines when no local `[patch]`
      is active.
-2. **Startup Linked-Library Floor (`wavora_ui::runner::require_supported_optics`)**:
-   - At startup, Wavora checks `optics_window::version()`,
-     `optics_ui::version()`, and `optics_gfx::version()` against
-     `MINIMUM_LINKED_OPTICS` in `runner.rs`, returning `UiError::OpticsTooOld`
-     on mismatch instead of running against an incompatible ABI.
+2. **Native ABI checks** (`wavora_ui::runner::require_supported_optics`)
+   - The release pin and binding versions must meet `MINIMUM_LINKED_OPTICS`.
+     Compile-time checks require the window, UI and graphics headers to agree.
+   - Before opening a window, Wavora compares the three libraries' full
+     version numbers with the bindings. A mismatch in either direction
+     returns `UiError::OpticsVersionMismatch`.
 3. **Host Canvas & Localized Damage Sets**:
    - The original implementation recorded visual layers via `RecordHost`.
      The [multipass pipeline](0016-unified-vfx-packs-and-internal-multipass-pipeline.md)

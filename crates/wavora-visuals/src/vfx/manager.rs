@@ -1017,7 +1017,7 @@ impl VfxManager {
         ) {
             Ok(raw_img) => {
                 self.frame_index = self.frame_index.wrapping_add(1);
-                self.sentinel.note_frame_presented();
+                self.sentinel.note_frame_submitted();
                 Some(raw_img)
             }
             Err(err) => {
@@ -1389,7 +1389,7 @@ impl VfxManager {
             Ok(raw_img) => {
                 if include_overlay || self.pending_overlay_uniforms.is_none() {
                     self.frame_index = self.frame_index.wrapping_add(1);
-                    self.sentinel.note_frame_presented();
+                    self.sentinel.note_frame_submitted();
                 }
                 Some(raw_img)
             }

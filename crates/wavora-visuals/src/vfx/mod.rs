@@ -214,6 +214,58 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     }
 
     #[test]
+    fn runtime_descriptor_arrays_require_a_capability_even_on_cache_hits() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = include_str!("builtin_chroma_wave.wgsl");
+        let original = compile_vfx_wgsl(source, Some(dir.path())).unwrap();
+        let mut words = original.spirv.clone();
+        assert_eq!(words[1], 0x0001_0300);
+        let declarations: Vec<_> = words[5..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .take_while(|op| op[0] == (2 << 16) | 0x0011)
+            .enumerate()
+            .filter_map(|(index, op)| (op[1] == 5302).then_some(5 + index * 2))
+            .collect();
+        assert_eq!(declarations.len(), 1, "OpCapability RuntimeDescriptorArray");
+        let mut missing_extension = words.clone();
+        let mut pos = 5;
+        while missing_extension[pos] == (2 << 16) | 0x0011 {
+            pos += 2;
+        }
+        while missing_extension[pos] & 0xffff == 0x000a {
+            let count = (missing_extension[pos] >> 16) as usize;
+            missing_extension.drain(pos..pos + count);
+        }
+        let bytes: Vec<u8> = missing_extension
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let error = validate_vfx_spirv(&bytes).expect_err("missing extension");
+        assert!(error.contains("SPV_EXT_descriptor_indexing"), "{error}");
+        let offset = declarations[0];
+        words.drain(offset..offset + 2);
+        let invalid: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let error = validate_vfx_spirv(&invalid).expect_err("missing capability");
+        assert!(error.contains("RuntimeDescriptorArray"), "{error}");
+
+        let cache = dir
+            .path()
+            .join(&original.cache_hash[..2])
+            .join(format!("{}.spv", original.cache_hash));
+        fs::write(cache, invalid).unwrap();
+        let recovered = compile_vfx_wgsl(source, Some(dir.path())).unwrap();
+        assert!(!recovered.from_cache);
+        assert_eq!(recovered.spirv, original.spirv);
+        assert!(
+            compile_vfx_wgsl(source, Some(dir.path()))
+                .unwrap()
+                .from_cache
+        );
+    }
+
+    #[test]
     fn spirv_validator_accepts_valid_abi_v1_module_and_rejects_violations() {
         // Round-trip our built-in WGSL → SPIR-V bytes → universal `.spv` validator.
         let compiled = compile_vfx_wgsl(include_str!("builtin_chroma_wave.wgsl"), None)
@@ -265,7 +317,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             validate_vfx_spirv(&bad_binding_spv).expect_err("out-of-contract binding must fail");
         assert!(err.contains("ABI violation"), "unexpected error: {err}");
 
-        // Reject oversized push-constant block (> 72 bytes).
+        // Reject a push-constant block one word over the ABI limit.
         let big_pc_spv = compile_raw_wgsl_to_spv_bytes(
             r"
 struct BigPc { a: vec4<u32>, b: vec4<u32>, c: vec4<u32>, d: vec4<u32>, e: vec4<u32> };
@@ -496,7 +548,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let (mut s, crashed) = VfxSentinel::open(dir.path());
             assert!(crashed.is_none());
             s.begin_activation("broken-shader");
-            s.note_frame_presented();
+            s.note_frame_submitted();
             // Process crashes here!
         }
 
@@ -508,7 +560,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Healthy shader survives 3 frames and clears pending sentinel.
         s.begin_activation("healthy-shader");
         for _ in 0..STABLE_FRAME_THRESHOLD {
-            s.note_frame_presented();
+            s.note_frame_submitted();
         }
         let (s2, crashed2) = VfxSentinel::open(dir.path());
         assert!(crashed2.is_none());

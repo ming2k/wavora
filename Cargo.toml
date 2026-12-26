@@ -38,14 +38,15 @@ zip = { version = "4.0", default-features = false, features = ["deflate"] }
 # `../optics/crates/*` checkout and sets `OPTICS_DYNAMIC = "1"` for fast
 # shared-library iteration. Pass `OPTICS_DYNAMIC=0` to verify static linking.
 #
-# Only the safe wrappers are declared here. Raw FFI reaches the C surface
+# Runtime dependencies use the safe wrappers. Raw FFI reaches the C surface
 # through each wrapper's documented `sys` re-export (`optics_ui::sys`), so the
 # `-sys` crates and the `static` feature wiring stay owned by the wrapper the
 # code actually calls.
-optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.125", features = ["static"] }
-optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.125", features = ["static"] }
-optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.125", features = ["static"] }
-optics-window = { git = "https://github.com/ming2k/optics", tag = "v0.0.125", features = ["static"] }
+optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.128" }
+optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.128", features = ["static"] }
+optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.128", features = ["static"] }
+optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.128", features = ["static"] }
+optics-window = { git = "https://github.com/ming2k/optics", tag = "v0.0.128", features = ["static"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 roxmltree = "0.21"
 svgtypes = "0.16"
@@ -135,3 +136,6 @@ workspace = true
 [dev-dependencies]
 toml.workspace = true
 tempfile = "3"
+
+[build-dependencies]
+optics-build.workspace = true

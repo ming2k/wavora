@@ -826,17 +826,115 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_rejection_keeps_browse_and_allows_an_explicit_retry() {
+        let (mut app, _sandbox) = sandbox_app();
+        app.view = View::Library;
+        app.handle_action(ShortcutAction::ToggleFullscreen);
+        assert_eq!(app.take_stage_fullscreen_request(), Some(true));
+        // An ignored request can produce unchanged snapshots or no reply.
+        for _ in 0..3 {
+            app.observe_stage_fullscreen(false);
+            assert!(!app.stage_fullscreen());
+            assert!(!app.lyrics_sheet_open());
+            assert_eq!(app.take_stage_fullscreen_request(), None);
+        }
+        app.handle_action(ShortcutAction::ToggleFullscreen);
+        assert_eq!(app.take_stage_fullscreen_request(), Some(true));
+        app.observe_stage_fullscreen(true);
+        app.observe_stage_fullscreen(true);
+        assert!(app.stage_fullscreen());
+        assert!(app.lyrics_sheet_open());
+        // An external window-manager exit must not send another request.
+        app.observe_stage_fullscreen(false);
+        assert!(!app.stage_fullscreen());
+        assert!(!app.lyrics_sheet_open());
+        assert_eq!(app.view, View::Library);
+        assert_eq!(app.take_stage_fullscreen_request(), None);
+    }
+
+    #[test]
+    fn fullscreen_cancel_does_not_open_lyrics_on_a_late_grant() {
+        let (mut app, _sandbox) = sandbox_app();
+        app.toggle_stage_fullscreen();
+        app.leave_visual_stage();
+        assert_eq!(app.take_stage_fullscreen_request(), None);
+        app.observe_stage_fullscreen(true);
+        assert!(!app.lyrics_sheet_open());
+        app.observe_stage_fullscreen(false);
+        app.toggle_stage_fullscreen();
+        assert_eq!(app.take_stage_fullscreen_request(), Some(true));
+        app.leave_visual_stage();
+        assert_eq!(app.take_stage_fullscreen_request(), Some(false));
+        app.observe_stage_fullscreen(true);
+        app.observe_stage_fullscreen(false);
+        assert!(!app.stage_fullscreen());
+        assert!(!app.lyrics_sheet_open());
+        assert_eq!(app.take_stage_fullscreen_request(), None);
+    }
+
+    #[test]
+    fn fullscreen_rejected_collapse_keeps_the_open_sheet_until_retry_succeeds() {
+        let (mut app, _sandbox) = sandbox_app();
+        app.open_lyrics_sheet_immediate();
+        app.enter_stage_fullscreen();
+        assert_eq!(app.take_stage_fullscreen_request(), Some(true));
+        app.observe_stage_fullscreen(true);
+
+        app.close_lyrics_sheet();
+        assert_eq!(app.take_stage_fullscreen_request(), Some(false));
+        app.observe_stage_fullscreen(true);
+        assert!(app.stage_fullscreen());
+        assert!(app.lyrics_sheet_settled_open());
+        assert_eq!(app.take_stage_fullscreen_request(), None);
+
+        app.close_lyrics_sheet();
+        assert_eq!(app.take_stage_fullscreen_request(), Some(false));
+        app.observe_stage_fullscreen(false);
+        assert!(!app.stage_fullscreen());
+        assert!(!app.lyrics_sheet_open());
+        assert_eq!(app.take_stage_fullscreen_request(), None);
+    }
+
+    #[test]
+    fn fullscreen_stale_requests_do_not_change_lyrics_on_later_window_manager_actions() {
+        let (mut app, _sandbox) = sandbox_app();
+        app.enter_stage_fullscreen();
+        assert_eq!(app.take_stage_fullscreen_request(), Some(true));
+        app.observe_stage_fullscreen_at(true, Instant::now() + Duration::from_secs(30));
+        assert!(!app.stage_fullscreen());
+        assert!(!app.lyrics_sheet_open());
+
+        app.open_lyrics_sheet_immediate();
+        app.enter_stage_fullscreen();
+        assert_eq!(app.take_stage_fullscreen_request(), Some(true));
+        app.observe_stage_fullscreen(true);
+        app.close_lyrics_sheet();
+        assert_eq!(app.take_stage_fullscreen_request(), Some(false));
+        app.observe_stage_fullscreen_at(false, Instant::now() + Duration::from_secs(30));
+        assert!(!app.stage_fullscreen());
+        assert!(app.lyrics_sheet_open());
+    }
+
+    #[test]
     fn fullscreen_from_lyrics_sheet_exits_layered_on_esc() {
         let (mut app, _sandbox) = sandbox_app();
         app.view = View::Albums;
         app.open_lyrics_sheet_immediate();
 
         app.handle_action(ShortcutAction::ToggleFullscreen);
+        assert_eq!(app.take_stage_fullscreen_request(), Some(true));
+        app.observe_stage_fullscreen(true);
         assert!(app.stage_fullscreen());
         assert!(app.lyrics_sheet_open());
 
         // First Esc exits fullscreen but keeps the Lyrics curtain open.
         app.handle_action(ShortcutAction::LeaveVisualStage);
+        assert_eq!(app.take_stage_fullscreen_request(), Some(false));
+        app.observe_stage_fullscreen(true);
+        assert!(app.stage_fullscreen());
+        assert!(app.lyrics_sheet_open());
+        assert_eq!(app.take_stage_fullscreen_request(), None);
+        app.observe_stage_fullscreen(false);
         assert!(!app.stage_fullscreen());
         assert!(app.lyrics_sheet_open());
         assert_eq!(app.view, View::Albums);
@@ -856,11 +954,15 @@ mod tests {
 
         // F11 from browse page opens Lyrics curtain + enters fullscreen.
         app.handle_action(ShortcutAction::ToggleFullscreen);
+        assert_eq!(app.take_stage_fullscreen_request(), Some(true));
+        app.observe_stage_fullscreen(true);
         assert!(app.stage_fullscreen());
         assert!(app.lyrics_sheet_open());
 
         // Exiting fullscreen restores the previous browse page cleanly.
         app.handle_action(ShortcutAction::ToggleFullscreen);
+        assert_eq!(app.take_stage_fullscreen_request(), Some(false));
+        app.observe_stage_fullscreen(false);
         assert!(!app.stage_fullscreen());
         assert!(!app.lyrics_sheet_open());
         assert_eq!(app.view, View::Library);
@@ -868,11 +970,17 @@ mod tests {
         // Also works even when a search text input had focus.
         app.set_text_input_focused(true);
         app.handle_action(ShortcutAction::ToggleFullscreen);
+        assert_eq!(app.take_stage_fullscreen_request(), Some(true));
+        app.observe_stage_fullscreen(true);
         assert!(app.stage_fullscreen());
         assert!(app.lyrics_sheet_open());
 
         // Closing the lyrics sheet directly also leaves fullscreen.
         app.close_lyrics_sheet();
+        assert_eq!(app.take_stage_fullscreen_request(), Some(false));
+        assert!(app.stage_fullscreen());
+        assert!(app.lyrics_sheet_open());
+        app.observe_stage_fullscreen(false);
         assert!(!app.stage_fullscreen());
         assert!(!app.lyrics_sheet_open());
     }
@@ -912,6 +1020,8 @@ mod tests {
     fn fullscreen_chrome_stays_visible_while_hovered_even_after_idle_delay() {
         let (mut app, _sandbox) = sandbox_app();
         app.enter_stage_fullscreen();
+        assert_eq!(app.take_stage_fullscreen_request(), Some(true));
+        app.observe_stage_fullscreen(true);
         assert!(app.fullscreen_chrome_active());
 
         // Simulate cursor resting still past the idle delay, but hovering chrome.

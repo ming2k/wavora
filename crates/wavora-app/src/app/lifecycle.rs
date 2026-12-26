@@ -163,6 +163,7 @@ impl App {
             lyrics_sheet_progress: 0.0,
             lyrics_sheet_velocity: 0.0,
             stage_fullscreen: false,
+            stage_request: None,
             fullscreen_opened_lyrics: false,
             fullscreen_last_activity: Instant::now(),
             fullscreen_chrome_opacity: 1.0,

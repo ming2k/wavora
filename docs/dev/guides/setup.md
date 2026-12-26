@@ -67,3 +67,10 @@ and verifies the downloaded archive before publishing.
 On a Wayland desktop, verify playback, seek, pause, timed lyrics, fullscreen
 transitions and GPU effects. Set `WAVORA_VFX_DIR` to a pack collection
 before testing to include its shaders in the compilation checks.
+On a Vulkan host, set `OPTICS_TEST_REQUIRE_GPU=1` so the compute test fails
+if it cannot create a device. With the sibling packs checked out, run
+
+```bash
+OPTICS_TEST_REQUIRE_GPU=1 WAVORA_VFX_DIR="$PWD/../wavora-vfx/effects" \
+  cargo nextest run --locked -p wavora-visuals --lib
+```

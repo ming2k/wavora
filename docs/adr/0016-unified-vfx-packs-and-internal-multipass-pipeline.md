@@ -52,7 +52,13 @@ To support interactive 3D subjects (such as mouse-tracking, click-to-flip hologr
 - **`VfxUniforms`** expands from 13 to 15 `vec4<f32>` rows (`60 × 1` `RGBA8_UNORM`), preserving offsets `0..12`:
   - Row 13 (`i_pointer()`): `(norm_x, norm_y, is_hover_01, is_down_01)` relative to the active VFX viewport, automatically occluded by floating stage chrome and active lyrics drags.
   - Row 14 (`i_pointer_click()`): `(click_norm_x, click_norm_y, click_count, click_age_sec)` with drag-free click filtering (`<= 8 px` travel), pack-switch reset, and paused-mode settle frames (`1.5 s`).
-- **`VfxPushConstants`** appends `track_info_handle: u32` (72 bytes total) and `flags` bit `1` (`2u` = `has_track_info()`), exposing `sample_track_info(uv)` backed by a single-worker off-thread `1024 × 682` `RGBA8_UNORM` semantic atlas (`R` = title, `G` = artist, `B` = album, `A` = combined anti-aliased coverage).
+- **`VfxPushConstants`** appends `track_info_handle: u32` at byte offset 68 and `flags` bit `1` (`2u` = `has_track_info()`), exposing `sample_track_info(uv)` backed by a single-worker off-thread `1024 × 682` `RGBA8_UNORM` semantic atlas (`R` = title, `G` = artist, `B` = album, `A` = combined anti-aliased coverage).
+
+The final field `pass_scale: f32` brings the block to 76 bytes. Each dispatch
+supplies its own dimensions and scale so WGSL passes share one uniform
+upload. Precompiled SPIR-V passes can read resolution from the uniform
+texture, so the host updates it when the pass dimensions change. See the
+[shader ABI](../reference/visuals.md) for the field order.
 
 ## Consequences
 
