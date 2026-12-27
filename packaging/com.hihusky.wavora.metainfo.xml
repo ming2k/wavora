@@ -64,6 +64,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.23" date="2026-12-27">
+      <description>
+        <p>Wavora now supports ARM64 Linux alongside x86-64 and uses Optics 0.0.129. When Favorites is empty, it shows how to save songs and lets you return to Songs without losing your search.</p>
+        <p xml:lang="zh-CN">Wavora 现已支持 ARM64 和 x86-64 两种 Linux 架构，并升级至 Optics 0.0.129。收藏夹为空时，你可以查看收藏歌曲的方法，也可以保留当前搜索条件返回歌曲列表。</p>
+      </description>
+    </release>
     <release version="0.0.22" date="2026-12-26">
       <description>
         <p>Adopted Optics v0.0.128 with Wayland client-side window controls, touch drags, frame hints, suspended-window GPU deferral, a responsive playlist grid, and queued VFX compute passes. Fixed confirmed fullscreen lyrics stage transitions, repeated playlist entry playback, manual-mode launch scans, and newer config schema preservation.</p>
