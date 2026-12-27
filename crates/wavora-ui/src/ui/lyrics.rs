@@ -798,61 +798,6 @@ fn presentation_has_behind_glass_ui(
     has_veil || has_lyrics_or_deck
 }
 
-#[cfg(test)]
-mod behind_glass_tests {
-    use super::*;
-    use wavora_visuals::vfx::{AiryDeckConfig, DockDeckConfig, ResolvedSlot};
-
-    #[test]
-    fn nocturne_glass_overlay_custom_lyrics_dock_needs_no_behind_glass_capture() {
-        let pres = ResolvedPresentation {
-            layout: PresentationLayout::Overlay,
-            deck: ResolvedSlot {
-                style: DeckStyle::Dock(DockDeckConfig::default()),
-                placement: None,
-            },
-            lyrics: ResolvedSlot {
-                style: LyricsStyle::Custom,
-                placement: None,
-            },
-        };
-        assert!(!presentation_has_behind_glass_ui(1280.0, pres, true, true));
-    }
-
-    #[test]
-    fn overlay_with_scroll_lyrics_needs_behind_glass_capture_only_when_lyrics_present() {
-        let pres = ResolvedPresentation {
-            layout: PresentationLayout::Overlay,
-            deck: ResolvedSlot {
-                style: DeckStyle::Dock(DockDeckConfig::default()),
-                placement: None,
-            },
-            lyrics: ResolvedSlot {
-                style: LyricsStyle::Scroll,
-                placement: None,
-            },
-        };
-        assert!(presentation_has_behind_glass_ui(1280.0, pres, true, true));
-        assert!(!presentation_has_behind_glass_ui(1280.0, pres, false, true));
-    }
-
-    #[test]
-    fn split_airy_deck_needs_behind_glass_capture() {
-        let pres = ResolvedPresentation {
-            layout: PresentationLayout::Split,
-            deck: ResolvedSlot {
-                style: DeckStyle::Airy(AiryDeckConfig::default()),
-                placement: None,
-            },
-            lyrics: ResolvedSlot {
-                style: LyricsStyle::Scroll,
-                placement: None,
-            },
-        };
-        assert!(presentation_has_behind_glass_ui(1280.0, pres, false, true));
-    }
-}
-
 pub(super) fn lyrics_with_offset(
     app: &mut App,
     frame: &mut Frame,
@@ -2336,5 +2281,60 @@ pub(super) fn lyric_cue_texts(
             .wrap(true)
             .max_width(width)
             .show();
+    }
+}
+
+#[cfg(test)]
+mod behind_glass_tests {
+    use super::*;
+    use wavora_visuals::vfx::{AiryDeckConfig, DockDeckConfig, ResolvedSlot};
+
+    #[test]
+    fn nocturne_glass_overlay_custom_lyrics_dock_needs_no_behind_glass_capture() {
+        let pres = ResolvedPresentation {
+            layout: PresentationLayout::Overlay,
+            deck: ResolvedSlot {
+                style: DeckStyle::Dock(DockDeckConfig::default()),
+                placement: None,
+            },
+            lyrics: ResolvedSlot {
+                style: LyricsStyle::Custom,
+                placement: None,
+            },
+        };
+        assert!(!presentation_has_behind_glass_ui(1280.0, pres, true, true));
+    }
+
+    #[test]
+    fn overlay_with_scroll_lyrics_needs_behind_glass_capture_only_when_lyrics_present() {
+        let pres = ResolvedPresentation {
+            layout: PresentationLayout::Overlay,
+            deck: ResolvedSlot {
+                style: DeckStyle::Dock(DockDeckConfig::default()),
+                placement: None,
+            },
+            lyrics: ResolvedSlot {
+                style: LyricsStyle::Scroll,
+                placement: None,
+            },
+        };
+        assert!(presentation_has_behind_glass_ui(1280.0, pres, true, true));
+        assert!(!presentation_has_behind_glass_ui(1280.0, pres, false, true));
+    }
+
+    #[test]
+    fn split_airy_deck_needs_behind_glass_capture() {
+        let pres = ResolvedPresentation {
+            layout: PresentationLayout::Split,
+            deck: ResolvedSlot {
+                style: DeckStyle::Airy(AiryDeckConfig::default()),
+                placement: None,
+            },
+            lyrics: ResolvedSlot {
+                style: LyricsStyle::Scroll,
+                placement: None,
+            },
+        };
+        assert!(presentation_has_behind_glass_ui(1280.0, pres, false, true));
     }
 }

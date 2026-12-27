@@ -3,10 +3,13 @@
 ## Build from a clean checkout
 
 Use Rust 1.92 or newer, GCC 15 or Clang 19 with C23 `#embed`, Meson 1.8+,
-Ninja, pkg-config, libclang and Slang (`slangc`). Install development packages for
+Ninja, pkg-config and libclang. For Optics, choose the verified source
+archive or install `slangc` to compile from Git. Install development packages for
 Vulkan, Wayland, XKB, libopus, GStreamer, PipeWire, systemd and the font stack.
 The [CI workflow](../../../.github/workflows/ci.yml) lists Ubuntu packages.
-Install cargo-nextest for unit and integration tests.
+Install cargo-nextest for unit and integration tests. To reproduce the CI
+build without Slang, first follow the [archive setup](../../how-to/build-and-run.md#build-wavora)
+and keep `OPTICS_SOURCE_DIR` exported for all Cargo commands.
 
 ```bash
 cargo check -p wavora --locked
@@ -20,8 +23,10 @@ catalog. See the [CLI reference](../../reference/cli.md).
 
 ## Optics source and linking
 
-Cargo fetches the locked Optics tag and builds its native static archives
-using Meson. The system Vulkan loader, Wayland and GStreamer remain runtime
+Cargo resolves the Rust bindings from the locked Optics tag. CI uses
+`scripts/fetch-optics.sh` to select the corresponding release asset with
+bundled shaders for the native Meson build. GitHub's automatic source
+snapshots lack those files. The system Vulkan loader, Wayland and GStreamer remain runtime
 dependencies. A separate system installation of Optics is unnecessary.
 
 When changing Optics itself, follow the [linked worktree guide](local-worktree.md).
@@ -56,13 +61,17 @@ cargo build --workspace --release --locked
 scripts/package-release.sh
 ```
 
-The packaging script checks ELF dependencies, extracts the archive and runs
+CI uses native x86-64 and ARM64 Ubuntu runners with Clang 19 and Mesa
+software Vulkan. Both runners require the compute test to create a device.
+The packaging script checks that the ELF machine matches `uname -m`,
+checks dependencies, extracts the archive and runs
 the packaged executable with `--version` and `--help`. It creates and reads
 a playlist in an isolated catalog. The archive and checksum go to
 `$CARGO_TARGET_DIR/stage/` (default `target/stage/`) or `WAVORA_STAGE_DIR`
-when set. Pass a release tag
-to check it against the binary version. The release job rejects extra files
-and verifies the downloaded archive before publishing.
+when set. Pass a release tag to check it against the binary version.
+The release job requires both `wavora-<tag>-x86_64-linux.tar.gz` and
+`wavora-<tag>-aarch64-linux.tar.gz` and their matching SHA-256 files.
+It checks both archives and rejects extra files before publishing.
 
 On a Wayland desktop, verify playback, seek, pause, timed lyrics, fullscreen
 transitions and GPU effects. Set `WAVORA_VFX_DIR` to a pack collection

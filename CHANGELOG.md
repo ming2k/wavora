@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Native Linux ARM64 (`aarch64`) builds now run the same tests and
+  packaging checks as x86-64. Releases include an archive and SHA-256
+  checksum for each architecture.
+
+### Changed
+
+- Empty Favorites now explains how to save songs. Select **Browse songs**
+  to return to Songs with your search intact.
+- Wavora now uses Optics v0.0.129. CI and release builds use its verified
+  source archive with bundled shaders. The [source build guide](docs/how-to/build-and-run.md#build-wavora)
+  explains how to build without installing Slang.
+
 ## [0.0.22] - 2026-12-26
 
 ### Changed

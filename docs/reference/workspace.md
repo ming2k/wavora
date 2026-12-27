@@ -125,7 +125,8 @@ component results into domain actions.
 
 The manifest pins all Optics wrappers and `optics-build` to one tag. The lockfile resolves
 the wrappers, native bindings and build helper together. Cargo builds
-the native static archives from that source. The sibling development
+the native static libraries from the checkout or from the matching
+[Optics source archive](../how-to/build-and-run.md#build-wavora) with bundled shaders. The sibling development
 checkout can use dynamic libraries. The release pin and selected bindings
 must meet `MINIMUM_LINKED_OPTICS`. The window, UI and graphics headers
 must match at compile time. At startup their native libraries must match

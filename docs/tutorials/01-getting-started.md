@@ -34,7 +34,10 @@ additions, renames, and deletions.
 ## 2. Play a Track and Control Playback
 
 Choose **Songs** in the top navigation and double-click a track to play it.
-Use `Ctrl+F` to search Songs or Favorites and `Ctrl+K` to search all songs.
+Right-click a song and choose **Add to favorites**. When **Favorites** is
+empty, select **Browse songs** to return to Songs with your search intact.
+Use `Ctrl+F` to search Favorites when it has songs. Elsewhere, including
+an empty Favorites page, it searches Songs. `Ctrl+K` always searches Songs.
 Press `Ctrl+O` to add files.
 Open **Settings → SFX**
 to compare the source and output sample rates. The output describes the

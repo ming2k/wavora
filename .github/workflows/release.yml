@@ -32,7 +32,8 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: wavora-linux-release
+          pattern: wavora-linux-*
+          merge-multiple: true
           path: stage/
 
       - name: Verify downloaded release files
@@ -41,24 +42,26 @@ jobs:
         working-directory: stage
         run: |
           set -euo pipefail
-          archive="wavora-$TAG-x86_64-linux.tar.gz"
           shopt -s nullglob dotglob
           files=(*)
-          if (( ${#files[@]} != 2 )) || [[ ! -f "$archive" || ! -f "$archive.sha256" ]]; then
-            echo "Expected only $archive and its checksum" >&2
+          if (( ${#files[@]} != 4 )); then
+            echo "Expected two Linux archives and their checksums" >&2
             exit 1
           fi
-          sha256sum "$archive" | cmp - "$archive.sha256"
+          for arch in x86_64 aarch64; do
+            archive="wavora-$TAG-$arch-linux.tar.gz"
+            sha256sum "$archive" | cmp - "$archive.sha256"
+          done
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           body: |
-            Download **wavora-${{ inputs.tag || github.ref_name }}-x86_64-linux.tar.gz** and its **.sha256** file into the same directory.
+            Run `uname -m` and download the matching Linux archive (`x86_64` or `aarch64`) and its **.sha256** file into the same directory.
 
             ```bash
-            name=wavora-${{ inputs.tag || github.ref_name }}-x86_64-linux
+            name=wavora-${{ inputs.tag || github.ref_name }}-$(uname -m)-linux
             sha256sum -c "$name.tar.gz.sha256" && tar -xzf "$name.tar.gz" && "./$name/bin/wavora"
             ```
 
@@ -68,5 +71,7 @@ jobs:
           files: |
             stage/wavora-${{ inputs.tag || github.ref_name }}-x86_64-linux.tar.gz
             stage/wavora-${{ inputs.tag || github.ref_name }}-x86_64-linux.tar.gz.sha256
+            stage/wavora-${{ inputs.tag || github.ref_name }}-aarch64-linux.tar.gz
+            stage/wavora-${{ inputs.tag || github.ref_name }}-aarch64-linux.tar.gz.sha256
           generate_release_notes: true
           fail_on_unmatched_files: true

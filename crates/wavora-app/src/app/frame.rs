@@ -520,12 +520,12 @@ impl App {
             } else {
                 false
             }
-        } else if stage_on_screen {
-            self.visuals
-                .read()
-                .is_ok_and(|visual| stage_animating || visual.needs_animation_frame())
         } else {
-            false
+            stage_on_screen
+                && self
+                    .visuals
+                    .read()
+                    .is_ok_and(|visual| stage_animating || visual.needs_animation_frame())
         };
         self.visual_frame_changed = visual_frame_changed;
         if animation_pending

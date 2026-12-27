@@ -1225,11 +1225,8 @@ pub(super) fn volume_control(
 
     // Volume is a non-scrolling anchored popover; wheel adjustment is handled
     // explicitly at the trigger/popover level rather than inside Slider.
-    let scrolled = if trigger.hovered || overlay_hovered {
-        adjust_float_on_scroll(app.wheel_scroll_y(), &mut app.volume, 0.0, 1.0, VOLUME_STEP)
-    } else {
-        false
-    };
+    let scrolled = (trigger.hovered || overlay_hovered)
+        && adjust_float_on_scroll(app.wheel_scroll_y(), &mut app.volume, 0.0, 1.0, VOLUME_STEP);
     if slider_changed || scrolled {
         app.apply_volume_with_feedback();
     } else if mute_clicked {

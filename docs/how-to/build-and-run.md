@@ -6,7 +6,8 @@ install layout.
 
 ## Install a Release Tarball
 
-Download the Linux x86-64 `.tar.gz` archive and its matching `.sha256`
+Run `uname -m` to identify your Linux architecture (`x86_64` or `aarch64`).
+Download the corresponding `.tar.gz` archive and its matching `.sha256`
 file from the [latest release](https://github.com/ming2k/wavora/releases/latest).
 The archive includes statically linked Optics. The system must provide
 libopus, Vulkan 1.3, Wayland and GStreamer 1.20+ with an audio sink.
@@ -25,9 +26,10 @@ retains its permissions when extracted. Run `./bin/wavora` from the extracted
 directory to start the player without installing it.
 
 ```bash
-sha256sum -c wavora-v*-x86_64-linux.tar.gz.sha256 &&
-  tar -xzf wavora-v*-x86_64-linux.tar.gz &&
-  cd wavora-v*-x86_64-linux
+arch=$(uname -m)
+sha256sum -c wavora-v*-"$arch"-linux.tar.gz.sha256 &&
+  tar -xzf wavora-v*-"$arch"-linux.tar.gz &&
+  cd wavora-v*-"$arch"-linux
 ```
 
 For desktop integration, run the following from the extracted directory.
@@ -65,7 +67,8 @@ before running the block with write access to that directory.
 | `libclang` | Required by `bindgen` for Optics FFI generation |
 | Meson & Ninja | Meson 1.8.0 or later |
 | `pkg-config` | Required to locate Optics and system libraries |
-| Graphics & windowing | Vulkan 1.3 (`libvulkan`), Slang (`slangc`), Wayland (`libwayland`, `wayland-protocols`, `libxkbcommon`) |
+| Optics shaders | Python 3.11+, curl, xz and sha256sum for the release archive, or `slangc` to compile shaders from Git |
+| Graphics & windowing | Vulkan 1.3 (`libvulkan`), Wayland (`libwayland`, `wayland-protocols`, `libxkbcommon`) |
 | Text & fonts | `fontconfig`, `freetype2`, `harfbuzz`, `fribidi` |
 | Opus decoding | libopus development files (`libopus-dev` on Ubuntu) |
 | Audio output | GStreamer 1.20+ (`gstreamer-1.0`, `gstreamer-plugins-base`, `gstreamer-plugins-good`, `gstreamer-pipewire`) |
@@ -73,15 +76,22 @@ before running the block with write access to that directory.
 
 ### Build Wavora
 
-Cargo automatically fetches the pinned Optics release tag from `Cargo.toml`
-and builds its native static archives via Meson (`features = ["static"]`). A
-separate system installation of Optics is not required.
-
-Build the locked release binary:
+Cargo fetches the pinned Optics Rust bindings from Git. Meson builds the
+native libraries and Wavora links them statically. To build without Slang,
+run the following from the Wavora project root. Choose a new directory for
+the Optics source archive. The script verifies its SHA-256 before extraction.
 
 ```bash
+mkdir -p target
+scripts/fetch-optics.sh target/optics
+export OPTICS_SOURCE_DIR="$PWD/target/optics"
 cargo build --workspace --release --locked
 ```
+
+Reuse that directory for subsequent builds of the same Optics version.
+After a version change, fetch the new archive into a fresh directory.
+If you already have `slangc` on PATH, leave `OPTICS_SOURCE_DIR` unset to
+compile the built-in shaders directly from the pinned Git checkout.
 
 Check runtime libraries and create the archive in `target/stage/`. The
 script uses `CARGO_TARGET_DIR` when set. It checks runtime dependencies and

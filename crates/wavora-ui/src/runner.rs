@@ -157,6 +157,15 @@ fn require_supported_optics() -> Result<(), UiError> {
     Ok(())
 }
 
+// Empty Favorites has no search field to receive Ctrl+F.
+fn search_view(current: View, favorite_count: usize) -> View {
+    if current == View::Favorites && favorite_count > 0 {
+        View::Favorites
+    } else {
+        View::Library
+    }
+}
+
 /// Maps a pressed key to a transport action.
 #[must_use]
 pub fn shortcut_action(k: i32) -> Option<ShortcutAction> {
@@ -409,9 +418,7 @@ pub fn run() -> Result<(), UiError> {
                     match event.key {
                         KEY_F => {
                             app.close_lyrics_sheet();
-                            if app.view != View::Favorites {
-                                app.view = View::Library;
-                            }
+                            app.view = search_view(app.view, app.favorite_count());
                             crate::ui::kit::request_search_focus();
                         }
                         KEY_K => {
@@ -664,6 +671,13 @@ mod tests {
             message.contains(&format!("needs Optics {major}.{minor}.{patch}")),
             "the message must name the ABI it enforces: {message}"
         );
+    }
+
+    #[test]
+    fn local_search_targets_a_visible_field() {
+        assert_eq!(search_view(View::Favorites, 0), View::Library);
+        assert_eq!(search_view(View::Favorites, 1), View::Favorites);
+        assert_eq!(search_view(View::Library, 1), View::Library);
     }
 
     #[test]

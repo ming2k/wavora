@@ -18,7 +18,7 @@ Wavora 是一款面向 **Linux** 的纯本地音乐播放器，原生支持 **Wa
 
 ## 下载与运行
 
-从[最新发行版](https://github.com/ming2k/wavora/releases/latest)下载 **Linux x86-64** 压缩包（`.tar.gz`）。在解压目录中运行 `./bin/wavora`。如需启动时扫描音乐目录，可将路径作为参数传入。
+运行 `uname -m` 查看架构，再从[发行页面](https://github.com/ming2k/wavora/releases/latest)下载对应的 Linux 压缩包（`x86_64` 或 `aarch64`）。在解压目录中运行 `./bin/wavora`。如需启动时扫描音乐目录，可将路径作为参数传入。
 
 ```bash
 ./bin/wavora ~/Music

@@ -18,7 +18,7 @@ Wavora is a local-only music player for **Linux** with native **Wayland** suppor
 
 ## Download and run
 
-Download the **Linux x86-64** archive (`.tar.gz`) from the [latest release](https://github.com/ming2k/wavora/releases/latest). Extract it and run `./bin/wavora` from the extracted directory. To scan a music folder on startup, pass its path as an argument.
+Run `uname -m` and choose the matching Linux archive (`x86_64` or `aarch64`) from the [release assets](https://github.com/ming2k/wavora/releases/latest). Extract it and run `./bin/wavora` from the extracted directory. To scan a music folder on startup, pass its path as an argument.
 
 ```bash
 ./bin/wavora ~/Music

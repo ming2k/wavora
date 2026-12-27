@@ -4,6 +4,13 @@ set -euo pipefail
 
 target_dir=$(realpath "${CARGO_TARGET_DIR:-target}")
 binary="$target_dir/release/wavora"
+arch=$(uname -m)
+machine=$(LC_ALL=C readelf -hW "$binary" | awk '/Machine:/ {print $NF}')
+case "$arch:$machine" in
+    x86_64:X86-64|aarch64:AArch64) ;;
+    *) echo "Unsupported or mismatched Linux host ($arch) and ELF machine ($machine)" >&2; exit 1 ;;
+esac
+
 dynamic=$(readelf -dW "$binary")
 if grep -Ei 'NEEDED.*liboptics.*[.]so|[(](RPATH|RUNPATH)[)]' <<<"$dynamic"; then
     echo "Unexpected Optics shared dependency or embedded library search path" >&2
@@ -24,7 +31,7 @@ if [[ "$tag" != "v$version" ]]; then
     exit 1
 fi
 
-name="wavora-$tag-x86_64-linux"
+name="wavora-$tag-$arch-linux"
 root=$(mktemp -d "$target_dir/package.XXXXXXXX")
 trap 'rm -rf "$root"' EXIT
 STAGE_DIR="$root/$name"

@@ -54,6 +54,41 @@ pub(super) fn library(
 ) {
     let p = palette();
     let toolbar_width = (width - CONTENT_PAD).max(1.0);
+    if favorites_only && app.favorite_count() == 0 {
+        kit::fill(frame);
+        kit::empty_state(
+            frame,
+            app_icons,
+            Glyph::Heart,
+            Some(text(language, Key::EmptyFavorites)),
+            text(language, Key::EmptyFavoritesHint),
+            (toolbar_width - space::XXL * 2.0).max(1.0),
+        );
+        frame
+            .row()
+            .padding(Insets {
+                right: CONTENT_PAD,
+                ..Insets::ZERO
+            })
+            .show(|frame| {
+                kit::fill(frame);
+                if kit::button(
+                    frame,
+                    "favorites-browse-songs",
+                    text(language, Key::BrowseSongs),
+                    Some(app_icons.get(Glyph::Music)),
+                    Tone::Primary,
+                )
+                .clicked
+                {
+                    app.view = View::Library;
+                }
+                kit::fill(frame);
+            });
+        kit::fill(frame);
+        return;
+    }
+
     let available = (toolbar_width - control::SM - space::SM).max(1.0);
     let show_summary = available >= search::MIN_WIDTH + space::SM + search::SUMMARY_MIN;
     let search_width = if show_summary {
@@ -159,25 +194,7 @@ pub(super) fn library(
     app.visible_track_indices(favorites_only);
     if app.derived_visible(favorites_only).is_empty() {
         let empty_width = (width - 80.0).clamp(240.0, 440.0);
-        if !search_buf.as_str().trim().is_empty() {
-            kit::empty_state(
-                frame,
-                app_icons,
-                Glyph::Search,
-                Some(text(language, Key::NoMatchingTracks)),
-                text(language, Key::NoMatchingTracksHint),
-                empty_width,
-            );
-        } else if favorites_only {
-            kit::empty_state(
-                frame,
-                app_icons,
-                Glyph::Heart,
-                None,
-                text(language, Key::EmptyFavorites),
-                empty_width,
-            );
-        } else {
+        if app.search.is_empty() {
             kit::empty_state(
                 frame,
                 app_icons,
@@ -224,6 +241,15 @@ pub(super) fn library(
                         }
                     }
                 });
+        } else {
+            kit::empty_state(
+                frame,
+                app_icons,
+                Glyph::Search,
+                Some(text(language, Key::NoMatchingTracks)),
+                text(language, Key::NoMatchingTracksHint),
+                empty_width,
+            );
         }
         return;
     }

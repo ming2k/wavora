@@ -42,11 +42,11 @@ zip = { version = "4.0", default-features = false, features = ["deflate"] }
 # through each wrapper's documented `sys` re-export (`optics_ui::sys`), so the
 # `-sys` crates and the `static` feature wiring stay owned by the wrapper the
 # code actually calls.
-optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.128" }
-optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.128", features = ["static"] }
-optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.128", features = ["static"] }
-optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.128", features = ["static"] }
-optics-window = { git = "https://github.com/ming2k/optics", tag = "v0.0.128", features = ["static"] }
+optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.129" }
+optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.129", features = ["static"] }
+optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.129", features = ["static"] }
+optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.129", features = ["static"] }
+optics-window = { git = "https://github.com/ming2k/optics", tag = "v0.0.129", features = ["static"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 roxmltree = "0.21"
 svgtypes = "0.16"

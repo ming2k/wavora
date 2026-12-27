@@ -41,8 +41,19 @@ jobs:
           diff -r assets/icons/solid "$RUNNER_TEMP/icons/solid"
 
   verify:
-    name: fmt + clippy + test + build
-    runs-on: ubuntu-24.04
+    name: Test and package Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    env:
+      CC: clang-19
+      CXX: clang++-19
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,11 +66,11 @@ jobs:
 
       - name: Install system dependencies
         run: |
-          sudo add-apt-repository ppa:ubuntu-toolchain-r/test -y
+          test "$(uname -m)" = "${{ matrix.arch }}"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential gcc-15 g++-15 ninja-build pkg-config \
-            libvulkan-dev vulkan-tools \
+            build-essential clang-19 libclang-19-dev ninja-build pkg-config \
+            libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers \
             libwayland-dev libxkbcommon-dev wayland-protocols \
             libopus-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
@@ -71,29 +82,19 @@ jobs:
       - name: Install Meson ≥ 1.8 (Optics needs the stable wayland module)
         run: sudo python3 -m pip install --break-system-packages 'meson>=1.8.0'
 
-      - name: Install the Slang shader compiler for Optics
+      - name: Verify Optics release sources with bundled shaders
         run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP"
-          curl --fail --silent --show-error --location --retry 3 -o slang.tar.gz \
-            https://github.com/shader-slang/slang/releases/download/v2026.21/slang-2026.21-linux-x86_64.tar.gz
-          echo '691f9341e5bec099eec97ee30a83bcbef541cee7fe3b4de68a821d42f9506c2f  slang.tar.gz' | sha256sum -c -
-          mkdir -p slang
-          tar -xzf slang.tar.gz -C slang
-          "$RUNNER_TEMP/slang/bin/slangc" -version
-          echo "$RUNNER_TEMP/slang/bin" >> "$GITHUB_PATH"
+          scripts/fetch-optics.sh "$RUNNER_TEMP/optics"
+          echo "OPTICS_SOURCE_DIR=$RUNNER_TEMP/optics" >> "$GITHUB_ENV"
 
-      - name: Cache cargo registry
+      - name: Cache Cargo dependencies and native build outputs
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
-
-      - name: Select the native compiler
-        run: echo "CC=gcc-15" >> "$GITHUB_ENV"
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
 
       - name: cargo fmt
         run: cargo fmt --all --check
@@ -106,7 +107,9 @@ jobs:
         with:
           tool: nextest
 
-      - name: cargo nextest
+      - name: Run tests with Vulkan compute required
+        env:
+          OPTICS_TEST_REQUIRE_GPU: '1'
         run: |
           cargo nextest run --locked --profile ci --workspace --all-targets
           cargo test --doc --locked --workspace
@@ -124,6 +127,6 @@ jobs:
         if: inputs.source_ref != ''
         uses: actions/upload-artifact@v4
         with:
-          name: wavora-linux-release
+          name: wavora-linux-${{ matrix.arch }}
           path: ${{ runner.temp }}/wavora-stage/
           if-no-files-found: error

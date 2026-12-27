@@ -481,7 +481,7 @@ fn compact_search_accepts_immediate_typing_and_keeps_focus_after_clear() {
 }
 
 #[test]
-fn collection_toolbar_fits_narrow_and_wide_panels_without_duplicate_titles() {
+fn empty_favorites_centers_browse_action_and_opens_songs() {
     let mut ui = Ui::headless().unwrap();
     let icons = Icons::register(&mut ui);
     let root = tempfile::tempdir().unwrap();
@@ -492,14 +492,84 @@ fn collection_toolbar_fits_narrow_and_wide_panels_without_duplicate_titles() {
         SharedVisualState::default(),
     )
     .unwrap();
+    app.set_search("piano");
+    let mut buf = TextBuf::new(256, &app.search);
+    for (w, language) in [
+        (268.0, Language::English),
+        (1120.0, Language::SimplifiedChinese),
+    ] {
+        app.view = View::Favorites;
+        let size = (w, 520.0);
+        let mut render = |input: &Input| {
+            ui.frame(input, |frame| {
+                kit::begin_tooltip_frame();
+                frame.set_theme(dark_theme());
+                frame
+                    .column()
+                    .width(w)
+                    .height(size.1)
+                    .cross(Align::Stretch)
+                    .gap(space::SM)
+                    .show(|frame| {
+                        library::library(
+                            &mut app, frame, &icons, true, w, size.1, language, &mut buf,
+                        );
+                    });
+            });
+            let snapshot = ui.snapshot().unwrap();
+            ui.activate(&snapshot).unwrap();
+            assert!(ui.stats().overflow.is_empty(), "{:?}", ui.stats().overflow);
+            let nodes = snapshot.accessibility_nodes();
+            assert!(
+                !nodes
+                    .iter()
+                    .any(|n| n.role == optics_ui::A11yRole::TextField
+                        || n.name.as_deref() == Some(text(language, Key::Play)))
+            );
+            nodes
+                .iter()
+                .find(|n| n.name.as_deref() == Some(text(language, Key::BrowseSongs)))
+                .unwrap()
+                .bounds
+        };
+        let idle = Input::new(size, 1.0 / 60.0);
+        render(&idle);
+        let button = render(&idle);
+        let x = button.x + button.w / 2.0;
+        let y = button.y + button.h / 2.0;
+        assert!((x - (w - CONTENT_PAD) / 2.0).abs() < 1.0, "{button:?}");
+        assert!(y > size.1 * 0.5 && y < size.1 * 0.75, "{button:?}");
+        let mut press = Input::new(size, 1.0 / 60.0);
+        press.set_cursor(x, y);
+        press.set_mouse_pressed(MouseButton::Left, true);
+        press.set_mouse_down(MouseButton::Left, true);
+        render(&press);
+        let mut release = Input::new(size, 1.0 / 60.0);
+        release.set_cursor(x, y);
+        release.set_mouse_released(MouseButton::Left, true);
+        render(&release);
+        assert_eq!(app.view, View::Library);
+        assert_eq!(app.search, "piano");
+    }
+    icons.unregister(&mut ui);
+}
+
+#[test]
+fn collection_toolbar_fits_narrow_and_wide_panels_without_duplicate_titles() {
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
+    let root = tempfile::tempdir().unwrap();
+    let mut app = populated_library_app(root.path());
     let mut buf = TextBuf::new(256, "");
+    let whitespace = " ".repeat(16);
+    let long_query = "very long search text ".repeat(8);
     for w in [268.0, 395.0, 396.0, 600.0, 1120.0] {
         let input = Input::new((w, 520.0), 1.0 / 60.0);
         for (favorites, action, key) in [
             (false, Key::Import, Key::Songs),
             (true, Key::Play, Key::Favorites),
         ] {
-            for query in ["", "very long search text ".repeat(8).as_str()] {
+            for query in ["", whitespace.as_str(), long_query.as_str()] {
                 app.set_search(query);
                 buf.set(query);
                 for _ in 0..2 {
@@ -539,6 +609,8 @@ fn collection_toolbar_fits_narrow_and_wide_panels_without_duplicate_titles() {
                             .find(|n| n.name.as_deref() == Some(text(Language::English, key)))
                     };
                     assert!(find(key).is_none());
+                    assert!(find(Key::AddMonitoredFolder).is_none());
+                    assert!(find(Key::BrowseSongs).is_none());
                     let field = nodes
                         .iter()
                         .find(|n| n.role == optics_ui::A11yRole::TextField)
@@ -1422,12 +1494,7 @@ fn queue_item_artwork_play_overlay_preserves_hover_and_click() {
     }
 }
 
-#[test]
-fn home_renders_daily_mix_quick_actions_and_track_grids() {
-    let mut ui = Ui::headless().expect("create headless ui");
-    let app_icons = Icons::register(&mut ui);
-    let sandbox = tempfile::tempdir().unwrap();
-    let root = sandbox.path();
+fn populated_library_app(root: &std::path::Path) -> App {
     let store = PersistenceStore::in_dir(root);
     {
         let mut catalog =
@@ -1480,13 +1547,22 @@ fn home_renders_daily_mix_quick_actions_and_track_grids() {
         }
     }
 
-    let mut app = App::new(
+    App::new(
         AppConfig::default(),
         store,
         &[],
         SharedVisualState::default(),
     )
-    .expect("create test app");
+    .expect("create test app")
+}
+
+#[test]
+fn home_renders_daily_mix_quick_actions_and_track_grids() {
+    let mut ui = Ui::headless().expect("create headless ui");
+    let app_icons = Icons::register(&mut ui);
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let mut app = populated_library_app(root);
 
     assert_eq!(app.tracks().len(), 10);
     assert_eq!(app.favorite_count(), 5);
