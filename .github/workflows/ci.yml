@@ -90,23 +90,29 @@ jobs:
 
       - name: Verify Optics release sources with bundled shaders
         run: |
-          scripts/fetch-optics.sh "$RUNNER_TEMP/optics"
-          echo "OPTICS_SOURCE_DIR=$RUNNER_TEMP/optics" >> "$GITHUB_ENV"
+          scripts/fetch-optics.py "$RUNNER_TEMP/optics"
+          ln -s "$RUNNER_TEMP/optics/source.toml" .cargo/config.toml
 
       - name: Cache Cargo dependencies and native build outputs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
-            ~/.cargo/git
             target
           key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+
+      - name: Fetch locked dependencies and verify the Optics source
+        run: |
+          cargo fetch --locked
+          cargo metadata --format-version=1 --frozen | jq -e --arg source "$RUNNER_TEMP/optics/crates/" '
+            [.packages[] | select(.name | startswith("optics-"))] |
+            length == 9 and all(.[]; .manifest_path | startswith($source))'
 
       - name: cargo fmt
         run: cargo fmt --all --check
 
       - name: cargo clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --frozen --workspace --all-targets -- -D warnings
 
       - name: Install nextest
         uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
@@ -117,11 +123,11 @@ jobs:
         env:
           OPTICS_TEST_REQUIRE_GPU: '1'
         run: |
-          cargo nextest run --locked --profile ci --workspace --all-targets
-          cargo test --doc --locked --workspace
+          cargo nextest run --frozen --profile ci --workspace --all-targets
+          cargo test --doc --frozen --workspace
 
-      - name: cargo build (release, locked)
-        run: cargo build --workspace --release --locked
+      - name: cargo build (release, frozen)
+        run: cargo build --workspace --release --frozen
 
       - name: Check runtime dependencies and package the verified binary
         env:

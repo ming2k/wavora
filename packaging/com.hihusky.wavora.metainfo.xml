@@ -38,27 +38,27 @@
   </branding>
   <screenshots>
     <screenshot type="default">
-      <image type="source" width="2338" height="1522">https://raw.githubusercontent.com/ming2k/wavora/v0.0.21/packaging/screenshots/home.png</image>
+      <image type="source" width="2338" height="1522">https://raw.githubusercontent.com/ming2k/wavora/main/packaging/screenshots/home.jpg</image>
       <caption>Home view with daily mix, recently played tracks, and quick actions</caption>
       <caption xml:lang="zh-CN">主页视图：每日推荐、最近播放与快捷入口</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="2230" height="1608">https://raw.githubusercontent.com/ming2k/wavora/v0.0.21/packaging/screenshots/visual-stage.png</image>
+      <image type="source" width="2230" height="1608">https://raw.githubusercontent.com/ming2k/wavora/main/packaging/screenshots/visual-stage.jpg</image>
       <caption>Audio-reactive visual stage with synchronized bilingual lyrics</caption>
       <caption xml:lang="zh-CN">实时音频视觉舞台与双语同步歌词</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="2334" height="1524">https://raw.githubusercontent.com/ming2k/wavora/v0.0.21/packaging/screenshots/albums.png</image>
+      <image type="source" width="2334" height="1524">https://raw.githubusercontent.com/ming2k/wavora/main/packaging/screenshots/albums.jpg</image>
       <caption>Local album library grid</caption>
       <caption xml:lang="zh-CN">本地专辑库网格视图</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="2160" height="1508">https://raw.githubusercontent.com/ming2k/wavora/v0.0.21/packaging/screenshots/equalizer.png</image>
+      <image type="source" width="2160" height="1508">https://raw.githubusercontent.com/ming2k/wavora/main/packaging/screenshots/equalizer.jpg</image>
       <caption>Equalizer and audio effects with real-time spectrum, preamp, stereo width, and peak limiter</caption>
       <caption xml:lang="zh-CN">均衡器与音效面板：实时频谱、前级增益、立体声宽度与峰值限制器</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="2170" height="1512">https://raw.githubusercontent.com/ming2k/wavora/v0.0.21/packaging/screenshots/lyrics.png</image>
+      <image type="source" width="2170" height="1512">https://raw.githubusercontent.com/ming2k/wavora/main/packaging/screenshots/lyrics.jpg</image>
       <caption>Now playing view with synchronized scrolling lyrics</caption>
       <caption xml:lang="zh-CN">正在播放与滚动歌词视图</caption>
     </screenshot>

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Wavora now uses Optics v0.0.131. CI and [archive builds](docs/how-to/build-and-run.md#build-wavora)
+  use one verified download for the Rust bindings, native libraries and
+  shaders. Cargo uses the checksums bundled with Optics. The locked build
+  can run offline after fetching registry crates.
+
 ## [0.0.23] - 2026-12-27
 
 ### Added

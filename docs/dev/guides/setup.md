@@ -8,8 +8,7 @@ archive or install `slangc` to compile from Git. Install development packages fo
 Vulkan, Wayland, XKB, libopus, GStreamer, PipeWire, systemd and the font stack.
 The [CI workflow](../../../.github/workflows/ci.yml) lists Ubuntu packages.
 Install cargo-nextest for unit and integration tests. To reproduce the CI
-build without Slang, first follow the [archive setup](../../how-to/build-and-run.md#build-wavora)
-and keep `OPTICS_SOURCE_DIR` exported for all Cargo commands.
+build without Slang, follow the [archive setup](../../how-to/build-and-run.md#build-wavora).
 
 ```bash
 cargo check -p wavora --locked
@@ -23,10 +22,11 @@ catalog. See the [CLI reference](../../reference/cli.md).
 
 ## Optics source and linking
 
-Cargo resolves the Rust bindings from the locked Optics tag. CI uses
-`scripts/fetch-optics.sh` to select the corresponding release asset with
-bundled shaders for the native Meson build. GitHub's automatic source
-snapshots lack those files. The system Vulkan loader, Wayland and GStreamer remain runtime
+CI runs `scripts/fetch-optics.py` once and configures Cargo source replacement.
+The frozen build reads all nine Optics packages and the native Meson project
+from the same verified archive. The script requires the Cargo checksums
+shipped with each Optics crate. GitHub's automatic snapshots lack bundled shaders.
+The system Vulkan loader, Wayland and GStreamer remain runtime
 dependencies. A separate system installation of Optics is unnecessary.
 
 When changing Optics itself, follow the [linked worktree guide](local-worktree.md).

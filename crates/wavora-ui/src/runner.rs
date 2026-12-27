@@ -88,8 +88,8 @@ pub enum UiError {
     Window(#[from] optics_app::RunError),
 }
 
-/// Require Wayland touch grabs, frame hints and queued compute submissions.
-pub const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 128);
+/// Require the Optics ABI with unversioned UI descriptors and explicit surface color spaces.
+pub const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 131);
 
 // A pre-1.0 patch release may change C descriptor layouts. The dependency
 // floor controls the release pin. The selected headers control the binary ABI.

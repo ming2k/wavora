@@ -109,10 +109,10 @@ cargo check -p wavora
 Land and tag Optics first. In an unpatched checkout containing the Wavora
 changes, set `optics-build` and all four wrappers in `Cargo.toml` to the same
 release. Keep `features = ["static"]` on the wrappers. Update the SHA-256
-in `scripts/fetch-optics.sh` from the matching Optics release asset.
-[Fetch a fresh archive](../../how-to/build-and-run.md#build-wavora) and
-export `OPTICS_SOURCE_DIR` for the checks below. Leave `OPTICS_BUILD_DIR`
-unset so the build exercises the new bundled shaders.
+in `[workspace.metadata.optics]` in `Cargo.toml` from the matching Optics release asset.
+Resolve the new Git revision in the unpatched lockfile before enabling
+source replacement. Then [prepare the archive](../../how-to/build-and-run.md#build-wavora).
+Leave `OPTICS_SOURCE_DIR` and `OPTICS_BUILD_DIR` unset for the checks below.
 If the new code requires newer native APIs,
 update `MINIMUM_LINKED_OPTICS` in `wavora-ui/src/runner.rs`. The pin tests
 compare both the manifest and the resolved packages against this floor.

@@ -19,6 +19,9 @@ rust-version = "1.92"
 license = "MIT"
 repository = "https://github.com/ming2k/wavora"
 
+[workspace.metadata.optics]
+sha256 = "b4e4a61ab394a84f180c6a2da8d3438bfecd4833eb22c3e344e29f7efcec1951"
+
 [workspace.dependencies]
 crossbeam-channel = "0.5.15"
 blake3 = "1.8.5"
@@ -42,11 +45,11 @@ zip = { version = "4.0", default-features = false, features = ["deflate"] }
 # through each wrapper's documented `sys` re-export (`optics_ui::sys`), so the
 # `-sys` crates and the `static` feature wiring stay owned by the wrapper the
 # code actually calls.
-optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.129" }
-optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.129", features = ["static"] }
-optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.129", features = ["static"] }
-optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.129", features = ["static"] }
-optics-window = { git = "https://github.com/ming2k/optics", tag = "v0.0.129", features = ["static"] }
+optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.131" }
+optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.131", features = ["static"] }
+optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.131", features = ["static"] }
+optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.131", features = ["static"] }
+optics-window = { git = "https://github.com/ming2k/optics", tag = "v0.0.131", features = ["static"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 roxmltree = "0.21"
 svgtypes = "0.16"

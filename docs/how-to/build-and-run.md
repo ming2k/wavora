@@ -67,7 +67,7 @@ before running the block with write access to that directory.
 | `libclang` | Required by `bindgen` for Optics FFI generation |
 | Meson & Ninja | Meson 1.8.0 or later |
 | `pkg-config` | Required to locate Optics and system libraries |
-| Optics shaders | Python 3.11+, curl, xz and sha256sum for the release archive, or `slangc` to compile shaders from Git |
+| Optics shaders | Python 3.11+, curl, tar and xz for the release archive, or `slangc` to compile shaders from Git |
 | Graphics & windowing | Vulkan 1.3 (`libvulkan`), Wayland (`libwayland`, `wayland-protocols`, `libxkbcommon`) |
 | Text & fonts | `fontconfig`, `freetype2`, `harfbuzz`, `fribidi` |
 | Opus decoding | libopus development files (`libopus-dev` on Ubuntu) |
@@ -76,22 +76,31 @@ before running the block with write access to that directory.
 
 ### Build Wavora
 
-Cargo fetches the pinned Optics Rust bindings from Git. Meson builds the
-native libraries and Wavora links them statically. To build without Slang,
-run the following from the Wavora project root. Choose a new directory for
-the Optics source archive. The script verifies its SHA-256 before extraction.
+Use a clean checkout without a local Cargo patch. The archive supplies
+both the Rust packages and the native libraries with bundled shaders.
+Cargo keeps the pinned Git identities in `Cargo.lock`. The following
+commands set up that source for every Cargo command in this checkout.
 
 ```bash
-mkdir -p target
-scripts/fetch-optics.sh target/optics
-export OPTICS_SOURCE_DIR="$PWD/target/optics"
-cargo build --workspace --release --locked
+set -eu
+scripts/fetch-optics.py ../wavora-optics
+ln -s "$PWD/../wavora-optics/source.toml" .cargo/config.toml
+cargo fetch --locked
+cargo build --workspace --release --frozen
 ```
 
-Reuse that directory for subsequent builds of the same Optics version.
-After a version change, fetch the new archive into a fresh directory.
-If you already have `slangc` on PATH, leave `OPTICS_SOURCE_DIR` unset to
-compile the built-in shaders directly from the pinned Git checkout.
+The script checks the SHA-256 pinned in `Cargo.toml` before extracting into
+a new directory. To use a local archive, pass `--archive FILE` to the script.
+With all registry crates staged, skip `cargo fetch` and build offline.
+Leave `OPTICS_SOURCE_DIR` and `OPTICS_BUILD_DIR` unset. Cargo reads the
+Rust crates directly from the archive and Meson finds the same source tree.
+
+The archive includes Cargo checksums and each crate names its own workspace.
+You can also extract it inside the application directory in a sandbox.
+On an upgrade, move the old extraction aside and run the fetch script
+again at the same location. To use Git and Slang instead, remove only
+the symlink created above. Leave the local development patch in place
+in linked worktrees.
 
 Check runtime libraries and create the archive in `target/stage/`. The
 script uses `CARGO_TARGET_DIR` when set. It checks runtime dependencies and
