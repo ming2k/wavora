@@ -7,8 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.24] - 2026-12-28
+
 ### Changed
 
+- AppStream now uses smaller JPEG screenshots for all five views. Packaging
+  checks verify the screenshot files and the current release entry.
 - Wavora now uses Optics v0.0.131. CI and [archive builds](docs/how-to/build-and-run.md#build-wavora)
   use one verified download for the Rust bindings, native libraries and
   shaders. Cargo uses the checksums bundled with Optics. The locked build
@@ -424,7 +428,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.23...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.24...HEAD
+[0.0.24]: https://github.com/ming2k/wavora/releases/tag/v0.0.24
 [0.0.23]: https://github.com/ming2k/wavora/releases/tag/v0.0.23
 [0.0.22]: https://github.com/ming2k/wavora/releases/tag/v0.0.22
 [0.0.21]: https://github.com/ming2k/wavora/releases/tag/v0.0.21

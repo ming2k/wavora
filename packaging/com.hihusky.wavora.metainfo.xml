@@ -64,6 +64,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.24" date="2026-12-28">
+      <description>
+        <p>Wavora now uses Optics 0.0.131. Smaller JPEG screenshots reduce download sizes in software centers.</p>
+        <p xml:lang="zh-CN">Wavora 已升级至 Optics 0.0.131。软件中心现在使用更小的 JPEG 截图，减少下载流量。</p>
+      </description>
+    </release>
     <release version="0.0.23" date="2026-12-27">
       <description>
         <p>Wavora now supports ARM64 Linux alongside x86-64 and uses Optics 0.0.129. When Favorites is empty, it shows how to save songs and lets you return to Songs without losing your search.</p>
