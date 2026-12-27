@@ -11,6 +11,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -24,9 +27,10 @@ jobs:
     name: packaging + docs sync guards (no toolchain)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.source_ref || github.ref }}
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
 
       - name: Packaging MIME registration matches code
         run: bash scripts/check-packaging-sync.sh
@@ -55,13 +59,15 @@ jobs:
       CC: clang-19
       CXX: clang++-19
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.source_ref || github.ref }}
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           components: rustfmt, clippy
 
       - name: Install system dependencies
@@ -88,7 +94,7 @@ jobs:
           echo "OPTICS_SOURCE_DIR=$RUNNER_TEMP/optics" >> "$GITHUB_ENV"
 
       - name: Cache Cargo dependencies and native build outputs
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -103,7 +109,7 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Install nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: nextest
 
@@ -125,8 +131,9 @@ jobs:
 
       - name: Upload desktop archive and checksum
         if: inputs.source_ref != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wavora-linux-${{ matrix.arch }}
           path: ${{ runner.temp }}/wavora-stage/
+          compression-level: 0
           if-no-files-found: error
