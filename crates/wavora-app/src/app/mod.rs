@@ -147,11 +147,13 @@ enum TableActivationTarget {
 
 #[derive(Debug, Default)]
 struct TableActivationTracker {
+    selected: Option<TableActivationTarget>,
     pending: Option<(TableActivationTarget, Instant)>,
 }
 
 impl TableActivationTracker {
     fn register(&mut self, target: TableActivationTarget, now: Instant) -> bool {
+        self.selected = Some(target);
         let activates = self.pending.is_some_and(|(pending, clicked_at)| {
             pending == target
                 && now.saturating_duration_since(clicked_at) <= TABLE_ACTIVATION_INTERVAL
@@ -313,6 +315,8 @@ pub struct App {
     /// Cleared on view change, playback restart, and when the row it names
     /// leaves the catalog.
     track_menu: Option<TrackMenuTarget>,
+    track_menu_requested: bool,
+    table_press: menu::TablePress,
     /// The track whose "add to playlist" picker popover is open, or `None`.
     playlist_picker: Option<TrackMenuTarget>,
     /// Cached user-playlist memberships for the last inspected track so the
@@ -359,6 +363,22 @@ impl App {
     }
 }
 
+/// A track can appear on more than one Home shelf at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeShelf {
+    Recent,
+    MostPlayed,
+    DailyMix,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuOrigin {
+    Table(View),
+    Home(HomeShelf),
+    PlaylistEntry(i64),
+    QueuePosition(usize),
+}
+
 /// Which track a row context menu belongs to, and where it was opened from.
 ///
 /// The anchor is stored as plain numbers rather than a `Rect` because
@@ -366,11 +386,10 @@ impl App {
 /// a point on screen that only the UI layer will draw at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackMenuTarget {
-    /// Identifies the clicked occurrence when a playlist contains repeats.
-    playlist_entry: Option<i64>,
+    origin: MenuOrigin,
     pub track_id: TrackId,
-    /// Anchored rectangle in logical pixels: `(x, y, w, h)` of the row that
-    /// opened the menu. Kept for the menu's lifetime so a scrolling table
+    /// Pointer anchor or fallback row rectangle in logical pixels.
+    /// Kept for the menu's lifetime so a scrolling table
     /// cannot drag its own popup along with it.
     pub anchor: (f32, f32, f32, f32),
 }

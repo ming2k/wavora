@@ -209,7 +209,7 @@ fn destination(
         p.text_secondary.lerp(p.text, motion.hover_t)
     };
     let bg = if selected {
-        p.accent_soft.lerp(p.pressed, motion.active_t * 0.45)
+        p.selected_fill(motion.hover_t, motion.active_t)
     } else {
         Color::TRANSPARENT
             .lerp(p.hover, motion.hover_t)
@@ -329,12 +329,14 @@ pub(super) fn main_content(
         Option<&optics_gfx::Device>,
         &SharedVisualState,
     )>,
-    search_buf: &mut TextBuf,
-    playlist_name_buf: &mut TextBuf,
+    search_buf: &mut SearchBuffers,
+    playlist_dialog: &mut PlaylistDialog,
 ) {
     let p = palette();
     let is_home = app.view == View::Home;
-    let track_list = matches!(app.view, View::Library | View::Favorites);
+    let has_toolbar = matches!(app.view, View::Library | View::Favorites | View::Recent)
+        || (app.view == View::Albums && app.selected_album().is_none())
+        || (app.view == View::Playlists && !app.playlist_detail_open());
     let panel_insets = if is_home {
         Insets::ZERO
     } else {
@@ -345,11 +347,7 @@ pub(super) fn main_content(
             CONTENT_PAD
         };
         Insets {
-            top: if track_list || (app.view == View::Playlists && !app.playlist_detail_open()) {
-                space::LG
-            } else {
-                pad
-            },
+            top: if has_toolbar { collection::TOP } else { pad },
             right: 0.0,
             bottom: pad,
             left: pad,
@@ -361,7 +359,11 @@ pub(super) fn main_content(
     frame
         .column()
         .flex(1.0)
-        .gap(if track_list { space::SM } else { space::LG })
+        .gap(if has_toolbar {
+            collection::TOOLBAR_GAP
+        } else {
+            space::LG
+        })
         .padding(panel_insets)
         .cross(Align::Stretch)
         .bg(p.surface)
@@ -394,7 +396,7 @@ pub(super) fn main_content(
                     inner_width,
                     inner_height,
                     language,
-                    search_buf,
+                    &mut search_buf.tracks,
                 );
             }
             View::Albums => albums::albums(
@@ -405,6 +407,7 @@ pub(super) fn main_content(
                 inner_height,
                 language,
                 galleries,
+                &mut search_buf.albums,
             ),
             View::Favorites => {
                 library(
@@ -415,7 +418,7 @@ pub(super) fn main_content(
                     inner_width,
                     inner_height,
                     language,
-                    search_buf,
+                    &mut search_buf.tracks,
                 );
             }
             View::Playlists => {
@@ -427,7 +430,7 @@ pub(super) fn main_content(
                     inner_height,
                     language,
                     galleries,
-                    playlist_name_buf,
+                    playlist_dialog,
                 );
             }
             View::Settings => settings(

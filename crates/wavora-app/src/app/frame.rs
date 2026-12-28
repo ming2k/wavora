@@ -413,11 +413,11 @@ impl App {
             ShortcutAction::Previous => self.previous(),
             ShortcutAction::Next => self.next(),
             ShortcutAction::VolumeUp => {
-                self.volume += 0.05;
+                self.volume += Self::VOLUME_STEP;
                 self.apply_volume_with_feedback();
             }
             ShortcutAction::VolumeDown => {
-                self.volume -= 0.05;
+                self.volume -= Self::VOLUME_STEP;
                 self.apply_volume_with_feedback();
             }
             ShortcutAction::ToggleMute => self.toggle_mute(),

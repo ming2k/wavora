@@ -17,7 +17,7 @@ versions because resetting an unfamiliar catalog destroys user data.
 | Retry semantics | The caller may supply the playlist UUID. Compare the trimmed name and ordered track IDs, including repeats. Equal requests succeed without rewriting entries. Divergent requests fail, preserving subsequent edits. An omitted ID always creates a new identity. |
 | Presentation | The app checks the same connection's SQLite data version on ticks, invalidates memberships and refreshes previews, selection and queue after an external commit. Polling is throttled and does not force animation. |
 | Playback | The domain maps current position and histories by occurrence ID during playlist changes. When an occurrence disappears, prefer another occurrence of the same track, then the first remaining track. |
-| Recovery | Read-only preflight and export use a reader. Creation validates availability and writes metadata plus entries under a single savepoint. No partial playlist survives an insertion failure. |
+| Recovery | Read-only preflight and export use a reader. Creation validates availability and writes metadata plus entries in one immediate write transaction. No partial playlist survives an insertion failure. |
 
 ## Alternatives and limits
 
@@ -32,10 +32,14 @@ versions because resetting an unfamiliar catalog destroys user data.
   select a different recording. Availability is the last indexed state.
 - No automatic replacement by name. Names are mutable and nonunique. A UUID
   identifies a live playlist, not a durable request ledger after deletion.
-- Additional descriptions, tags and custom covers need editing, display and
-  migration contracts. Wavora rejects unfamiliar database versions.
-  Keep derived covers and reject unrecognized document fields until metadata
-  can round-trip safely across supported clients.
+- Playlist descriptions are optional local metadata. A writable v2 catalog
+  creates the adjunct `playlist_descriptions` table if missing. Existing
+  playlists without a row have no description. The playlist UUID is the
+  primary key and deletion cascades. The original playlist columns, reader
+  queries and JSON v1 retry rules remain unchanged. Descriptions and custom
+  cover images are outside the interchange format.
+  Derived covers remain the fallback. Reject unrecognized document fields
+  until metadata can round-trip safely across supported clients.
 - Smart playlists need rule evaluation, update triggers and a decision about
   manual edits. Agents can generate explicit snapshots today. Revisit rules
   when continuous refresh is a product requirement.

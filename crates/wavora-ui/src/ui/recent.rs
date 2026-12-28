@@ -13,14 +13,16 @@ pub(super) fn recent(
 ) {
     app.albums();
     kit::toolbar(frame, |frame| {
-        frame
-            .text(text(language, Key::RecentlyPlayed))
-            .size(type_scale::TITLE)
-            .weight(650.0)
-            .color(palette().text)
-            .flex(1.0)
-            .ellipsis()
-            .show();
+        kit::toolbar_leading(frame, |frame| {
+            frame
+                .text(text(language, Key::RecentlyPlayed))
+                .size(type_scale::TITLE)
+                .weight(650.0)
+                .color(palette().text)
+                .flex(1.0)
+                .ellipsis()
+                .show();
+        });
         if kit::button_sm(
             frame,
             "recent-back-home",
@@ -58,12 +60,15 @@ pub(super) fn recent(
 
     // The albums behind the recent tracks, as a single shelf.
     let (columns, card) = kit::columns_for((width - CONTENT_PAD).max(160.0), 148.0, space::SM, 8);
+    let current = app.current_track().map(|track| track.id);
+    let playback = playback_mark(app);
     let albums = app.recent_albums(columns);
     let mut shelf_height = 0.0;
     if !albums.is_empty() && height >= 520.0 {
-        shelf_height = card + 64.0;
+        let row_height = card + kit::COVER_CARD_CHROME;
+        shelf_height = row_height + collection::TOOLBAR_GAP;
         let mut opened = None;
-        frame.row().gap(space::SM).show(|frame| {
+        frame.row().height(row_height).gap(space::SM).show(|frame| {
             for album in albums {
                 let token = album_token(&album.key);
                 let id = format!("recent-album-{token:x}");
@@ -76,6 +81,7 @@ pub(super) fn recent(
                     &album.title,
                     album_artist(album, language),
                     card,
+                    playback.when(current.is_some_and(|id| album.tracks.contains(&id))),
                 )
                 .clicked
                 {
@@ -108,21 +114,28 @@ pub(super) fn recent(
     } else {
         &all_columns[..2]
     };
-    let table_height = (height - control::SM - space::LG - shelf_height).max(24.0);
+    let table_height =
+        (height - control::SM - collection::TOOLBAR_GAP - shelf_height).max(control::XS);
     frame.size_next(width, table_height);
     let recent = &app.recent;
+    let highlight = app.table_highlight(View::Recent);
+    let playback = playback_mark(app);
     let result = table(
         frame,
         "recent-table",
         columns,
         recent.len(),
         TableOpts {
-            row_height: 44.0,
+            right_pressed: app.table_right_pressed(),
             show_header: true,
+            title_column: 0,
             viewport_width: Some(width),
             viewport_height: Some(table_height),
         },
-        |row| recent.get(row).map(|t| t.id) == app.current_track().map(|t| t.id),
+        |row| compose::RowState {
+            playback: playback.when(Some(recent[row].id) == app.current_track().map(|t| t.id)),
+            selected: Some(recent[row].id) == highlight,
+        },
         |row, column| {
             let Some(track) = recent.get(row) else {
                 return String::new();
@@ -146,6 +159,6 @@ pub(super) fn recent(
         app.click_recent_row(row);
     }
     if let Some((track_id, anchor)) = context {
-        crate::ui::menu_ui::open_track_row_menu(app, frame, track_id, anchor);
+        crate::ui::menu_ui::open_track_row_menu(app, track_id, anchor);
     }
 }

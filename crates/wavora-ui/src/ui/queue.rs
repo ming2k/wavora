@@ -78,6 +78,7 @@ pub(super) fn queue_panel(
     };
     let mut tab = if detailed { app.queue_tab() } else { 0 };
     let show_history = detailed && tab == 1;
+    let mut context = None;
 
     frame
         .column()
@@ -157,6 +158,8 @@ pub(super) fn queue_panel(
                         .cross(Align::Stretch)
                         .show(|frame| {
                             let mut clicked_position = None;
+                            let context_position = app.queue_context_position();
+                            let playback = playback_mark(app);
                             let active_queue_pos = app.playback_queue_position();
                             app.queue_items();
                             let tracks = app.tracks();
@@ -198,11 +201,15 @@ pub(super) fn queue_panel(
                                         title: &track.title,
                                         metadata: metadata.as_deref(),
                                         artwork: texture,
-                                        active,
+                                        playback: playback.when(active),
+                                        context_target: context_position == Some(queue_position),
                                     },
                                     layout,
                                     show_history,
                                 );
+                                if response.right_clicked {
+                                    context = Some((queue_position, response.rect));
+                                }
                                 if response.clicked {
                                     clicked_position = Some(queue_position);
                                 }
@@ -213,6 +220,9 @@ pub(super) fn queue_panel(
                         });
                 });
         });
+    if let Some((position, rect)) = context {
+        app.open_queue_row_menu(position, (rect.x, rect.y, rect.w, rect.h));
+    }
 }
 
 #[allow(clippy::large_types_passed_by_value)]
@@ -242,14 +252,7 @@ pub(super) fn queue_item(
         format!("queue-item-{}", item.position)
     };
     let motion = frame.motion(&id);
-    let show_play_overlay = motion.hover_t > 0.05 && !item.active;
-    let bg = if item.active {
-        p.accent_soft.lerp(p.pressed, motion.active_t * 0.45)
-    } else {
-        Color::TRANSPARENT
-            .lerp(p.hover, motion.hover_t)
-            .lerp(p.pressed, motion.active_t)
-    };
+    let bg = p.media_fill(item.context_target, motion.hover_t, motion.active_t);
     let mut row = frame
         .row()
         .id_label(&id, item.title)
@@ -270,30 +273,39 @@ pub(super) fn queue_item(
             QUEUE_ARTWORK_SIZE,
             radius::SM,
             Glyph::Waveform,
-            show_play_overlay.then_some((Glyph::Play, icon_size::MD)),
+            if item.playback == kit::PlaybackMark::None {
+                kit::ArtworkOverlay::Action(Glyph::Play, icon_size::MD, motion.hover_t)
+            } else {
+                kit::ArtworkOverlay::Playback(item.playback.when(!detailed))
+            },
         );
         if !detailed {
             return;
         }
 
-        frame.column().flex(1.0).gap(space::XS).show(|frame| {
-            let title_color = if item.active { p.accent_ink } else { p.text };
-            frame
-                .text(item.title)
-                .size(type_scale::BODY)
-                .weight(if item.active { 600.0 } else { 500.0 })
-                .color(title_color)
-                .ellipsis()
-                .show();
-            if let Some(metadata) = item.metadata {
-                frame
-                    .text(metadata)
-                    .size(type_scale::MICRO)
-                    .color(p.text_secondary)
-                    .ellipsis()
-                    .show();
-            }
-        });
+        frame
+            .column()
+            .flex(1.0)
+            .cross(Align::Stretch)
+            .gap(space::XS)
+            .show(|frame| {
+                kit::media_title(
+                    frame,
+                    item.title,
+                    None,
+                    type_scale::BODY,
+                    500.0,
+                    item.playback,
+                );
+                if let Some(metadata) = item.metadata {
+                    frame
+                        .text(metadata)
+                        .size(type_scale::MICRO)
+                        .color(p.text_secondary)
+                        .ellipsis()
+                        .show();
+                }
+            });
     });
     #[cfg(test)]
     if !history && item.position == 0 {

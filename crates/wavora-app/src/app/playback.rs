@@ -424,9 +424,12 @@ impl App {
         self.reserve_next();
     }
 
+    /// One percentage point per keyboard or wheel notch.
+    pub const VOLUME_STEP: f32 = 0.01;
+
     pub fn apply_volume(&mut self) {
         self.volume = self.volume.clamp(0.0, 1.0);
-        if self.volume > 0.02 {
+        if !wavora_domain::volume_is_muted(self.volume) {
             self.last_audible_volume = self.volume;
         }
         self.audio.set_volume(self.volume);
@@ -453,9 +456,8 @@ impl App {
     #[must_use]
     pub fn can_preview_sound(&self, kind: SoundKind) -> bool {
         self.sound_enabled(kind)
-            && self.volume > 0.001
-            && (!self.playback_state.is_active()
-                || (kind == SoundKind::Volume && self.playback_state.is_playing()))
+            && !wavora_domain::volume_is_muted(self.volume)
+            && self.playback_state != PlaybackState::Buffering
     }
 
     pub fn apply_volume_with_feedback(&mut self) {
@@ -469,8 +471,8 @@ impl App {
     }
 
     pub fn toggle_mute(&mut self) {
-        if self.volume <= 0.001 {
-            self.volume = self.last_audible_volume.max(0.05);
+        if wavora_domain::volume_is_muted(self.volume) {
+            self.volume = self.last_audible_volume;
         } else {
             self.last_audible_volume = self.volume;
             self.volume = 0.0;

@@ -1,6 +1,5 @@
 use crossbeam_channel::Sender;
 use image::imageops::FilterType;
-use image::{ImageReader, Limits};
 use optics_app::Application;
 use optics_gfx::{Device, Format, Image};
 use std::cell::RefCell;
@@ -180,12 +179,10 @@ const MAX_RESOLVED_HASH_ENTRIES: usize = 4_096;
 /// covers (~0.4 ms each) while guaranteeing smooth 60–120 fps framing; any
 /// remaining covers or cache misses spill seamlessly to the async pool.
 const SYNC_CAS_FRAME_BUDGET: Duration = Duration::from_millis(4);
-const MAX_DECODE_DIMENSION: u32 = 8_192;
-const MAX_DECODE_ALLOCATION: u64 = 96 * 1024 * 1024;
 
 /// Background artwork decode worker.
 ///
-/// Cover discovery plus JPEG/PNG decode plus the Lanczos3 resize cost tens
+/// Cover discovery plus JPEG/PNG decode plus resizing cost tens
 /// of milliseconds per cover (measured ~45 ms average, >140 ms worst case on
 /// a real library) — far over the 16.7 ms frame budget, so running them in
 /// the record callback visibly stutters any animation on screen. Caches
@@ -323,7 +320,10 @@ fn artwork_worker() -> &'static ArtworkWorker {
                                     if map.len() >= MAX_RESOLVED_HASH_ENTRIES {
                                         map.clear();
                                     }
-                                    map.insert(job.uri.clone(), hash);
+                                    // A replaced cover can reuse the URI while its old decode finishes.
+                                    if !job.cancel.load(Ordering::Relaxed) {
+                                        map.insert(job.uri.clone(), hash);
+                                    }
                                 }
                                 decode_artwork(&artwork.bytes, job.size)
                             })
@@ -599,6 +599,7 @@ impl<Tex> Default for GalleryEntry<Tex> {
 /// renders instantaneously without re-decoding.
 pub struct ArtworkGallery<Key, Tex = Image> {
     entries: HashMap<Key, GalleryEntry<Tex>>,
+    preview: Option<(Tex, u64)>,
     /// Replaced or evicted textures held until the end of the next `prepare`
     /// pass (or `set_active(false)` / `release()`) so synchronous replacement
     /// uploads cannot reuse a freed `optics_gfx_image*` address on the same
@@ -616,6 +617,7 @@ impl<Key, Tex> Default for ArtworkGallery<Key, Tex> {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
+            preview: None,
             retired_textures: Vec::new(),
             active: false,
             texture_size: GALLERY_ARTWORK_TEXTURE_SIZE,
@@ -728,6 +730,30 @@ where
         self.evict_lru();
     }
 
+    /// Promote the preview without a blank frame. Replacing an existing PNG
+    /// reuses its URI, so discard the old hash after cancelling the old read.
+    pub(crate) fn commit_preview(&mut self, key: Key, candidates: &[String]) {
+        let Some(uri) = candidates.first() else {
+            return;
+        };
+        let entry = self.entries.entry(key).or_default();
+        if let Some((id, _, cancel)) = entry.pending.take() {
+            artwork_worker().cancel(id, &cancel);
+        }
+        resolved_hashes()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(uri);
+        if let Some((image, _)) = entry.texture.take() {
+            self.retired_textures.push(image);
+        }
+        entry.texture = self.preview.take();
+        entry.prepared = entry.texture.is_some();
+        entry.candidates = candidates.to_vec();
+        entry.next_candidate = 0;
+        entry.last_used = self.clock;
+    }
+
     fn evict_lru(&mut self) {
         if self.entries.len() <= self.max_entries {
             return;
@@ -784,6 +810,7 @@ where
             entry.next_candidate = 0;
         }
         self.entries.clear();
+        self.preview = None;
         self.retired_textures.clear();
         self.sync_uploaded = false;
     }
@@ -793,6 +820,37 @@ impl<Key> ArtworkGallery<Key, Image>
 where
     Key: Copy + Eq + Hash,
 {
+    // Keep the dialog image alive through submission and release it with the device.
+    pub(crate) fn preview(
+        &mut self,
+        device: &Device,
+        pixels: &image::RgbaImage,
+    ) -> Option<ArtworkTexture> {
+        if self.preview.is_none() {
+            let image = Image::from_bytes(
+                device,
+                pixels.width(),
+                pixels.height(),
+                Format::Rgba8Srgb,
+                pixels,
+            )
+            .ok()?;
+            self.preview = Some((image, next_texture_revision()));
+        }
+        let (image, revision) = self.preview.as_ref()?;
+        Some(ArtworkTexture {
+            raw: image.as_raw().cast(),
+            revision: *revision,
+            edge_glow: ArtworkEdgeGlow::NONE,
+        })
+    }
+
+    pub(crate) fn clear_preview(&mut self) {
+        if let Some((image, _)) = self.preview.take() {
+            self.retired_textures.push(image);
+        }
+    }
+
     #[must_use]
     pub fn texture(&self, key: Key) -> Option<ArtworkTexture> {
         self.entries
@@ -938,24 +996,27 @@ where
     }
 }
 
+pub(crate) fn prepare_playlist_cover(
+    path: &std::path::Path,
+) -> Option<(image::RgbaImage, Vec<u8>)> {
+    let bytes = wavora_media::read_artwork_bytes(path)?;
+    let (w, h, pixels) = decode_artwork(&bytes, 768)?;
+    let image = image::RgbaImage::from_raw(w, h, pixels)?;
+    let mut png = Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some((image, png.into_inner()))
+}
+
 fn decode_artwork(encoded: &[u8], size: u32) -> Option<(u32, u32, Vec<u8>)> {
-    let mut reader = ImageReader::new(Cursor::new(encoded))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_DECODE_DIMENSION);
-    limits.max_image_height = Some(MAX_DECODE_DIMENSION);
-    limits.max_alloc = Some(MAX_DECODE_ALLOCATION);
-    reader.limits(limits);
-    let decoded = reader.decode().ok()?;
+    let decoded = wavora_media::decode_square_artwork(encoded)?;
     // Fast path: square thumbnails from the CAS disk cache (<= 384px) upload
     // straight to the GPU without a CPU resize pass; the GPU sampler handles
     // downscaling to 256/320/384px at zero CPU cost.
     let max_direct = size.max(THUMBNAIL_MAX_EDGE);
-    let cover = if decoded.width() == decoded.height() && decoded.width() <= max_direct {
+    let cover = if decoded.width() <= max_direct {
         decoded
     } else {
-        decoded.resize_to_fill(size, size, FilterType::Triangle)
+        decoded.resize_exact(size, size, FilterType::Triangle)
     };
     let rgba = cover.into_rgba8();
     let (width, height) = rgba.dimensions();
@@ -967,6 +1028,26 @@ mod tests {
     use super::*;
     use image::{DynamicImage, ImageFormat, RgbaImage};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn playlist_cover_replacement_keeps_the_preview_at_the_same_uri() {
+        let mut gallery = ArtworkGallery::<u64, u32>::default();
+        let root = tempfile::tempdir().unwrap();
+        let uri = wavora_media::path_to_file_uri(&root.path().join("cover.png"));
+        let candidates = std::slice::from_ref(&uri);
+        gallery.synchronize([(1, candidates)]);
+        gallery.entries.get_mut(&1).unwrap().texture = Some((1, 1));
+        resolved_hashes()
+            .lock()
+            .unwrap()
+            .insert(uri.clone(), [1; 32]);
+        gallery.preview = Some((2, 2));
+        gallery.commit_preview(1, candidates);
+        gallery.synchronize([(1, candidates)]);
+        assert_eq!(gallery.entries[&1].texture, Some((2, 2)));
+        assert_eq!(gallery.retired_textures, [1]);
+        assert!(!resolved_hashes().lock().unwrap().contains_key(&uri));
+    }
 
     #[test]
     fn decoded_artwork_is_square_and_bounded() {

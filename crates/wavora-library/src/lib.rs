@@ -18,6 +18,7 @@ use wavora_media::{
 };
 
 mod playlists;
+pub use playlists::PlaylistSnapshot;
 
 const FAVORITES_KIND: &str = "favorites";
 const SCHEMA_VERSION: i64 = 2;
@@ -880,6 +881,14 @@ fn initialize_connection(connection: &mut Connection, path: &Path) -> Result<(),
         }
     }
     migrate(connection)?;
+    // Optional metadata for v2 catalogs. Older readers still use the original
+    // playlist columns, and deletes by any writer cascade to the description.
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS playlist_descriptions (
+             playlist_id TEXT PRIMARY KEY NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+             description TEXT NOT NULL
+         );",
+    )?;
     ensure_favorites_playlist(connection)?;
     Ok(())
 }
@@ -2590,6 +2599,50 @@ mod tests {
             );
         }
         drop(catalog);
+    }
+
+    #[test]
+    fn v2_playlist_metadata_is_optional_atomic_and_scoped_to_a_live_id() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("catalog.sqlite");
+        let mut catalog = Catalog::open(&path).unwrap();
+        let id = catalog.create_playlist("Existing").unwrap().id;
+        catalog
+            .connection
+            .execute_batch("DROP TABLE playlist_descriptions")
+            .unwrap();
+        drop(catalog);
+
+        let reader = CatalogReader::open(&path).unwrap();
+        assert_eq!(reader.playlists().unwrap()[0].id, id);
+        let mut catalog = Catalog::open(&path).unwrap();
+        assert_eq!(catalog.playlist_snapshot(id).unwrap().description, "");
+        let system = favorites_playlist_id(&catalog.connection).unwrap();
+        assert!(matches!(
+            catalog.set_playlist_description(system, "no"),
+            Err(CatalogError::SystemPlaylist)
+        ));
+        catalog.set_playlist_description(id, "  Local  ").unwrap();
+        assert_eq!(catalog.playlist_snapshot(id).unwrap().description, "Local");
+        catalog.delete_playlist(id).unwrap();
+        catalog
+            .create_playlist_with_tracks(id, "Reused", &[])
+            .unwrap();
+        assert_eq!(catalog.playlist_snapshot(id).unwrap().description, "");
+
+        catalog
+            .connection
+            .execute_batch(
+                "CREATE TEMP TRIGGER reject_description BEFORE INSERT ON playlist_descriptions
+             BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;",
+            )
+            .unwrap();
+        assert!(
+            catalog
+                .create_described_playlist("Partial", "text")
+                .is_err()
+        );
+        assert_eq!(reader.playlists().unwrap().len(), 1);
     }
 
     #[test]

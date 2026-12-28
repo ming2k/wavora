@@ -41,7 +41,7 @@ and pure domain aggregates live in `wavora-domain` rather than an ambiguous "cor
 | `wavora-audio-analysis` | Backend-independent PCM spectrum, pitch, loudness, band, and transient features |
 | `wavora-i18n` | System-locale resolution, language preferences, keys, and localized copy tables |
 | `wavora-library` | SQLite catalog, media identity, fingerprint-based reconciliation, favorites, history, missing-file records, and playlists |
-| `wavora-media` | File URIs, asynchronous scanning, decoding, real-time DSP effects chain, acoustic fingerprint generation, bounded lyrics sidecar loading, analysis scheduling, and native output |
+| `wavora-media` | File URIs, asynchronous scanning, bounded cover decoding and thumbnail storage, audio decoding, real-time DSP effects chain, acoustic fingerprint generation, bounded lyrics sidecar loading, analysis scheduling, and native output |
 | `wavora-visuals` | Built-in `Chroma Wave` GPU shader, VFX pack discovery, shader compilation, lyric textures, audio conditioning, and Optics GFX composition |
 
 ## Headless and UI Separation

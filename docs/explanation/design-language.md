@@ -26,11 +26,13 @@ not announce themselves with strokes; they separate themselves through
   `canvas`. They share the `surface` role with the content, player and
   queue cards below. Changing pages leaves both groups in place.
 - Flat cards (`surface_card`) group controls within a panel. Settings use
-  the same card for the VFX inspector, SFX, Library and System. Cards can
-  share a tone with overlays while remaining flat in the page layout.
-- Recessed wells (`surface_sunken`) sit inside cards for search/text inputs
-  and artwork placeholders, strictly deeper in luminance than `surface` in
-  both appearances so inputs stay unmistakably legible without borders.
+  the same card for the VFX inspector, SFX, Library and System. In light
+  mode, the canvas, panels, cards and floating overlays get progressively
+  brighter. Cards stop short of white so overlays remain distinct.
+- Search and text fields use `input_fill` above their parent panel or
+  `form_surface`. Hover lifts them partway toward the focused tone.
+  Focus remains stable when the pointer leaves. Artwork placeholders
+  and preview wells retain the deeper `surface_sunken` tone.
 - Subtle control fills (`surface_control`) distinguish resting filled buttons,
   dropdowns, segmented tracks, format chips, and nested setting/folder rows.
   These fills are lighter than dark cards and slightly darker than light cards.

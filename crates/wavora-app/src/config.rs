@@ -9,6 +9,7 @@ use wavora_domain::{AudioEffects, PlaybackMode, PlaybackSpeed, TimeStretchMode};
 use wavora_i18n::LanguagePreference;
 
 const CONFIG_VERSION: u32 = 11;
+pub(crate) const DEFAULT_VOLUME: f32 = 0.72;
 /// Default manual trim on top of automatic output compensation.
 pub const DEFAULT_AV_SYNC_OFFSET_MS: i32 = 0;
 /// Minimum user-configurable VFX timing offset in milliseconds (ADR-0014 `INV-SYNC-06`).
@@ -80,7 +81,7 @@ impl Default for AppConfig {
             version: CONFIG_VERSION,
             library_roots: Vec::new(),
             default_music_root_seeded: false,
-            volume: 0.72,
+            volume: DEFAULT_VOLUME,
             volume_preview: true,
             fader_preview: true,
             playback_mode: PlaybackMode::Sequential,
@@ -320,7 +321,7 @@ fn available_invalid_backup(path: &Path) -> PathBuf {
 
 /// Durably writes pre-serialized bytes: private temporary file, fsync,
 /// atomic rename, parent-directory fsync.
-fn save_bytes(path: &Path, bytes: &[u8]) -> Result<(), PersistenceError> {
+pub(crate) fn save_bytes(path: &Path, bytes: &[u8]) -> Result<(), PersistenceError> {
     let parent = path.parent().ok_or(PersistenceError::NoStorageDirectory)?;
     wavora_domain::create_private_directory(parent)?;
 

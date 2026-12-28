@@ -8,10 +8,10 @@ use super::*;
 /// so a failed catalog read cannot attach old rows to a new playlist.
 pub(super) struct PlaylistDetail {
     id: PlaylistId,
+    description: String,
     entries: Vec<PlaylistEntry>,
     tracks: Vec<Track>,
     selected_row: Option<usize>,
-    pending_delete: Option<Instant>,
 }
 
 impl PlaylistDetail {
@@ -20,15 +20,19 @@ impl PlaylistDetail {
         id: PlaylistId,
         selection: Option<i64>,
     ) -> Result<Self, CatalogError> {
-        let (entries, tracks) = catalog.playlist_detail(id)?;
+        let wavora_library::PlaylistSnapshot {
+            description,
+            entries,
+            tracks,
+        } = catalog.playlist_snapshot(id)?;
         let selected_row =
             selection.and_then(|key| entries.iter().position(|entry| entry.id == key));
         Ok(Self {
             id,
+            description,
             entries,
             tracks,
             selected_row,
-            pending_delete: None,
         })
     }
 
@@ -122,14 +126,18 @@ impl App {
     }
 
     pub fn create_playlist(&mut self, name: &str) -> bool {
-        match self.catalog.create_playlist(name.trim()) {
+        self.create_described_playlist(name, "")
+    }
+
+    pub fn create_described_playlist(&mut self, name: &str, description: &str) -> bool {
+        match self.catalog.create_described_playlist(name, description) {
             Ok(playlist) => {
                 self.playlist_detail = Some(PlaylistDetail {
                     id: playlist.id,
+                    description: description.trim().to_owned(),
                     entries: Vec::new(),
                     tracks: Vec::new(),
                     selected_row: None,
-                    pending_delete: None,
                 });
                 self.playlists.push(playlist);
                 self.playlists
@@ -149,22 +157,55 @@ impl App {
         }
     }
 
-    pub fn delete_selected_playlist(&mut self) {
-        let Some(detail) = &mut self.playlist_detail else {
-            return;
+    #[must_use]
+    pub fn selected_playlist_description(&self) -> &str {
+        self.playlist_detail
+            .as_ref()
+            .map_or("", |detail| detail.description.as_str())
+    }
+
+    pub fn save_playlist_description(&mut self, id: PlaylistId, description: &str) -> bool {
+        let Some(detail) = self.playlist_detail.as_mut().filter(|d| d.id == id) else {
+            return false;
         };
-        let playlist_id = detail.id;
-        let now = Instant::now();
-        if detail
-            .pending_delete
-            .take()
-            .is_none_or(|requested| now.duration_since(requested) >= Duration::from_secs(4))
-        {
-            detail.pending_delete = Some(now);
+        let description = description.trim();
+        if detail.description == description {
+            return true;
+        }
+        if let Err(error) = self.catalog.set_playlist_description(id, description) {
             self.set_toast(
-                text(self.language, Key::ConfirmDeletePlaylist).to_owned(),
+                format!(
+                    "{}: {error}",
+                    text(self.language, Key::UpdatePlaylistFailed)
+                ),
                 true,
             );
+            return false;
+        }
+        description.clone_into(&mut detail.description);
+        true
+    }
+
+    /// Save a normalized PNG alongside the catalog, preserving track fallbacks.
+    pub fn save_playlist_cover(&mut self, id: PlaylistId, png: &[u8]) -> bool {
+        if self.selected_playlist_id() != Some(id) {
+            return false;
+        }
+        if let Err(error) = crate::config::save_bytes(&playlist_cover_path(&self.catalog, id), png)
+        {
+            self.set_toast(
+                format!("{}: {error}", text(self.language, Key::SaveCoverFailed)),
+                true,
+            );
+            return false;
+        }
+        self.update_preview(id, playlist_preview(self.selected_playlist_tracks()));
+        true
+    }
+
+    /// The dialog must confirm the same playlist that is still open.
+    pub fn delete_confirmed_playlist(&mut self, playlist_id: PlaylistId) {
+        if self.selected_playlist_id() != Some(playlist_id) {
             return;
         }
         match self.catalog.delete_playlist(playlist_id) {
@@ -386,6 +427,40 @@ impl App {
         }
     }
 
+    #[must_use]
+    pub fn selected_playlist_is_current(&self) -> bool {
+        self.selected_playlist_id()
+            .is_some_and(|id| self.queue_source == QueueSource::Playlist(id))
+            && self
+                .current_track()
+                .is_some_and(|track| self.playback_queue.current() == Some(track.id))
+    }
+
+    #[must_use]
+    pub fn playlist_row_is_current(&self, row: usize) -> bool {
+        self.selected_playlist_is_current()
+            && self
+                .playlist_entry_at(row)
+                .is_some_and(|entry| Some(entry.id) == self.playback_queue.current_playlist_entry())
+    }
+
+    pub fn toggle_selected_playlist(&mut self) {
+        if self.selected_playlist_is_current() {
+            self.toggle_playback();
+        } else if let Some(row) = self
+            .selected_playlist_tracks()
+            .iter()
+            .position(|track| track.available && self.track_index.contains_key(&track.id))
+        {
+            self.play_selected_playlist_row(row);
+        } else {
+            self.set_toast(
+                text(self.language, Key::PlaylistItemMissing).to_owned(),
+                true,
+            );
+        }
+    }
+
     pub fn play_selected_playlist_row(&mut self, row: usize) {
         let Some(detail) = &mut self.playlist_detail else {
             return;
@@ -481,11 +556,20 @@ impl App {
         self.playlist_detail.as_ref()?.entries.get(row).copied()
     }
 
-    pub(super) fn play_playlist_entry(&mut self, id: i64) {
-        if let Some(detail) = &self.playlist_detail
-            && let Some(row) = detail.entries.iter().position(|entry| entry.id == id)
+    pub(super) fn playlist_entry_row(&self, id: i64) -> Option<usize> {
+        self.playlist_detail
+            .as_ref()?
+            .entries
+            .iter()
+            .position(|entry| entry.id == id)
+    }
+
+    pub(super) fn edit_playlist_entry(&mut self, id: i64, offset: Option<isize>) {
+        if let Some(row) = self.playlist_entry_row(id)
+            && let Some(detail) = &mut self.playlist_detail
         {
-            self.play_selected_playlist_row(row);
+            detail.selected_row = Some(row);
+            self.edit_selected_entry(offset);
         }
     }
 

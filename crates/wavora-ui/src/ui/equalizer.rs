@@ -450,9 +450,7 @@ fn preset_chip(frame: &mut Frame, id: &str, label: &str, selected: bool) -> bool
     let p = palette();
     let motion = frame.motion(id);
     let bg = if selected {
-        p.accent_soft
-            .lerp(p.hover, motion.hover_t * 0.45)
-            .lerp(p.accent, motion.active_t * 0.25)
+        p.selected_fill(motion.hover_t, motion.active_t)
     } else {
         p.surface_control
             .lerp(p.surface_selected, motion.hover_t)
@@ -507,7 +505,7 @@ fn console_deck(
         .column()
         .gap(space::MD)
         .padding(space::MD)
-        .bg(p.surface_sunken)
+        .bg(p.console_deck())
         .corner_radii(radius::LG)
         .cross(Align::Stretch)
         .show(|frame| {
@@ -560,11 +558,11 @@ fn console_deck(
                         .padding_xy(0.0, space::XS)
                         .cross(Align::End)
                         .show(|frame| {
-                            kit::text(frame, "dB", type_scale::MICRO, p.text_tertiary);
+                            kit::text(frame, "dB", type_scale::MICRO, p.text_secondary);
                             kit::fill(frame);
-                            kit::text(frame, "0", type_scale::MICRO, p.text_tertiary);
+                            kit::text(frame, "0", type_scale::MICRO, p.text_secondary);
                             kit::fill(frame);
-                            kit::text(frame, "Hz", type_scale::MICRO, p.text_tertiary);
+                            kit::text(frame, "Hz", type_scale::MICRO, p.text_secondary);
                         });
 
                     frame.row().flex(1.0).gap(0.0).items_center().show(|frame| {
@@ -579,9 +577,9 @@ fn console_deck(
                             let value_color = if enabled && (dirty || emphasis > 0.15) {
                                 p.accent_ink
                             } else if enabled {
-                                p.text_tertiary
+                                p.text_secondary
                             } else {
-                                p.text_tertiary.with_alpha(150)
+                                p.text_tertiary
                             };
                             let freq_color = if enabled && emphasis > 0.15 {
                                 p.accent_ink
@@ -662,11 +660,11 @@ fn response_analyzer_row(frame: &mut Frame, chart: Chart, live: Live, row: usize
             .padding_xy(0.0, space::XS)
             .cross(Align::End)
             .show(|frame| {
-                kit::text(frame, "+12", type_scale::MICRO, p.text_tertiary);
+                kit::text(frame, "+12", type_scale::MICRO, p.text_secondary);
                 kit::fill(frame);
                 kit::text(frame, "0", type_scale::MICRO, p.text_secondary);
                 kit::fill(frame);
-                kit::text(frame, "-12", type_scale::MICRO, p.text_tertiary);
+                kit::text(frame, "-12", type_scale::MICRO, p.text_secondary);
             });
 
         // Vector DisplayList viewport (cached & retained in thread-local storage).
@@ -754,6 +752,9 @@ fn console_vertical_fader(
                     },
                 );
                 let resp = frame.response();
+                if resp.focused {
+                    kit::SLIDER_FOCUSED.set(true);
+                }
                 emphasis =
                     resp.hover_t
                         .max(resp.active_t)

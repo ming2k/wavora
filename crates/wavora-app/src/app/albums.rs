@@ -49,6 +49,8 @@ pub(crate) struct AlbumShelf {
     key_to_album: HashMap<String, usize>,
     track_to_album: HashMap<TrackId, usize>,
     built_at: Option<Instant>,
+    query: Option<String>,
+    visible: Vec<usize>,
 }
 
 impl AlbumShelf {
@@ -65,6 +67,31 @@ impl AlbumShelf {
             }
         }
         self.built_at = Some(Instant::now());
+        self.query = None;
+    }
+
+    fn filter(&mut self, query: &str, tracks: &[Track], index: &HashMap<TrackId, usize>) {
+        let query = query.trim();
+        if self.query.as_deref() == Some(query) {
+            return;
+        }
+        self.query = Some(query.to_owned());
+        let needle = query.to_lowercase();
+        self.visible.clear();
+        for (i, album) in self.albums.iter().enumerate() {
+            // Include all credited artists, even on compilations.
+            if needle.is_empty()
+                || album.title.to_lowercase().contains(&needle)
+                || album.tracks.iter().any(|id| {
+                    index
+                        .get(id)
+                        .and_then(|&n| tracks.get(n))
+                        .is_some_and(|track| track.artist.to_lowercase().contains(&needle))
+                })
+            {
+                self.visible.push(i);
+            }
+        }
     }
 }
 
@@ -157,6 +184,13 @@ impl App {
             self.derived.albums_dirty = false;
         }
         &self.albums.albums
+    }
+
+    /// Return the shelf and matching indices without changing the playback order.
+    pub fn filtered_albums(&mut self, query: &str) -> (&[AlbumSummary], &[usize]) {
+        self.albums();
+        self.albums.filter(query, &self.tracks, &self.track_index);
+        (&self.albums.albums, &self.albums.visible)
     }
 
     /// The album list as last derived by [`App::albums`], by shared
@@ -302,6 +336,22 @@ mod tests {
             "tracks follow file-name order"
         );
         assert!(!ana.various_artists);
+    }
+
+    #[test]
+    fn album_filter_matches_guest_artists_and_refreshes_after_a_scan() {
+        let tracks = [
+            track(1, "/m/v/01.flac", "Mix", "Ana"),
+            track(2, "/m/v/02.flac", "Mix", "Ben, Cy"),
+        ];
+        let index = crate::app::helpers::build_track_index(&tracks);
+        let mut shelf = AlbumShelf::default();
+        shelf.rebuild(&tracks);
+        shelf.filter(" CY ", &tracks, &index);
+        assert_eq!(shelf.visible, [0]);
+        shelf.rebuild(&tracks[..1]);
+        shelf.filter(" CY ", &tracks[..1], &index);
+        assert_eq!(shelf.visible.len(), 0);
     }
 
     #[test]

@@ -309,7 +309,7 @@ impl App {
             .track_menu
             .is_some_and(|menu| !self.track_index.contains_key(&menu.track_id))
         {
-            self.track_menu = None;
+            self.close_track_menu();
         }
         if self
             .playlist_picker
@@ -433,7 +433,7 @@ impl App {
             .track_menu
             .is_some_and(|menu| !self.track_index.contains_key(&menu.track_id))
         {
-            self.track_menu = None;
+            self.close_track_menu();
         }
         if self
             .playlist_picker

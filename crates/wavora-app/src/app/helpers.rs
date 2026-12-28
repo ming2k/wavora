@@ -158,16 +158,20 @@ fn argument_to_path(argument: std::ffi::OsString) -> PathBuf {
 
 pub(crate) const COVER_CANDIDATE_LIMIT: u32 = 12;
 
+pub(super) fn playlist_cover_path(catalog: &Catalog, id: PlaylistId) -> PathBuf {
+    catalog
+        .path()
+        .with_file_name("playlist-covers")
+        .join(format!("{id}.png"))
+}
+
 /// Dedicated covers have priority. Keep the track URIs as decode fallbacks.
 pub(super) fn with_local_cover(
     catalog: &Catalog,
     id: PlaylistId,
     mut candidates: Vec<String>,
 ) -> Vec<String> {
-    let path = catalog
-        .path()
-        .with_file_name("playlist-covers")
-        .join(format!("{id}.png"));
+    let path = playlist_cover_path(catalog, id);
     if path.is_file() {
         candidates.insert(0, path_to_file_uri(&path));
     }

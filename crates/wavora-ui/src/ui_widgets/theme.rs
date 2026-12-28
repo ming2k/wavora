@@ -6,7 +6,7 @@
 //! the active visual theme, so light/dark and personalization stay in one
 //! place.
 
-use optics_ui::{Color, Shadow, Theme};
+use optics_ui::{Color, Shadow, Style, Theme};
 
 use super::tokens::{radius, space, type_scale};
 
@@ -50,6 +50,7 @@ impl Appearance {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub appearance: Appearance,
+    live_backdrop: bool,
     /// Window ground the shell panels sit on.
     pub canvas: Color,
     /// Shell panels: the content card and the player card.
@@ -76,7 +77,7 @@ pub struct Palette {
     pub text: Color,
     pub text_secondary: Color,
     pub text_tertiary: Color,
-    /// The personalization accent (from the active visual theme).
+    /// Solid control fill derived from the active visual theme.
     pub accent: Color,
     /// Accent dark/light enough to read as text or an icon on `surface` and `surface_card`.
     pub accent_ink: Color,
@@ -102,6 +103,7 @@ fn rgb(c: [u8; 3]) -> Color {
     Color::rgb(c[0], c[1], c[2])
 }
 
+#[cfg(test)]
 fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     std::array::from_fn(|i| {
         let v = f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * t.clamp(0.0, 1.0);
@@ -109,17 +111,27 @@ fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     })
 }
 
+fn linear(v: u8) -> f32 {
+    let v = f32::from(v) / 255.0;
+    if v <= 0.040_45 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn srgb(v: f32) -> u8 {
+    let v = if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    };
+    (v * 255.0).round() as u8
+}
+
 /// WCAG relative luminance of an sRGB colour.
 fn luminance(c: [u8; 3]) -> f32 {
-    let channel = |v: u8| {
-        let v = f32::from(v) / 255.0;
-        if v <= 0.040_45 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * channel(c[0]) + 0.7152 * channel(c[1]) + 0.0722 * channel(c[2])
+    0.2126 * linear(c[0]) + 0.7152 * linear(c[1]) + 0.0722 * linear(c[2])
 }
 
 fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
@@ -127,15 +139,15 @@ fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
-/// Shift `accent` toward `toward` until it reaches `ratio` against `ground`.
-fn ink_for(accent: [u8; 3], ground: [u8; 3], toward: [u8; 3], ratio: f32) -> [u8; 3] {
-    let mut t = 0.0;
-    let mut ink = accent;
-    while contrast(ink, ground) < ratio && t < 1.0 {
-        t += 0.05;
-        ink = mix(accent, toward, t);
-    }
-    ink
+/// Resolve a CIE L* tone (all UI targets are above L* 8). In linear RGB,
+/// scale the seed to preserve chromaticity until a channel hits the gamut
+/// boundary, then add neutral light. Achromatic seeds stay achromatic.
+fn tone(seed: [u8; 3], lightness: f32) -> [u8; 3] {
+    let y = luminance(seed);
+    let target = ((lightness + 16.0) / 116.0).powi(3);
+    let peak = linear(*seed.iter().max().unwrap());
+    let scale = (target / y.max(f32::EPSILON)).min((1.0 - target) / (peak - y).max(f32::EPSILON));
+    seed.map(|v| srgb(target + (linear(v) - y) * scale))
 }
 
 impl Palette {
@@ -144,6 +156,19 @@ impl Palette {
     pub fn new(appearance: Appearance, accent: [u8; 3]) -> Self {
         const INK_DARK: [u8; 3] = [18, 20, 24];
         const INK_LIGHT: [u8; 3] = [255, 255, 255];
+        // Opaque selected surfaces have the same contrast on cards and panels.
+        let seed = accent;
+        let (accent, ink, hover, container) = match appearance {
+            Appearance::Light => (tone(seed, 44.0), 35.0, 27.0, 88.0),
+            Appearance::Dark => {
+                let y = luminance(seed);
+                let fill = if y < 0.26 { tone(seed, 58.0) } else { seed };
+                (fill, 80.0, 91.0, 23.0)
+            }
+        };
+        let accent_ink = rgb(tone(seed, ink));
+        let accent_ink_hover = rgb(tone(seed, hover));
+        let accent_soft = rgb(tone(seed, container));
         let on_accent = if contrast(accent, INK_DARK) >= contrast(accent, INK_LIGHT) {
             rgb(INK_DARK)
         } else {
@@ -152,28 +177,28 @@ impl Palette {
         let preset = appearance.preset();
         match appearance {
             Appearance::Light => {
-                let surface = [248, 249, 251];
-                let accent_ink = ink_for(accent, surface, [0, 0, 0], 4.5);
+                let surface = [237, 240, 245];
                 Self {
                     appearance,
-                    canvas: rgb([236, 238, 241]),
+                    live_backdrop: false,
+                    canvas: rgb([224, 229, 236]),
                     surface: rgb(surface),
-                    surface_card: rgb([255, 255, 255]),
-                    surface_raised: rgb([255, 255, 255]),
-                    surface_sunken: preset.surface_sunken(),
-                    surface_control: rgb([238, 240, 244]),
-                    surface_selected: rgb([224, 227, 232]),
+                    surface_card: rgb([247, 249, 252]),
+                    surface_raised: rgb([253, 254, 255]),
+                    surface_sunken: rgb([209, 215, 225]),
+                    surface_control: rgb([226, 231, 239]),
+                    surface_selected: rgb([210, 217, 229]),
                     hover: Color::rgba(20, 24, 32, 12),
                     pressed: Color::rgba(20, 24, 32, 22),
                     border: Color::rgba(20, 24, 32, 22),
                     text: preset.fg(),
-                    text_secondary: rgb([96, 102, 114]),
-                    text_tertiary: rgb([140, 146, 157]),
+                    text_secondary: rgb([79, 87, 103]),
+                    text_tertiary: rgb([105, 114, 131]),
                     accent: rgb(accent),
-                    accent_ink: rgb(accent_ink),
-                    accent_ink_hover: rgb(mix(accent_ink, [0, 0, 0], 0.24)),
+                    accent_ink,
+                    accent_ink_hover,
                     on_accent,
-                    accent_soft: Color::rgba(accent[0], accent[1], accent[2], 46),
+                    accent_soft,
                     danger: preset.error(),
                     success: preset.success(),
                     warning: preset.warning(),
@@ -184,11 +209,10 @@ impl Palette {
             }
             Appearance::Dark => {
                 let surface = [21, 23, 28];
-                // The lighter card is the stricter background for light ink.
                 let card = [30, 33, 40];
-                let accent_ink = ink_for(accent, card, [255, 255, 255], 4.5);
                 Self {
                     appearance,
+                    live_backdrop: false,
                     canvas: preset.surface_sunken().lerp(rgb(surface), 0.35),
                     surface: rgb(surface),
                     surface_card: rgb(card),
@@ -203,10 +227,10 @@ impl Palette {
                     text_secondary: rgb([158, 164, 175]),
                     text_tertiary: rgb([110, 116, 128]),
                     accent: rgb(accent),
-                    accent_ink: rgb(accent_ink),
-                    accent_ink_hover: rgb(mix(accent_ink, [255, 255, 255], 0.28)),
+                    accent_ink,
+                    accent_ink_hover,
                     on_accent,
-                    accent_soft: Color::rgba(accent[0], accent[1], accent[2], 34),
+                    accent_soft,
                     danger: preset.error(),
                     success: preset.success(),
                     warning: preset.warning(),
@@ -218,21 +242,23 @@ impl Palette {
         }
     }
 
-    /// Subtle tonal shift for an unfocused recessed input well on pointer-over.
+    /// Neutral fields lift above the panel without inheriting the artwork tint.
     #[must_use]
-    pub fn surface_sunken_hover(&self) -> Color {
-        self.surface_sunken.lerp(self.text, 0.02)
+    pub fn input_fill(&self, focus: f32, hover: f32) -> Color {
+        let (rest, focused) = match self.appearance {
+            Appearance::Light => (self.surface_card, self.surface_raised),
+            Appearance::Dark => (self.surface_control, self.surface_selected),
+        };
+        rest.lerp(focused, 0.45 * hover).lerp(focused, focus)
     }
 
-    /// Subtle accent-tinted well fill when a recessed input holds keyboard focus,
-    /// providing unmistakable borderless focus feedback (ADR-0009).
+    /// Leave headroom for fields inside a floating form.
     #[must_use]
-    pub fn surface_sunken_focus(&self) -> Color {
-        let blend = match self.appearance {
-            Appearance::Light => 0.12,
-            Appearance::Dark => 0.025,
-        };
-        self.surface_sunken.lerp(self.accent, blend)
+    pub const fn form_surface(&self) -> Color {
+        match self.appearance {
+            Appearance::Light => self.surface,
+            Appearance::Dark => self.surface_raised,
+        }
     }
 
     /// Flat elevation for 2D flow panels (navigation, main content, player bar,
@@ -312,7 +338,7 @@ impl Palette {
     pub fn curtain_scrim(&self, progress: f32) -> Color {
         let t = progress.clamp(0.0, 1.0);
         let max_alpha = match self.appearance {
-            Appearance::Light => 64.0,
+            Appearance::Light => 36.0,
             Appearance::Dark => 96.0,
         };
         let alpha = (max_alpha * t).round().clamp(0.0, 255.0) as u8;
@@ -323,14 +349,69 @@ impl Palette {
     /// the underlying application shell never bleeds through during the slide.
     #[must_use]
     pub fn curtain_base(&self) -> Color {
-        Color::rgb(6, 8, 12)
+        match self.appearance {
+            Appearance::Light => self.surface_card,
+            Appearance::Dark => Color::rgb(6, 8, 12),
+        }
     }
 
-    /// Translucent readability veil layered between the GPU VFX viewport and
-    /// 2D Lyrics typography when the active VFX pack does not own the stage.
+    /// Dark ink needs higher coverage over a light stage in linear blending.
     #[must_use]
-    pub fn curtain_veil(&self) -> Color {
-        Color::rgba(6, 8, 12, 226)
+    pub fn stage_ink(&self, alpha: u8) -> Color {
+        if self.live_backdrop {
+            // Lift quieter lines against the unfiltered shader while preserving
+            // both endpoints of the scroll fade.
+            let t = f32::from(alpha) / 255.0;
+            let coverage = t + 0.6 * t * (1.0 - t);
+            return self
+                .on_artwork_scrim
+                .with_alpha((coverage * 255.0).round() as u8);
+        }
+        match self.appearance {
+            Appearance::Dark => self.on_artwork_scrim.with_alpha(alpha),
+            Appearance::Light => {
+                let remaining = 1.0 - f32::from(alpha) / 255.0;
+                self.text
+                    .with_alpha(((1.0 - remaining * remaining) * 255.0).round() as u8)
+            }
+        }
+    }
+
+    /// Scope these foreground roles to native UI on top of live shader pixels.
+    #[must_use]
+    pub fn over_vfx(mut self) -> Self {
+        self.live_backdrop = true;
+        self.text_tertiary = self.on_artwork_scrim.with_alpha(195);
+        self.text_secondary = self.on_artwork_scrim.with_alpha(220);
+        self.text = self.on_artwork_scrim;
+        self
+    }
+
+    fn stage_contour(&self, alpha: u8) -> Color {
+        if self.live_backdrop {
+            Color::rgba(6, 8, 12, alpha.min(220))
+        } else {
+            Color::TRANSPARENT
+        }
+    }
+
+    /// The contour follows glyph opacity, including the scroll-edge fade.
+    #[must_use]
+    pub fn stage_style(&self, ink: Color) -> Style {
+        Style::new()
+            .with_fg(ink)
+            .with_padding(0.0)
+            .with_outline_width(super::tokens::STAGE_CONTOUR)
+            .with_outline_color(self.stage_contour(ink.a()))
+    }
+
+    #[must_use]
+    pub fn stage_dock_surface(&self) -> Color {
+        if self.live_backdrop {
+            rgb([21, 23, 28])
+        } else {
+            self.surface
+        }
     }
 
     /// Upward-casting Z-axis elevation shadow along the leading top edge of
@@ -368,7 +449,11 @@ impl Palette {
         let offset_y = 10.0 + 6.0 * t;
         let blur = 26.0 + 14.0 * t;
         let spread = -2.0 - 2.0 * t;
-        let alpha = (135.0 + 45.0 * t).round().clamp(0.0, 255.0) as u8;
+        let alpha = match self.appearance {
+            Appearance::Light => 34.0 + 18.0 * t,
+            Appearance::Dark => 135.0 + 45.0 * t,
+        }
+        .round() as u8;
         Shadow {
             offset_x: 0.0,
             offset_y,
@@ -452,12 +537,46 @@ impl Palette {
 
     // ---- Audio console (Equalizer & Dynamics) ------------------------------
 
-    /// Deep recessed acoustic display well for the frequency response graph
+    /// Shared interactive state colors for primary and selected controls.
+    #[must_use]
+    pub fn primary_fill(&self, hover: f32, pressed: f32) -> Color {
+        self.accent
+            .lerp(self.accent_ink, hover * 0.35)
+            .lerp(self.accent_ink_hover, pressed * 0.45)
+    }
+
+    #[must_use]
+    pub fn media_fill(&self, selected: bool, hover: f32, pressed: f32) -> Color {
+        if selected {
+            self.selected_fill(hover, pressed)
+        } else {
+            self.hover
+                .with_alpha(0)
+                .lerp(self.hover, hover)
+                .lerp(self.pressed, pressed)
+        }
+    }
+
+    #[must_use]
+    pub fn selected_fill(&self, hover: f32, pressed: f32) -> Color {
+        self.accent_soft
+            .lerp(self.accent_ink, hover * 0.035 + pressed * 0.045)
+    }
+
+    #[must_use]
+    pub const fn console_deck(&self) -> Color {
+        match self.appearance {
+            Appearance::Light => self.surface_control,
+            Appearance::Dark => self.surface_sunken,
+        }
+    }
+
+    /// Acoustic display well for the frequency response graph
     /// and live RTA spectrum backdrop.
     #[must_use]
     pub fn console_display(&self) -> Color {
         match self.appearance {
-            Appearance::Light => rgb([226, 230, 237]),
+            Appearance::Light => self.surface,
             Appearance::Dark => rgb([9, 10, 14]),
         }
     }
@@ -466,7 +585,7 @@ impl Palette {
     #[must_use]
     pub fn console_grid(&self) -> Color {
         self.text.with_alpha(match self.appearance {
-            Appearance::Light => 18,
+            Appearance::Light => 42,
             Appearance::Dark => 14,
         })
     }
@@ -475,7 +594,7 @@ impl Palette {
     #[must_use]
     pub fn console_zero_line(&self) -> Color {
         self.text.with_alpha(match self.appearance {
-            Appearance::Light => 48,
+            Appearance::Light => 88,
             Appearance::Dark => 44,
         })
     }
@@ -535,8 +654,11 @@ impl Palette {
 
     /// Thin tracks need a stronger step from the card than full-size controls.
     #[must_use]
-    pub const fn console_fader_slot(&self) -> Color {
-        self.surface_selected
+    pub fn console_fader_slot(&self) -> Color {
+        match self.appearance {
+            Appearance::Light => rgb([169, 179, 195]),
+            Appearance::Dark => self.surface_selected,
+        }
     }
 
     /// Keep even pale or very dark personalized accents visible on the track.
@@ -554,8 +676,8 @@ impl Palette {
     #[must_use]
     pub fn console_fader_tick(&self, major: bool) -> Color {
         let alpha = match (self.appearance, major) {
-            (Appearance::Light, true) => 62,
-            (Appearance::Light, false) => 24,
+            (Appearance::Light, true) => 132,
+            (Appearance::Light, false) => 76,
             (Appearance::Dark, true) => 54,
             (Appearance::Dark, false) => 20,
         };
@@ -568,7 +690,7 @@ impl Palette {
         // Optics interpolates in linear light, so dark caps need a smaller lift.
         let t = emphasis.clamp(0.0, 1.0);
         let strength = match self.appearance {
-            Appearance::Light => 0.30 + 0.12 * t,
+            Appearance::Light => 0.72 + 0.16 * t,
             Appearance::Dark => 0.05 + 0.04 * t,
         };
         self.console_fader_slot().lerp(self.text, strength)
@@ -583,6 +705,11 @@ impl Palette {
         emphasis: f32,
     ) -> Color {
         let t = emphasis.clamp(0.0, 1.0);
+        if self.appearance == Appearance::Light {
+            return self
+                .surface_card
+                .with_alpha(if enabled { 255 } else { 165 });
+        }
         if !enabled {
             self.text.with_alpha(95)
         } else if active_value || t > 0.05 {
@@ -592,19 +719,19 @@ impl Palette {
         }
     }
 
-    /// Channel-strip background inside `surface_sunken`, lifting smoothly on
+    /// Channel-strip background inside the console, lifting smoothly on
     /// band hover/drag so each vertical fader reads as an active console strip.
     #[must_use]
     pub fn console_strip_bg(&self, emphasis: f32) -> Color {
         let t = emphasis.clamp(0.0, 1.0);
         if t <= 0.001 {
-            return self.surface_sunken;
+            return self.console_deck();
         }
         let strength = match self.appearance {
             Appearance::Light => 0.55,
             Appearance::Dark => 0.38,
         };
-        self.surface_sunken.lerp(self.surface_raised, t * strength)
+        self.console_deck().lerp(self.surface_raised, t * strength)
     }
 
     /// Subtle translucent focus halo painted around a console fader cap when
@@ -702,6 +829,54 @@ mod tests {
     }
 
     #[test]
+    fn tonal_roles_keep_contrast_through_hover_and_press() {
+        for seed in [
+            [0; 3],
+            [255; 3],
+            [1, 1, 2],
+            [255, 0, 0],
+            [0, 255, 0],
+            [0, 0, 255],
+            [255, 250, 0],
+            [174, 111, 255],
+            [112, 246, 218],
+        ] {
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                let p = Palette::new(appearance, seed);
+                for (hover, press) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)] {
+                    let primary = p.primary_fill(hover, press);
+                    let selected = p.selected_fill(hover, press);
+                    assert!(contrast(rgb_of(primary), rgb_of(p.on_accent)) >= 4.5);
+                    for bg in [
+                        selected,
+                        p.surface_selected,
+                        p.console_deck(),
+                        p.console_display(),
+                    ] {
+                        assert!(
+                            contrast(rgb_of(bg), rgb_of(p.accent_ink)) >= 4.5,
+                            "{appearance:?} {seed:?} {bg:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn light_console_has_distinct_rails_caps_and_readouts() {
+        let p = Palette::new(Appearance::Light, [174, 111, 255]);
+        let deck = rgb_of(p.console_deck());
+        let slot = rgb_of(p.console_fader_slot());
+        let cap = rgb_of(p.console_fader_cap(0.0));
+        assert!(contrast(deck, slot) >= 1.6);
+        assert!(contrast(slot, cap) >= 2.5);
+        assert!(contrast(deck, rgb_of(p.text_secondary)) >= 4.5);
+        assert!(contrast(cap, rgb_of(p.console_fader_cap_line(true, true, 0.0))) >= 4.5);
+        assert_eq!(p.console_strip_bg(0.0), p.console_deck());
+    }
+
+    #[test]
     fn accent_ink_reads_on_both_surfaces() {
         for accent in [
             [112, 246, 218],
@@ -752,10 +927,76 @@ mod tests {
 
     #[test]
     fn on_accent_picks_the_readable_ink() {
-        let light_accent = Palette::new(Appearance::Light, [112, 246, 218]);
+        let light_accent = Palette::new(Appearance::Dark, [112, 246, 218]);
         assert_eq!(rgb_of(light_accent.on_accent), [18, 20, 24]);
         let deep_accent = Palette::new(Appearance::Light, [40, 60, 200]);
         assert_eq!(rgb_of(deep_accent.on_accent), [255, 255, 255]);
+    }
+
+    #[test]
+    fn fields_lift_above_panels_and_forms_in_both_appearances() {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let p = Palette::new(appearance, [174, 111, 255]);
+            let rest = p.input_fill(0.0, 0.0);
+            let hover = p.input_fill(0.0, 1.0);
+            let focus = p.input_fill(1.0, 0.0);
+            for parent in [p.surface, p.form_surface()] {
+                assert!(luminance(rgb_of(rest)) > luminance(rgb_of(parent)));
+            }
+            assert!(luminance(rgb_of(hover)) > luminance(rgb_of(rest)));
+            assert!(luminance(rgb_of(focus)) > luminance(rgb_of(hover)));
+            assert_eq!(focus, p.input_fill(1.0, 1.0));
+            for fill in [rest, hover, focus] {
+                assert!(contrast(rgb_of(p.text_secondary), rgb_of(fill)) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn stage_contours_protect_glyphs_without_tinting_the_backdrop() {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let p = Palette::new(appearance, [174, 111, 255]);
+            assert_eq!(p.stage_contour(255), Color::TRANSPARENT);
+            assert!(contrast(rgb_of(p.stage_ink(255)), rgb_of(p.curtain_base())) >= 7.0);
+            let live = p.over_vfx();
+            assert_eq!(live.curtain_base(), p.curtain_base());
+            assert_eq!(live.stage_contour(0).a(), 0);
+            assert!(live.stage_contour(100).a() < live.stage_contour(255).a());
+            for frame in [[0; 3], [128; 3], [255; 3]] {
+                let edge = composite_linear(frame, live.stage_contour(255));
+                assert!(contrast(rgb_of(live.stage_ink(255)), edge) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn light_surfaces_leave_room_for_elevation() {
+        let p = Palette::new(Appearance::Light, [174, 111, 255]);
+        let levels = [
+            p.surface_sunken,
+            p.canvas,
+            p.surface,
+            p.surface_card,
+            p.surface_raised,
+        ];
+        for pair in levels.windows(2) {
+            assert!(luminance(rgb_of(pair[1])) - luminance(rgb_of(pair[0])) >= 0.035);
+        }
+        assert!(luminance(rgb_of(p.surface_raised)) < 1.0);
+        assert_eq!(p.curtain_base(), p.surface_card);
+        assert_eq!(p.stage_ink(255), p.text);
+        assert_eq!(p.stage_ink(0).a(), 0);
+    }
+
+    #[test]
+    fn input_fills_are_independent_of_artwork_accent() {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let a = Palette::new(appearance, [112, 246, 218]);
+            let b = Palette::new(appearance, [255, 96, 160]);
+            for (focus, hover) in [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0)] {
+                assert_eq!(a.input_fill(focus, hover), b.input_fill(focus, hover));
+            }
+        }
     }
 
     #[test]
@@ -769,12 +1010,9 @@ mod tests {
                 sunken_l < canvas_l && canvas_l < surface_l,
                 "{appearance:?}: expected well {sunken_l:.4} < canvas {canvas_l:.4} < panel {surface_l:.4}"
             );
-            assert_eq!(
-                p.theme().surface_sunken(),
-                appearance.preset().surface_sunken()
-            );
+            assert_eq!(p.theme().surface_sunken(), p.surface_sunken);
             // Enforce meaningful per-channel tonal separation so borderless
-            // input wells never blend into their parent card.
+            // artwork wells never blend into their parent card.
             let channel_delta = rgb_of(p.surface)
                 .into_iter()
                 .zip(rgb_of(p.surface_sunken))
@@ -784,16 +1022,6 @@ mod tests {
             assert!(
                 channel_delta >= 7,
                 "{appearance:?}: surface vs surface_sunken channel delta {channel_delta} is too small"
-            );
-            assert_ne!(
-                p.surface_sunken,
-                p.surface_sunken_hover(),
-                "{appearance:?}: hover well must differ from resting surface_sunken"
-            );
-            assert_ne!(
-                p.surface_sunken,
-                p.surface_sunken_focus(),
-                "{appearance:?}: focus well must differ from resting surface_sunken"
             );
             assert_ne!(
                 p.surface_control, p.surface,
@@ -943,6 +1171,30 @@ mod tests {
         let a = f32::from(overlay.a()) / 255.0;
         let fg = [overlay.r(), overlay.g(), overlay.b()];
         std::array::from_fn(|i| l2s(s2l(ground[i]) * (1.0 - a) + s2l(fg[i]) * a))
+    }
+
+    #[test]
+    fn media_hover_is_neutral_and_selection_persists_through_press() {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let a = Palette::new(appearance, [112, 246, 218]);
+            let b = Palette::new(appearance, [160, 80, 230]);
+            for (hover, pressed) in [(0., 0.), (0.5, 0.), (1., 0.), (1., 1.)] {
+                assert_eq!(
+                    a.media_fill(false, hover, pressed),
+                    b.media_fill(false, hover, pressed)
+                );
+                assert_eq!(
+                    a.media_fill(true, hover, pressed),
+                    a.selected_fill(hover, pressed)
+                );
+                assert_ne!(
+                    a.media_fill(true, hover, pressed),
+                    b.media_fill(true, hover, pressed)
+                );
+            }
+            assert_eq!(a.media_fill(false, 1., 0.), a.hover);
+            assert_eq!(a.media_fill(false, 1., 1.), a.pressed);
+        }
     }
 
     #[test]

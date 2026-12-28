@@ -1,21 +1,36 @@
 # How to Organize Music with Playlists
 
 1. Open **Playlists** in the top navigation to browse the cover grid.
-2. Select **New Playlist**, enter a name and press Enter or select
-   **Create**. Wavora opens the new playlist.
-3. Select **Playlists** to return to the collection. Select any cover
-   card to open that playlist.
-4. In the detail view, add the playing track, remove or reorder entries,
-   or delete the playlist. Click once to select an entry and double-click
-   to play it. Right-click and choose **Play** to start at that occurrence
-   even when the same song appears several times.
-5. To delete a playlist, press its delete button twice within four seconds.
-   Wavora returns to the grid and leaves the audio files untouched.
+2. Select **New Playlist** and enter a name. You can add a short description
+   and choose a PNG, JPEG or WebP cover. Press Enter or select **Create**.
+   Press Escape to cancel.
+3. Select **Back to playlists** above the title to return to the collection.
+   Select a cover to open that playlist. The pencil opens **Edit description**.
+   Clear the text and select **Save** to remove it.
+4. Select **Play** to start the playlist. **Current queue** means the playlist
+   is the playback source. Use the same button to pause and resume.
+   The plus adds the current track. A check means it is already in the playlist.
+   Double-click a row to play it. Right-click a row for **Move up**, **Move down**
+   or **Remove from playlist**. These actions affect only that occurrence,
+   even when the playlist includes the same track several times.
+5. Select **Change cover** in the detail view, choose an image and review the
+   square crop. Select **Save cover** to update the detail view and grid.
+   Wavora saves a PNG copy and leaves the source image untouched.
+6. To delete a playlist, select the trash icon. Check the name in the dialog
+   and select **Delete playlist** or **Cancel**. Deleting a playlist leaves
+   the audio files untouched.
 
-For a custom cover, place a square PNG in `playlist-covers/<playlist-id>.png`
-beside the catalog, under the Wavora data directory. Use `wavora playlist list`
-to find the UUID. Restart the player after replacing an image. A rename
-preserves the cover. Exported playlists do not include image bytes.
+Custom covers live in `playlist-covers/<playlist-id>.png` beside the catalog.
+Use `wavora playlist list` to find the UUID. If you replace that file manually,
+restart the player to reload it. A rename preserves the cover. Deleting
+a playlist removes its description but leaves the PNG on disk. If you
+reuse the same UUID, the image will be visible again. Remove the PNG
+manually to discard it. Playlist exports omit descriptions and covers.
+
+Choose a regular image file up to 24 MiB and 8192 pixels per side.
+Wavora crops the center square and saves it at up to 768 pixels per side.
+If saving the cover fails during creation, the playlist already exists.
+Retry **Save cover** in the same dialog.
 
 If the custom image is missing or undecodable, Wavora checks the first available
 tracks in order. It uses the first embedded front cover or supported

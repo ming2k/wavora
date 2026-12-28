@@ -320,7 +320,7 @@ fn stage_text_line(
         .max_width(content_w)
         .size(size)
         .weight(weight)
-        .color(color)
+        .style(palette().stage_style(color))
         .ellipsis();
     if !centered {
         b = b.width(content_w);
@@ -747,7 +747,7 @@ pub(super) fn lyrics(
 }
 
 /// Returns `true` when the active stage presentation renders any native UI
-/// content (readability veil, scrolling lyrics, or Split Airy deck) behind a
+/// content (scrolling lyrics or Split Airy deck) behind a
 /// Pass 3 foreground overlay, requiring offscreen [`StageCompositor`] capture.
 ///
 /// Packs that own their full scene (e.g. `layout = "overlay"`, `deck = "dock"`,
@@ -780,11 +780,7 @@ fn presentation_has_behind_glass_ui(
         presentation.deck.style,
         DeckStyle::Airy(cfg) if cfg.has_visible_content(has_artwork)
     ) && presentation.layout == PresentationLayout::Split;
-    let has_veil = presentation.layout == PresentationLayout::Split
-        && !custom_lyrics
-        && presentation.deck.style != DeckStyle::Custom;
-
-    let has_lyrics_or_deck = match presentation.layout {
+    match presentation.layout {
         PresentationLayout::Cinema | PresentationLayout::Overlay => has_ui_lyrics,
         PresentationLayout::Split => {
             if has_split_deck {
@@ -793,9 +789,7 @@ fn presentation_has_behind_glass_ui(
                 has_ui_lyrics
             }
         }
-    };
-
-    has_veil || has_lyrics_or_deck
+    }
 }
 
 pub(super) fn lyrics_with_offset(
@@ -942,6 +936,7 @@ pub(super) fn render_stage_floating_chrome(
         Glyph::Maximize
     };
 
+    frame.push_style(palette().stage_style(palette().text_tertiary));
     // 1. Centered floating collapse handle (exact 34×34 hit-box).
     frame.place(
         "lyrics-chrome-collapse",
@@ -1002,6 +997,7 @@ pub(super) fn render_stage_floating_chrome(
         );
     }
 
+    frame.pop_style();
     // 3. Floating stage deck (`Dock` in any layout, or `Airy` in `Overlay`/`Cinema`).
     let deck_collapse_opacity = dock_collapse_opacity(chrome_opacity, reduced_motion);
     if let Some(deck_rect) = geom.floating_deck_at(deck_collapse_opacity) {
@@ -1145,7 +1141,7 @@ fn render_stage_dock_bar(
         .padding_xy(space::LG, space::SM)
         .gap(space::MD)
         .items_center()
-        .bg(p.surface.with_alpha(bg_alpha))
+        .bg(p.stage_dock_surface().with_alpha(bg_alpha))
         .corner_radii(radius::XL)
         .shadow(p.elevation_popover())
         .show(|frame| {
@@ -1193,7 +1189,7 @@ fn render_stage_track_widget(
     centered: bool,
 ) {
     let p = palette();
-    let fg = p.on_artwork_scrim;
+    let fg = p.stage_ink(255);
     let text_align = if centered {
         Align::Center
     } else {
@@ -1231,7 +1227,7 @@ fn render_stage_track_widget(
                             content_w,
                             subtitle_size,
                             400.0,
-                            fg.with_alpha(165),
+                            p.stage_ink(165),
                             centered,
                         );
                     }
@@ -1243,7 +1239,7 @@ fn render_stage_track_widget(
                         content_w,
                         type_scale::TITLE,
                         400.0,
-                        fg.with_alpha(175),
+                        p.stage_ink(175),
                         centered,
                     );
                 }
@@ -1268,7 +1264,7 @@ fn render_stage_track_widget(
                     .max_width(content_w)
                     .size(type_scale::BODY)
                     .weight(650.0)
-                    .color(fg)
+                    .style(p.stage_style(fg))
                     .ellipsis();
                 if !centered {
                     tb = tb.width(content_w);
@@ -1279,7 +1275,7 @@ fn render_stage_track_widget(
                         .text(sub)
                         .max_width(content_w)
                         .size(type_scale::CAPTION)
-                        .color(fg.with_alpha(168))
+                        .style(p.stage_style(p.stage_ink(168)))
                         .ellipsis();
                     if !centered {
                         sb = sb.width(content_w);
@@ -2231,7 +2227,7 @@ pub(super) fn lyric_cue_texts(
     edge_fade: f32,
     is_past: bool,
 ) {
-    let fg = palette().on_artwork_scrim;
+    let p = palette();
     let (main_idle, main_active, trans_idle, trans_active) = if compact {
         (
             MAIN_COMPACT_IDLE_SIZE,
@@ -2263,21 +2259,21 @@ pub(super) fn lyric_cue_texts(
             .text(&original.text)
             .size(main_size)
             .weight(main_weight)
-            .color(fg.with_alpha(main_alpha.clamp(0.0, 255.0) as u8))
+            .style(p.stage_style(p.stage_ink(main_alpha.clamp(0.0, 255.0) as u8)))
             .wrap(true)
             .max_width(width)
             .show();
     }
 
     let trans_size = trans_idle + (trans_active - trans_idle) * weight;
-    let trans_color = fg.with_alpha(trans_alpha.clamp(0.0, 255.0) as u8);
+    let trans_color = p.stage_ink(trans_alpha.clamp(0.0, 255.0) as u8);
 
     for text_variant in cue.texts.iter().filter(|text| text.kind != "original") {
         frame
             .text(&text_variant.text)
             .size(trans_size)
             .weight(500.0)
-            .color(trans_color)
+            .style(p.stage_style(trans_color))
             .wrap(true)
             .max_width(width)
             .show();
@@ -2320,6 +2316,23 @@ mod behind_glass_tests {
         };
         assert!(presentation_has_behind_glass_ui(1280.0, pres, true, true));
         assert!(!presentation_has_behind_glass_ui(1280.0, pres, false, true));
+    }
+
+    #[test]
+    fn split_without_native_content_skips_capture() {
+        let pres = ResolvedPresentation {
+            layout: PresentationLayout::Split,
+            deck: ResolvedSlot {
+                style: DeckStyle::Hidden,
+                placement: None,
+            },
+            lyrics: ResolvedSlot {
+                style: LyricsStyle::Scroll,
+                placement: None,
+            },
+        };
+        assert!(!presentation_has_behind_glass_ui(1280.0, pres, false, true));
+        assert!(presentation_has_behind_glass_ui(1280.0, pres, true, true));
     }
 
     #[test]

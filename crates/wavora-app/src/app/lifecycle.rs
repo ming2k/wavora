@@ -206,11 +206,17 @@ impl App {
             toast_is_error: false,
             playback_mode_toast: None,
             playback_speed_toast: None,
-            last_audible_volume: if volume > 0.02 { volume } else { 0.72 },
+            last_audible_volume: if wavora_domain::volume_is_muted(volume) {
+                crate::config::DEFAULT_VOLUME
+            } else {
+                volume
+            },
             text_input_focused: false,
             animation_callback: None,
             display_size: (0.0, 0.0),
             track_menu: None,
+            track_menu_requested: false,
+            table_press: menu::TablePress::Idle,
             playlist_picker: None,
             playlist_memberships: None,
             catalog_version,

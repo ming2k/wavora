@@ -32,6 +32,9 @@ pub mod radius {
     pub const PILL: f32 = 999.0;
 }
 
+/// Glyph contour in logical pixels over live video effects.
+pub const STAGE_CONTOUR: f32 = 1.25;
+
 /// Typography sizes in logical pixels.
 pub mod type_scale {
     /// Page titles.
@@ -86,13 +89,22 @@ pub mod control {
     pub const LG: f32 = 48.0;
 }
 
+/// Shared alignment inside collection panels, relative to the panel padding.
+pub mod collection {
+    pub const TOP: f32 = super::space::LG;
+    pub const INSET: f32 = super::space::MD;
+    pub const TOOLBAR_GAP: f32 = super::space::SM;
+    pub const CARD_PAD_Y: f32 = super::space::SM;
+}
+
 /// Playlist gallery and anchored name editor.
 pub mod playlist {
-    pub const CARD_MIN: f32 = 252.0;
+    pub const CARD_MIN: f32 = 184.0;
+    pub const CARD_MAX: f32 = 224.0;
     pub const DETAIL_COVER_MIN_WIDTH: f32 = 420.0;
     pub const DETAIL_COVER: f32 = 152.0;
+    pub const DETAIL_MIN_HEIGHT: f32 = 132.0;
     pub const DETAIL_COVER_COMPACT: f32 = 104.0;
-    pub const ROW_HEIGHT: f32 = 44.0;
     pub const SLEEVE_MAX: f32 = 248.0;
     pub const EDITOR_MAX: f32 = 360.0;
 }
@@ -106,6 +118,10 @@ pub mod search {
 
 /// Track table breakpoints and preferred column widths.
 pub mod track_table {
+    pub const ROW_HEIGHT: f32 = super::control::MD;
+    pub const ROW_GAP: f32 = super::space::XXS;
+    pub const HEADER_HEIGHT: f32 = 30.0;
+    pub const MENU_WIDTH: f32 = 224.0;
     pub const ALBUM_MIN_WIDTH: f32 = 640.0;
     pub const DURATION: f32 = 70.0;
 }

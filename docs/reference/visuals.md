@@ -5,6 +5,13 @@ external effect in **Settings → VFX**. When GPU compute is unavailable or a
 pack fails to compile, the stage presents an explicit diagnostic state with
 in-app recovery actions rather than falling back to a 2D renderer.
 
+Chroma Wave uses the same shader in Settings and on the lyrics stage.
+Quiet passages retain a visible gradient and ring. The Settings preview
+and lyrics stage both show the shader directly. Native lyrics, track
+labels and transport glyphs use a contrasting contour over live effects.
+The stage background follows the shell appearance when no shader is
+available. During a slide, dimming applies only to the shell behind the stage.
+
 ## Installing packs
 
 Wavora supports three equivalent ways to install external VFX packs:

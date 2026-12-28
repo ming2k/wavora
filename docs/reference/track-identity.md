@@ -93,9 +93,10 @@ An acoustic match must satisfy all of these conditions:
 - No more than 32 missing, duration-compatible candidates require comparison;
   a larger candidate set disables fuzzy reconciliation for that observation.
 
-The scanner cache stores both forms of audio evidence. A version 1 catalog has
-no acoustic fingerprints; schema migration adds nullable columns, and the next
-unchanged-file scan recomputes and backfills the missing values once.
+The scanner cache stores both forms of audio evidence. The current reader
+and writer require schema v2 for an existing catalog. See
+[catalog compatibility](configuration.md#recovery-and-version-compatibility)
+before opening a library from an older release.
 
 ## Reconciliation Order
 
@@ -169,6 +170,10 @@ unavailable tracks so missing entries remain visible and repairable.
 | Favorites | System playlist whose entries use `playlist_items.track_id` |
 | `playback_history.track_id` | Primary key and foreign key used for last-played time and play count |
 | `catalog_state.last_track_id` | UUID string used to restore the last selected track |
+
+A writable v2 open adds `playlist_descriptions` when absent. Each optional
+row belongs to a playlist UUID and is deleted with that playlist. Read-only
+CLI queries work on v2 catalogs without this table.
 
 Manual playlists may contain the same `TrackId` more than once. Each occurrence
 has its own playlist entry ID, position, and addition time. Operations that

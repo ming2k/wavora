@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.26] - 2026-12-28
+
+### Added
+
+- Manual playlists support local descriptions and custom covers. The
+  track menu can move or remove a single occurrence of a repeated song.
+
+### Changed
+
+- Volume adjustments use one percentage point per step. Unmuting restores
+  low volumes, including 1%. Fader previews can play alongside music on
+  shared PipeWire and PulseAudio outputs.
+
+### Fixed
+
+- Playlist details read descriptions and tracks from one catalog snapshot.
+- Artwork loading bounds file reads and crops panoramic images before
+  resizing. Cache cleanup skips linked directories and unrelated dotfiles.
+
 ## [0.0.25] - 2026-12-28
 
 ### Fixed
@@ -440,7 +459,9 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.24...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.26...HEAD
+[0.0.26]: https://github.com/ming2k/wavora/releases/tag/v0.0.26
+[0.0.25]: https://github.com/ming2k/wavora/releases/tag/v0.0.25
 [0.0.24]: https://github.com/ming2k/wavora/releases/tag/v0.0.24
 [0.0.23]: https://github.com/ming2k/wavora/releases/tag/v0.0.23
 [0.0.22]: https://github.com/ming2k/wavora/releases/tag/v0.0.22

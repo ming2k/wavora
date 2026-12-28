@@ -8,7 +8,7 @@ use super::compose::with_theme;
 use super::icons::{Glyph, Icons};
 use super::style::palette;
 use crate::artwork::ArtworkTexture;
-use crate::ui_widgets::tokens::{control, icon, radius, space, type_scale};
+use crate::ui_widgets::tokens::{collection, control, icon, radius, space, type_scale};
 use optics_ui::IconId;
 use optics_ui::motion::{Spring, SpringParams};
 use optics_ui::{
@@ -26,6 +26,7 @@ const TOOLTIP_ID: &str = "##wavora-tooltip";
 
 thread_local! {
     static UI_ANIMATIONS_PENDING: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static SLIDER_FOCUSED: Cell<bool> = const { Cell::new(false) };
     static UI_FRAME_DIRTY: Cell<bool> = const { Cell::new(false) };
     static INDICATOR_SPRINGS: RefCell<HashMap<String, IndicatorSpring>> =
         RefCell::new(HashMap::new());
@@ -450,13 +451,13 @@ pub fn render_tooltip(frame: &mut Frame, viewport_height: f32) {
     }
 }
 
-/// Whether the recessed input well `id` held keyboard focus on the previous frame.
+/// Whether the input field `id` held keyboard focus on the previous frame.
 #[must_use]
 pub fn is_input_focused(id: &str) -> bool {
     FOCUSED_INPUT_ID.with_borrow(|slot| slot.as_deref() == Some(id))
 }
 
-/// Record whether the recessed input well `id` holds keyboard focus this frame.
+/// Record whether the input field `id` holds keyboard focus this frame.
 pub fn track_input_focus(id: &str, focused: bool) {
     let changed = FOCUSED_INPUT_ID.with_borrow_mut(|slot| {
         if focused {
@@ -496,16 +497,6 @@ pub fn clear_focus(frame: &mut Frame) {
     // SAFETY: `as_raw()` is live inside this frame; 0 is the documented "no widget" id.
     unsafe { optics_ui::sys::optics_ui_set_focus(frame.as_raw(), 0) };
     mark_animation_pending();
-}
-
-/// Resolve the borderless tonal background of a recessed input well from its
-/// smoothly eased `focus_t` and `hover_t` values (`0.0..=1.0`).
-#[must_use]
-pub fn recessed_well_bg(focus_t: f32, hover_t: f32) -> Color {
-    let p = palette();
-    p.surface_sunken
-        .lerp(p.surface_sunken_hover(), hover_t)
-        .lerp(p.surface_sunken_focus(), focus_t)
 }
 
 /// Returns whether any UI-owned animation needs another frame, and resets the
@@ -685,6 +676,68 @@ pub fn toolbar<R>(frame: &mut Frame, body: impl FnOnce(&mut Frame) -> R) -> R {
         .1
 }
 
+/// Align toolbar text with the first table cell or cover, keeping the search
+/// field free to occupy the full row when the summary is hidden.
+pub fn toolbar_leading(frame: &mut Frame, body: impl FnOnce(&mut Frame)) {
+    frame
+        .row()
+        .flex(1.0)
+        .padding(Insets {
+            left: collection::INSET,
+            ..Insets::ZERO
+        })
+        .items_center()
+        .show(body);
+}
+
+/// Emphasize the visible count while keeping units and catalog metadata secondary.
+pub fn collection_summary(
+    frame: &mut Frame,
+    width: f32,
+    count: usize,
+    label: &str,
+    extra: Option<&str>,
+) {
+    let p = palette();
+    let number = count.to_string();
+    let number_width = frame.measure_text(&number, type_scale::TITLE).width.ceil();
+    let remaining = width - number_width - space::XS;
+    if remaining < frame.measure_text(label, type_scale::LABEL).width {
+        frame
+            .text(&format!("{number} {label}"))
+            .size(type_scale::LABEL)
+            .weight(600.0)
+            .color(p.text)
+            .flex(1.0)
+            .ellipsis()
+            .show();
+        return;
+    }
+    let detail = extra
+        .map(|extra| format!("{label}  ·  {extra}"))
+        .filter(|full| frame.measure_text(full, type_scale::LABEL).width <= remaining);
+    frame
+        .row()
+        .flex(1.0)
+        .gap(space::XS)
+        .items_center()
+        .show(|frame| {
+            frame
+                .text(&number)
+                .size(type_scale::TITLE)
+                .weight(700.0)
+                .color(p.text)
+                .show();
+            frame
+                .text(detail.as_deref().unwrap_or(label))
+                .size(type_scale::LABEL)
+                .color(p.text_secondary)
+                .flex(1.0)
+                .ellipsis()
+                .show();
+        });
+}
+
 /// A section heading with an optional trailing link-style action. Returns
 /// whether the action was clicked.
 pub fn section_header(frame: &mut Frame, id: &str, title: &str, action: Option<&str>) -> bool {
@@ -693,6 +746,10 @@ pub fn section_header(frame: &mut Frame, id: &str, title: &str, action: Option<&
     frame
         .row()
         .height(control::SM)
+        .padding(Insets {
+            left: collection::INSET,
+            ..Insets::ZERO
+        })
         .gap(space::SM)
         .items_center()
         .show(|frame| {
@@ -734,6 +791,8 @@ pub enum Tone {
     Accent,
     /// Toggled on: accent tint and accent ink.
     Active,
+    /// Destructive action requiring confirmation.
+    Danger,
     /// Primary action: solid accent fill.
     Primary,
     /// Resting well (sunken surface).
@@ -761,6 +820,10 @@ fn icon_button_style(
     motion: optics_ui::NodeMotion,
 ) -> (Color, Color, f32) {
     match tone {
+        Tone::Danger => {
+            let (bg, fg) = button_style(p, tone, motion);
+            (bg, fg, radius::MD)
+        }
         Tone::Ghost => (
             Color::TRANSPARENT,
             muted_ink_motion(p.text_secondary, p, motion),
@@ -768,18 +831,12 @@ fn icon_button_style(
         ),
         Tone::Accent => (Color::TRANSPARENT, accent_ink_motion(p, motion), radius::MD),
         Tone::Active => {
-            let bg = p
-                .accent_soft
-                .lerp(p.hover, motion.hover_t * 0.45)
-                .lerp(p.pressed, motion.active_t * 0.55);
+            let bg = p.selected_fill(motion.hover_t, motion.active_t);
             let fg = p.accent_ink.lerp(p.accent_ink_hover, motion.hover_t);
             (bg, fg, radius::MD)
         }
         Tone::Primary => {
-            let bg = p
-                .accent
-                .lerp(p.on_accent, motion.hover_t * 0.10)
-                .lerp(p.canvas, motion.active_t * 0.16);
+            let bg = p.primary_fill(motion.hover_t, motion.active_t);
             (bg, p.on_accent, radius::PILL)
         }
         Tone::Filled => {
@@ -810,6 +867,13 @@ fn button_style(
     motion: optics_ui::NodeMotion,
 ) -> (Color, Color) {
     match tone {
+        Tone::Danger => (
+            p.surface_control.lerp(
+                p.danger,
+                0.12 + motion.hover_t * 0.10 + motion.active_t * 0.06,
+            ),
+            p.danger,
+        ),
         Tone::Ghost => {
             let bg = Color::TRANSPARENT
                 .lerp(p.hover, motion.hover_t)
@@ -818,18 +882,12 @@ fn button_style(
         }
         Tone::Accent => (Color::TRANSPARENT, accent_ink_motion(p, motion)),
         Tone::Active => {
-            let bg = p
-                .accent_soft
-                .lerp(p.hover, motion.hover_t * 0.45)
-                .lerp(p.pressed, motion.active_t * 0.55);
+            let bg = p.selected_fill(motion.hover_t, motion.active_t);
             let fg = p.accent_ink.lerp(p.accent_ink_hover, motion.hover_t);
             (bg, fg)
         }
         Tone::Primary => {
-            let bg = p
-                .accent
-                .lerp(p.on_accent, motion.hover_t * 0.10)
-                .lerp(p.canvas, motion.active_t * 0.16);
+            let bg = p.primary_fill(motion.hover_t, motion.active_t);
             (bg, p.on_accent)
         }
         Tone::Filled => {
@@ -966,12 +1024,27 @@ pub fn button_sm(
     leading: Option<IconId>,
     tone: Tone,
 ) -> Response {
+    button_sm_enabled(frame, id, label, leading, tone, true)
+}
+
+pub fn button_sm_enabled(
+    frame: &mut Frame,
+    id: &str,
+    label: &str,
+    leading: Option<IconId>,
+    tone: Tone,
+    enabled: bool,
+) -> Response {
     let p = palette();
-    let motion = frame.motion(id);
-    let (bg, fg) = button_style(p, tone, motion);
+    let (bg, fg) = if enabled {
+        button_style(p, tone, frame.motion(id))
+    } else {
+        (p.surface_control, p.text_tertiary)
+    };
     let (response, ()) = frame
         .row()
         .id_label(id, label)
+        .disabled(!enabled)
         .height(control::SM)
         .gap(space::SM)
         .padding_xy(space::MD, 0.0)
@@ -1027,8 +1100,6 @@ pub fn button_xs(
     response
 }
 
-/// The outer well owns every surface state. An explicit transparent
-/// background also suppresses Optics' default focused text-edit fill.
 pub fn search_field(
     frame: &mut Frame,
     id: &str,
@@ -1038,9 +1109,34 @@ pub fn search_field(
     icons: &Icons,
     width: f32,
 ) -> Response {
+    text_field(
+        frame,
+        id,
+        buf,
+        placeholder,
+        clear_label,
+        icons,
+        Glyph::Search,
+        width,
+        take_search_focus_request(),
+    )
+}
+
+/// The outer well owns every surface state. An explicit transparent
+/// background also suppresses Optics' default focused text-edit fill.
+pub fn text_field(
+    frame: &mut Frame,
+    id: &str,
+    buf: &mut TextBuf,
+    placeholder: &str,
+    clear_label: &str,
+    icons: &Icons,
+    leading: Glyph,
+    width: f32,
+    request_focus: bool,
+) -> Response {
     let p = palette();
     let motion = frame.motion(id);
-    let request_focus = take_search_focus_request();
     let focused = request_focus || is_input_focused(id);
     let focus_t = frame.approach(
         &format!("##{id}-focus-t"),
@@ -1060,30 +1156,37 @@ pub fn search_field(
             ..Insets::ZERO
         })
         .items_center()
-        .bg(recessed_well_bg(focus_t, motion.hover_t))
+        .bg(p.input_fill(focus_t, motion.hover_t))
         .corner_radii(radius::PILL)
         .show(|frame| {
             glyph(
                 frame,
-                icons.get(Glyph::Search),
+                icons.get(leading),
                 icon::SM,
-                p.text_secondary.lerp(p.accent_ink, focus_t),
+                p.text_secondary
+                    .lerp(p.text, (motion.hover_t * 0.5).max(focus_t)),
             );
             if request_focus {
                 frame.focus(&field_id);
             }
-            let mut field = frame
-                .field(&field_id, buf)
-                .flex(1.0)
-                .height(control::SM)
-                .style(
-                    Style::new()
-                        .with_bg(Color::TRANSPARENT)
-                        .with_padding(space::XS),
-                )
-                .placeholder(placeholder)
-                .submit_on_enter(true)
-                .show();
+            let input_theme = frame
+                .theme()
+                .with_accent(p.text_secondary)
+                .with_disabled(p.text_secondary);
+            let mut field = with_theme(frame, input_theme, |frame| {
+                frame
+                    .field(&field_id, buf)
+                    .flex(1.0)
+                    .height(control::SM)
+                    .style(
+                        Style::new()
+                            .with_bg(Color::TRANSPARENT)
+                            .with_padding(space::XS),
+                    )
+                    .placeholder(placeholder)
+                    .submit_on_enter(true)
+                    .show()
+            });
             if !buf.as_str().is_empty()
                 && frameless_icon_button(
                     frame,
@@ -1318,6 +1421,9 @@ pub fn slider(
                     },
                 );
                 let resp = frame.response();
+                if resp.focused {
+                    SLIDER_FOCUSED.set(true);
+                }
                 let emphasis = resp.hover_t.max(resp.active_t);
                 let focus_visible = resp.focus_visible;
 
@@ -1499,7 +1605,7 @@ pub fn vertical_slider(
     max: f32,
     height: f32,
     opts: FaderOpts,
-) -> (bool, bool) {
+) -> bool {
     let p = palette();
     let box_w = 28.0_f32;
     let cap_w = 22.0_f32;
@@ -1512,7 +1618,6 @@ pub fn vertical_slider(
 
     let prev_value = *value;
     let mut changed = false;
-    let mut animating = false;
 
     frame
         .row()
@@ -1534,17 +1639,17 @@ pub fn vertical_slider(
                     },
                 );
                 let resp = frame.response();
+                if resp.focused {
+                    SLIDER_FOCUSED.set(true);
+                }
                 let emphasis = resp.hover_t.max(resp.active_t);
                 let focus_visible = resp.focus_visible;
                 if raw_changed {
                     changed = (*value - prev_value).abs() > 0.000_1;
                 }
 
-                let (visual_val, is_anim) =
-                    step_fader_visual(slider_label, *value, span, raw_changed || resp.pressed);
-                animating = is_anim;
-
-                let ratio = ((visual_val - min) / span).clamp(0.0, 1.0);
+                // Wheel and shortcut changes should track the applied gain immediately.
+                let ratio = ((*value - min) / span).clamp(0.0, 1.0);
                 let cap_top = (1.0 - ratio) * travel;
                 let cap_center_y = cap_top + half_cap;
                 let bottom_y = travel + half_cap;
@@ -1650,7 +1755,7 @@ pub fn vertical_slider(
             });
         });
 
-    (changed, animating)
+    changed
 }
 
 /// Configuration for [`segmented_with`].
@@ -1949,6 +2054,90 @@ pub fn artwork(
         });
 }
 
+/// Decorative transport status, independent of pointer and selection state.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum PlaybackMark {
+    #[default]
+    None,
+    Paused,
+    Playing(u64),
+}
+
+impl PlaybackMark {
+    pub fn when(self, current: bool) -> Self {
+        if current { self } else { Self::None }
+    }
+
+    fn heights(self, reduced: bool) -> [f32; 3] {
+        let rest = [0.50, 1.0, 0.67];
+        match self {
+            Self::Playing(ms) if !reduced => {
+                let phase = f32::from((ms % 4000) as u16) * std::f32::consts::TAU / 4000.0;
+                [5.0, 7.0, 4.0].map(|rate| 0.65 + 0.35 * (phase * rate + rate).sin())
+            }
+            _ => rest,
+        }
+    }
+
+    fn draw(self, frame: &mut Frame, color: Color) {
+        let bars = self.heights(frame.reduced_motion());
+        frame
+            .row()
+            .width(icon::XS)
+            .height(icon::XS)
+            .gap(space::XXS)
+            .items_center()
+            .align(Align::Center)
+            .show(|frame| {
+                for height in bars {
+                    frame
+                        .column()
+                        .width(space::XXS)
+                        .height(icon::XS * height)
+                        .bg(color)
+                        .corner_radii(radius::PILL)
+                        .empty();
+                }
+            });
+    }
+}
+
+/// The status lives inside the title's width budget, so other columns stay put.
+pub fn media_title(
+    frame: &mut Frame,
+    title: &str,
+    width: Option<f32>,
+    size: f32,
+    weight: f32,
+    playback: PlaybackMark,
+) {
+    let p = palette();
+    let current = playback != PlaybackMark::None;
+    let mut row = frame.row().items_center().gap(space::SM);
+    if let Some(width) = width {
+        row = row.width(width);
+    }
+    row.show(|frame| {
+        if current && width.is_none_or(|w| w >= icon::XS + space::SM + size) {
+            playback.draw(frame, p.accent_ink);
+        }
+        frame
+            .text(title)
+            .flex(1.0)
+            .size(size)
+            .weight(weight)
+            .color(if current { p.accent_ink } else { p.text })
+            .ellipsis()
+            .show();
+    });
+}
+
+#[derive(Clone, Copy)]
+pub enum ArtworkOverlay {
+    Action(Glyph, f32, f32),
+    Playback(PlaybackMark),
+}
+
 /// Square artwork with an optional dimmed scrim and centered overlay glyph
 /// (such as a hover play cue). When `texture` is absent and an overlay glyph is
 /// active, the resting placeholder glyph is omitted so the two icons never
@@ -1960,12 +2149,17 @@ pub fn artwork_with_overlay(
     size: f32,
     round: f32,
     placeholder: Glyph,
-    overlay_glyph: Option<(Glyph, f32)>,
+    overlay: ArtworkOverlay,
 ) {
-    let Some((glyph_kind, glyph_size)) = overlay_glyph else {
+    let opacity = match overlay {
+        ArtworkOverlay::Action(_, _, t) => t,
+        ArtworkOverlay::Playback(PlaybackMark::None) => 0.0,
+        ArtworkOverlay::Playback(_) => 1.0,
+    };
+    if opacity <= 0.01 {
         artwork(frame, icons, texture, size, round, placeholder);
         return;
-    };
+    }
     let p = palette();
     frame.stack().width(size).height(size).show(|frame| {
         if texture.is_some() {
@@ -1985,15 +2179,30 @@ pub fn artwork_with_overlay(
             .height(size)
             .items_center()
             .cross(Align::Center)
-            .bg(p.artwork_scrim)
+            .bg(p.artwork_scrim.with_alpha(0).lerp(p.artwork_scrim, opacity))
             .corner_radii(round)
             .show(|frame| {
                 fill(frame);
-                glyph(frame, icons.get(glyph_kind), glyph_size, p.on_artwork_scrim);
+                match overlay {
+                    ArtworkOverlay::Action(kind, size, _) => {
+                        let ink = p.on_artwork_scrim;
+                        glyph(
+                            frame,
+                            icons.get(kind),
+                            size,
+                            ink.with_alpha(0).lerp(ink, opacity),
+                        );
+                    }
+                    ArtworkOverlay::Playback(mark) => mark.draw(frame, p.on_artwork_scrim),
+                }
                 fill(frame);
             });
     });
 }
+
+/// Card height beyond its width, accounting for the inset square cover.
+pub const COVER_CARD_CHROME: f32 =
+    collection::CARD_PAD_Y * 2.0 + space::SM + control::MD - collection::INSET * 2.0;
 
 /// An artwork card: square cover, title and subtitle under it.
 pub fn cover_card(
@@ -2005,27 +2214,28 @@ pub fn cover_card(
     title: &str,
     subtitle: &str,
     width: f32,
+    playback: PlaybackMark,
 ) -> Response {
     let p = palette();
-    let art = (width - space::SM * 2.0).max(40.0);
+    let motion = frame.motion(id);
+    let bg = p
+        .surface_card
+        .with_alpha(0)
+        .lerp(p.surface_card, motion.hover_t)
+        .lerp(p.surface_control, motion.active_t);
+    let art = (width - collection::INSET * 2.0).max(control::MD);
     let (response, ()) = frame
         .column()
         .id_label(id, title)
         .width(width)
         .gap(space::SM)
-        .padding(space::SM)
+        .padding_xy(collection::INSET, collection::CARD_PAD_Y)
+        .bg(bg)
         .corner_radii(radius::LG)
         .show(|frame| {
             artwork(frame, icons, texture, art, radius::MD, placeholder);
             frame.column().gap(space::XXS).show(|frame| {
-                frame
-                    .text(title)
-                    .size(type_scale::LABEL)
-                    .weight(600.0)
-                    .color(p.text)
-                    .width(art)
-                    .ellipsis()
-                    .show();
+                media_title(frame, title, Some(art), type_scale::LABEL, 600.0, playback);
                 frame
                     .text(subtitle)
                     .size(type_scale::CAPTION)
@@ -2125,6 +2335,17 @@ pub fn columns_for(width: f32, min: f32, gap: f32, max_columns: usize) -> (usize
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn playback_bars_only_move_with_transport_and_motion_enabled() {
+        let first = PlaybackMark::Playing(0);
+        let next = PlaybackMark::Playing(250);
+        assert_ne!(first.heights(false), next.heights(false));
+        assert_eq!(first.heights(true), next.heights(true));
+        assert_eq!(first.heights(true), PlaybackMark::Paused.heights(false));
+        assert_eq!(next.when(false), PlaybackMark::None);
+        assert_eq!(next.when(true), next);
+    }
 
     #[test]
     fn columns_fill_the_width_exactly() {
@@ -2394,16 +2615,6 @@ mod tests {
         request_search_focus();
         assert!(take_search_focus_request());
         assert!(!take_search_focus_request());
-    }
-
-    #[test]
-    fn recessed_well_bg_distinguishes_rest_hover_and_focus() {
-        let rest = recessed_well_bg(0.0, 0.0);
-        let hovered = recessed_well_bg(0.0, 1.0);
-        let focused = recessed_well_bg(1.0, 0.0);
-        assert_ne!(rest, hovered);
-        assert_ne!(rest, focused);
-        assert_ne!(hovered, focused);
     }
 
     #[test]

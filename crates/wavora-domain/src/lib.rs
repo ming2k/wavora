@@ -154,6 +154,12 @@ impl Track {
     }
 }
 
+/// Ignore floating-point residue after repeated volume steps down to zero.
+#[must_use]
+pub const fn volume_is_muted(volume: f32) -> bool {
+    volume <= 0.001
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PlaybackState {
     #[default]
@@ -364,6 +370,15 @@ impl PlaybackQueue {
     #[must_use]
     pub fn current_position(&self) -> Option<usize> {
         self.cursor
+    }
+
+    /// Stable occurrence identity, even for repeated tracks in a shuffled playlist.
+    #[must_use]
+    pub fn current_playlist_entry(&self) -> Option<i64> {
+        self.playlist_entries
+            .as_ref()?
+            .get(self.current_position()?)
+            .copied()
     }
 
     #[must_use]

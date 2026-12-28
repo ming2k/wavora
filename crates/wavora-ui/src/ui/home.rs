@@ -12,7 +12,7 @@
 
 use super::kit::{self, Tone};
 use super::*;
-use wavora_app::QueueSource;
+use wavora_app::{HomeShelf, QueueSource};
 
 const HERO_HEIGHT: f32 = 202.0;
 const QUICK_CARD_HEIGHT: f32 = 62.0;
@@ -71,7 +71,7 @@ pub(super) fn home(
     }
 
     let current_id = app.current_track().map(|track| track.id);
-    let is_playing = app.playback_state.is_active();
+    let playback = playback_mark(app);
     let daily_mix_ids = app.daily_mix().to_vec();
 
     let recent_items: Vec<HomeTrackItem> = app
@@ -125,13 +125,18 @@ pub(super) fn home(
         app.playback_state.is_active() && *app.queue_source() == QueueSource::DailyMix;
 
     let mut action: Option<HomeAction> = None;
-    let mut context_menu: Option<(TrackId, Rect)> = None;
+    let mut context_menu = None;
 
     frame
         .scroll_area("home-scroll")
         .width(width)
         .height(height)
-        .padding(CONTENT_PAD)
+        .padding_insets(Insets {
+            top: collection::TOP,
+            left: CONTENT_PAD,
+            right: CONTENT_PAD,
+            bottom: space::SM,
+        })
         .show(|frame| {
             frame
                 .column()
@@ -142,7 +147,7 @@ pub(super) fn home(
                     // Section 1: "For you today" — fixed Daily Mix + Quick Actions.
                     frame
                         .column()
-                        .gap(space::MD)
+                        .gap(collection::TOOLBAR_GAP)
                         .cross(Align::Stretch)
                         .show(|frame| {
                             if kit::section_header(
@@ -217,7 +222,7 @@ pub(super) fn home(
                     if !recent_items.is_empty() {
                         frame
                             .column()
-                            .gap(space::MD)
+                            .gap(collection::TOOLBAR_GAP)
                             .cross(Align::Stretch)
                             .show(|frame| {
                                 if kit::section_header(
@@ -232,9 +237,10 @@ pub(super) fn home(
                                     frame,
                                     app_icons,
                                     "home-recent",
+                                    app.home_context_track(HomeShelf::Recent),
                                     &recent_items,
                                     content_width,
-                                    is_playing,
+                                    playback,
                                     galleries,
                                 );
                                 if let Some(item) = clicked {
@@ -244,8 +250,8 @@ pub(super) fn home(
                                         HomeAction::PlayRecent(item.source_index)
                                     });
                                 }
-                                if ctx.is_some() {
-                                    context_menu = ctx;
+                                if let Some((track, rect)) = ctx {
+                                    context_menu = Some((HomeShelf::Recent, track, rect));
                                 }
                             });
                     }
@@ -255,7 +261,7 @@ pub(super) fn home(
                     if !most_played_items.is_empty() {
                         frame
                             .column()
-                            .gap(space::MD)
+                            .gap(collection::TOOLBAR_GAP)
                             .cross(Align::Stretch)
                             .show(|frame| {
                                 if kit::section_header(
@@ -270,9 +276,10 @@ pub(super) fn home(
                                     frame,
                                     app_icons,
                                     "home-most-played",
+                                    app.home_context_track(HomeShelf::MostPlayed),
                                     &most_played_items,
                                     content_width,
-                                    is_playing,
+                                    playback,
                                     galleries,
                                 );
                                 if let Some(item) = clicked {
@@ -282,14 +289,14 @@ pub(super) fn home(
                                         HomeAction::PlayMostPlayed(item.source_index)
                                     });
                                 }
-                                if ctx.is_some() {
-                                    context_menu = ctx;
+                                if let Some((track, rect)) = ctx {
+                                    context_menu = Some((HomeShelf::MostPlayed, track, rect));
                                 }
                             });
                     } else if !daily_summary.tracks.is_empty() {
                         frame
                             .column()
-                            .gap(space::MD)
+                            .gap(collection::TOOLBAR_GAP)
                             .cross(Align::Stretch)
                             .show(|frame| {
                                 if kit::section_header(
@@ -304,9 +311,10 @@ pub(super) fn home(
                                     frame,
                                     app_icons,
                                     "home-daily",
+                                    app.home_context_track(HomeShelf::DailyMix),
                                     &daily_summary.tracks,
                                     content_width,
-                                    is_playing,
+                                    playback,
                                     galleries,
                                 );
                                 if let Some(item) = clicked {
@@ -316,18 +324,16 @@ pub(super) fn home(
                                         HomeAction::PlayDailyMix(item.source_index)
                                     });
                                 }
-                                if ctx.is_some() {
-                                    context_menu = ctx;
+                                if let Some((track, rect)) = ctx {
+                                    context_menu = Some((HomeShelf::DailyMix, track, rect));
                                 }
                             });
                     }
-
-                    frame.spacer(space::LG);
                 });
         });
 
-    if let Some((track_id, anchor)) = context_menu {
-        crate::ui::menu_ui::open_track_row_menu(app, frame, track_id, anchor);
+    if let Some((shelf, track_id, rect)) = context_menu {
+        app.open_home_menu(shelf, track_id, (rect.x, rect.y, rect.w, rect.h));
     }
 
     if let Some(act) = action {
@@ -477,7 +483,7 @@ fn daily_mix_hero(
         .width(width)
         .height(height)
         .gap(space::LG)
-        .padding(space::LG)
+        .padding_xy(collection::INSET, space::LG)
         .items_center()
         .bg(hero_bg)
         .corner_radii(radius::LG)
@@ -667,7 +673,7 @@ fn quick_action_card(
         .width(width)
         .height(QUICK_CARD_HEIGHT)
         .gap(space::MD)
-        .padding_xy(space::MD, space::SM)
+        .padding_xy(collection::INSET, collection::CARD_PAD_Y)
         .items_center()
         .bg(bg)
         .corner_radii(radius::MD)
@@ -721,9 +727,10 @@ fn track_grid<'a>(
     frame: &mut Frame,
     app_icons: &Icons,
     id_prefix: &str,
+    context_track: Option<TrackId>,
     items: &'a [HomeTrackItem],
     width: f32,
-    is_playing: bool,
+    playback: kit::PlaybackMark,
     galleries: Galleries<'_>,
 ) -> (Option<&'a HomeTrackItem>, Option<(TrackId, Rect)>) {
     let columns = if width >= TWO_COL_TRACK_BREAKPOINT {
@@ -752,7 +759,14 @@ fn track_grid<'a>(
                         let index = row_idx * columns + col_idx;
                         let id = format!("{id_prefix}-{index}");
                         let resp = track_tile(
-                            frame, app_icons, &id, item, tile_width, is_playing, galleries,
+                            frame,
+                            app_icons,
+                            &id,
+                            item,
+                            tile_width,
+                            playback,
+                            galleries,
+                            context_track == Some(item.id),
                         );
                         if resp.clicked {
                             clicked = Some(item);
@@ -774,25 +788,17 @@ fn track_tile(
     id: &str,
     item: &HomeTrackItem,
     width: f32,
-    is_playing: bool,
+    playback: kit::PlaybackMark,
     galleries: Galleries<'_>,
+    context_target: bool,
 ) -> Response {
     let p = palette();
     let motion = frame.motion(id);
-    let bg = if item.active {
-        p.accent_soft.lerp(p.pressed, motion.active_t * 0.45)
-    } else {
-        Color::TRANSPARENT
-            .lerp(p.hover, motion.hover_t)
-            .lerp(p.pressed, motion.active_t)
-    };
+    let bg = p.media_fill(context_target, motion.hover_t, motion.active_t);
+    let playback = playback.when(item.active);
     let texture = galleries.album_cover(album_token(&item.uri), &item.uri);
-    let overlay_t = if item.active && is_playing {
-        1.0
-    } else {
-        motion.hover_t
-    };
-    let overlay_glyph = if item.active && is_playing {
+    let overlay_t = motion.hover_t;
+    let overlay_glyph = if matches!(playback, kit::PlaybackMark::Playing(_)) {
         Glyph::Pause
     } else {
         Glyph::Play
@@ -804,60 +810,39 @@ fn track_tile(
         .width(width)
         .height(TRACK_TILE_HEIGHT)
         .gap(space::MD)
-        .padding_xy(space::SM, space::XS)
+        .padding_xy(collection::INSET, space::XS)
         .items_center()
         .bg(bg)
         .corner_radii(radius::MD)
         .show(|frame| {
-            frame.stack().width(44.0).height(44.0).show(|frame| {
-                kit::artwork(frame, app_icons, texture, 44.0, radius::SM, Glyph::Music);
-                if overlay_t > 0.01 {
-                    let scrim = Color::TRANSPARENT.lerp(p.artwork_scrim, overlay_t);
-                    let glyph_col = Color::TRANSPARENT.lerp(p.on_artwork_scrim, overlay_t);
+            kit::artwork_with_overlay(
+                frame,
+                app_icons,
+                texture,
+                44.0,
+                radius::SM,
+                Glyph::Music,
+                kit::ArtworkOverlay::Action(overlay_glyph, icon_size::SM, overlay_t),
+            );
+            frame
+                .column()
+                .flex(1.0)
+                .cross(Align::Stretch)
+                .gap(space::XXS)
+                .show(|frame| {
+                    kit::media_title(frame, &item.title, None, type_scale::LABEL, 550.0, playback);
                     frame
-                        .column()
-                        .width(44.0)
-                        .height(44.0)
-                        .items_center()
-                        .cross(Align::Center)
-                        .bg(scrim)
-                        .corner_radii(radius::SM)
-                        .show(|frame| {
-                            kit::fill(frame);
-                            kit::glyph(
-                                frame,
-                                app_icons.get(overlay_glyph),
-                                icon_size::SM,
-                                glyph_col,
-                            );
-                            kit::fill(frame);
-                        });
-                }
-            });
-            frame.column().flex(1.0).gap(space::XXS).show(|frame| {
-                frame
-                    .text(&item.title)
-                    .size(type_scale::LABEL)
-                    .weight(if item.active { 650.0 } else { 550.0 })
-                    .color(if item.active { p.accent_ink } else { p.text })
-                    .ellipsis()
-                    .show();
-                frame
-                    .text(&item.artist)
-                    .size(type_scale::CAPTION)
-                    .color(p.text_secondary)
-                    .ellipsis()
-                    .show();
-            });
+                        .text(&item.artist)
+                        .size(type_scale::CAPTION)
+                        .color(p.text_secondary)
+                        .ellipsis()
+                        .show();
+                });
             if !item.trailing.is_empty() {
                 frame
                     .text(&item.trailing)
                     .size(type_scale::CAPTION)
-                    .color(if item.active {
-                        p.accent_ink
-                    } else {
-                        p.text_tertiary
-                    })
+                    .color(p.text_tertiary)
                     .show();
             }
         });

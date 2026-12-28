@@ -56,7 +56,7 @@ lyrics   = "scroll"   # "scroll" | "custom" | "hidden"
 - `VfxManager` orchestrates up to three composable GPU passes with independent ping-pong targets (`output_a/b`, `overlay_a/b`, `post_a/b`) and independent per-layer `[[params]]` slider storage:
   - **Pass 1 (`Backdrop` or `Stage`, or built-in GPU `Chroma Wave`)**: renders the primary scene into `output_a/b`.
   - **Pass 2 (`Lyrics`, optional)**: reads Pass 1 via `sample_backdrop(uv)`, renders GPU 3D/particle lyrics into `overlay_a/b`, and advances `backdrop_handle` to the composed result.
-  - **Stage UI Capture (Lyrics Curtain when Pass 3 is active)**: `StageCompositor` (`wavora-ui`) renders the Pass 1+2 scene, readability veil, native Cover Art Card, Track Display, and Native Scrolling Lyrics into an offscreen HiDPI `OPTICS_GFX_IMAGE_USAGE_RENDER_TARGET` image at physical display resolution.
+  - **Stage UI Capture (Lyrics Curtain when Pass 3 is active)**: `StageCompositor` (`wavora-ui`) renders the Pass 1+2 scene, native Cover Art Card, Track Display, and Native Scrolling Lyrics into an offscreen HiDPI `OPTICS_GFX_IMAGE_USAGE_RENDER_TARGET` image at physical display resolution.
   - **Pass 3 (`Overlay`, optional)**: reads the full composed scene (`Backdrop + GPU Lyrics + Native Cover/Track/Lyrics` on the Lyrics Curtain, or `Backdrop + GPU Lyrics` in the Settings → Visuals preview) via `sample_backdrop(uv)` at native HiDPI resolution and renders foreground/post-process atmosphere (e.g., `rain-glass` genuinely refracting both background artwork and native scrolling lyrics) into `post_a/b`.
   - **Floating HUD Chrome**: Collapse, Fullscreen, floating Overlay controls, toasts, and tooltips remain crisp above the glass in the main window frame.
 

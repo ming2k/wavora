@@ -26,22 +26,50 @@ Appearance and Settings sit to the right of the drag area. On compact
 windows, move Settings into navigation. When labels no longer fit,
 retain localized tooltips on every icon.
 
-Playlists opens the responsive cover grid directly. Each card has one
+Playlists opens the responsive cover grid directly. The available width
+determines the column count. Cards stay left-aligned and at most 224 logical
+pixels wide even when only one or two playlists exist. Each card has one
 click target for the sleeve, record and title. Only visible rows and their
-immediate neighbors are built and request artwork. New Playlist opens an
-anchored name editor. The detail view hides the cover on narrow cards to
-keep the action buttons accessible.
+immediate neighbors are built and request artwork. New Playlist opens a
+centered modal with a focused name field, optional description and cover preview.
+The detail view hides the cover on narrow cards while keeping Change cover
+available. Deletion requires confirmation in a modal naming the playlist.
+In Songs, Favorites, Recent and playlist tables, a single click selects
+the row and a double click starts playback. Use a tonal background for
+selection and accent text for the current track. The context menu and
+its playlist picker temporarily highlight the targeted occurrence.
+Hover and press add neutral feedback without changing which track is
+selected or playing. Keyboard navigation retains the Optics focus ring.
+Album cards lift the cover and caption together on hover. Reserve accent
+titles and the three-bar playback indicator for the current track and
+its album. The indicator follows transport time, stays still when paused
+or motion is reduced, and never schedules its own frames. Artwork-only
+queue rows show it on the cover instead of a hover action.
 
-Navigation names the top-level collections. Albums starts with the grid.
-Songs, Favorites and Playlists use one compact action row without a repeated
+Keep playlist controls stable when selecting tracks. The **Back to playlists** button above the title
+returns to the grid. The transport follows the active queue. Row-specific
+move and remove actions live in the track context menu. The root overlay
+opens that menu once for each secondary click, in the same ID scope that
+renders it.
+
+Home and the collection pages share a content guide. Align section headings,
+counts, artwork and first-column labels at `CONTENT_PAD + collection::INSET`.
+Card backgrounds and row highlights start at `CONTENT_PAD`. Use `collection::TOP`
+above the first heading or toolbar and `collection::TOOLBAR_GAP` below it.
+
+Navigation names the top-level collections.
+Songs, Albums, Favorites and Playlists use one compact action row without a repeated
 page title. Keep titles for secondary views such as Recently Played and for
 individual albums and playlists. When space runs out, shorten the library
 summary to the track count, then give the row to search and its action.
-The outer search well owns hover and focus color. Set an explicit transparent
+Input wells use neutral hover and focus colors independent of artwork.
+Set an explicit transparent
 background on the inner text editor so its focused fill stays transparent.
 
-Text columns share the available row width after reserving numeric
-columns. Songs, Favorites and Recent omit the album column on narrow
+Keep column headings above the scrolling track rows whenever the table can
+fit the header and at least one full row. The header and body use the same
+column widths and padding. Text columns share the available row width after
+reserving numeric columns. Songs, Favorites and Recent omit the album column on narrow
 cards. Use the content width so opening the queue can also trigger
 this layout.
 
@@ -124,12 +152,19 @@ forces a full repaint on resume even when the window size stays the same.
 | `canvas` | Ground | Window backdrop behind shell panels | None | None |
 | `surface` | 2D Flow | Navigation, window controls, main content, player bar, queue panel | None | None |
 | `surface_card` | 2D Flow | Flat groups within a shell panel, including settings cards and the VFX inspector | None | None |
-| `surface_sunken` | 2D Flow | Recessed wells inside `surface` (deeper than both `canvas` and `surface` in both appearances): search/text inputs, artwork placeholders, VFX preview, EQ deck | None | None |
+| `surface_sunken` | 2D Flow | Recessed wells inside `surface` (deeper than both `canvas` and `surface` in both appearances): artwork placeholders, VFX preview, dark EQ deck | None | None |
 | `surface_control` | 2D Flow | Subtle tonal fill for resting controls inside `surface`: `Tone::Filled` buttons, format chips, nested settings/folder rows | None | None |
 | `surface_selected` | 2D Flow | Selected navigation rows and active list items | None | None |
 | `hover` | 2D Flow | Subtle pointer-over wash for interactive rows (queue, menus) | None | None |
 | `accent_soft` | 2D Flow | Low-emphasis accent fill for active toggles, lossless badges, active queue item | None | None |
 | `surface_raised` | Z Overlay | Floating layers: tooltips, popovers, context menus, toasts, modals | None | Z-band shadow |
+
+The palette derives control fills, foregrounds and selected backgrounds from
+the VFX accent using CIE L* lightness targets in linear RGB. Use
+`primary_fill` with `on_accent` and `selected_fill` with `accent_ink` for
+hover and press states. Selected fills are opaque so their contrast stays
+consistent across cards and panels. Inputs stay neutral and lighter than their parent surface in both appearances. The light
+EQ deck uses `surface_control` with a brighter graph and darker fader rails.
 
 ## Settings layout
 
@@ -191,7 +226,8 @@ Optics Z-band:
 | Need | Use | Avoid |
 | :--- | :--- | :--- |
 | Player / toolbar icon toggle | `kit::icon_button` or `kit::frameless_icon_button` (auto-registers delayed tooltip) | Raw `frame.icon` without hit target or tooltip |
-| Search in a collection toolbar | `kit::search_field` (recessed `surface_sunken` pill with focus/hover tint and clear `×`) | Hand-rolled `frame.field` containers without focus/clear feedback |
+| Playlist name | `kit::text_field` with an edit glyph, the shared raised input states and a localized clear action | Bare `frame.field` on the modal surface |
+| Search in a collection toolbar | `kit::search_field` (neutral `input_fill` pill with brighter hover and focus states and clear `×`) | Hand-rolled `frame.field` containers without focus/clear feedback |
 | Mode switch inside a card (e.g. Queue `Up next` / `History`, Settings) | `kit::segmented` (`surface_control` track + lighter neutral sliding capsule with quiet text-only hover) | Ad-hoc text links, bordered pill buttons, glow rims, or underline-inside-pill hybrids |
 | Page-level tab bar | `kit::segmented_tabs` | Manual underlines or hairline divider bars |
 | General app-level slider (Settings, VFX, Volume, EQ) | `kit::slider` / `kit::vertical_slider` (tonal track + contrast-adjusted accent fill + tactile cap with a center mark) | Raw `frame.slider` (reserve custom scrub bars strictly for playback timelines such as player bar & lyrics stage) |

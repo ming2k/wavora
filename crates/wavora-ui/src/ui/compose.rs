@@ -1,10 +1,11 @@
 //! Wavora-side composition over `optics-ui` primitives.
 
+use super::kit::{self, PlaybackMark};
 use super::style::palette;
-use crate::ui_widgets::tokens::{radius, space, type_scale};
+use crate::ui_widgets::tokens::{collection, radius, space, track_table, type_scale};
 use optics_ui::patterns::{MenuItem, PopupMenu};
 use optics_ui::sys;
-use optics_ui::{Color, Frame, IconId, Insets, Rect, Theme};
+use optics_ui::{Frame, IconId, Insets, Rect, Theme};
 
 /// Stable id of the track row context menu.
 pub(crate) const TRACK_MENU_ID: &str = "track-row-menu";
@@ -32,8 +33,9 @@ pub struct TableColumn<'a> {
 /// Options for [`table`].
 #[derive(Clone, Copy, Debug)]
 pub struct TableOpts {
-    pub row_height: f32,
+    pub right_pressed: bool,
     pub show_header: bool,
+    pub title_column: usize,
     pub viewport_width: Option<f32>,
     pub viewport_height: Option<f32>,
 }
@@ -41,8 +43,9 @@ pub struct TableOpts {
 impl Default for TableOpts {
     fn default() -> Self {
         Self {
-            row_height: 42.0,
+            right_pressed: false,
             show_header: true,
+            title_column: 0,
             viewport_width: None,
             viewport_height: None,
         }
@@ -107,12 +110,19 @@ pub(crate) fn resolve_column_widths(
         .collect()
 }
 
+/// Playback and pointer selection are independent.
+#[derive(Clone, Copy, Default)]
+pub struct RowState {
+    pub playback: PlaybackMark,
+    pub selected: bool,
+}
+
 /// Interaction result of [`table`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TableResult {
     pub clicked: bool,
     pub selected: Option<usize>,
-    /// The row whose context menu (secondary click) opened this frame, with
+    /// The row hit by a secondary press or release this frame, with
     /// the rectangle it occupied when it was hit.
     pub context_row: Option<(usize, Rect)>,
 }
@@ -130,48 +140,43 @@ pub fn table<C, S>(
     columns: &[TableColumn<'_>],
     row_count: usize,
     opts: TableOpts,
-    mut row_selected: S,
+    mut row_state: S,
     mut cell: C,
 ) -> TableResult
 where
     C: FnMut(usize, usize) -> String,
-    S: FnMut(usize) -> bool,
+    S: FnMut(usize) -> RowState,
 {
     let mut result = TableResult::default();
-    let row_height = opts.row_height.max(1.0);
+    let row_height = track_table::ROW_HEIGHT;
 
-    let gap = frame.theme().gap();
+    let gap = track_table::ROW_GAP;
     let row_step = row_height + gap;
-    let scroll_y = frame.scroll_offset(id).map_or(0.0, |(_, y)| y).max(0.0);
-    let header_offset = if opts.show_header { 30.0 + gap } else { 0.0 };
-    let content_y = (scroll_y - header_offset).max(0.0);
-    let first_visible = (content_y / row_step).floor() as usize;
-    let vh = opts.viewport_height.unwrap_or(800.0).max(40.0);
-    let visible_rows = (vh / row_step).ceil() as usize;
-    let overscan = 3;
-    let start_row = first_visible.saturating_sub(overscan).min(row_count);
-    let end_row = (first_visible + visible_rows + overscan).min(row_count);
-
     let p = palette();
     let row_width = (opts.viewport_width.unwrap_or(800.0) - super::CONTENT_PAD).max(1.0);
-    let col_widths = resolve_column_widths(columns, row_width, space::MD, space::LG);
-    frame
-        .scroll_area(id)
-        .padding_insets(Insets {
-            top: 0.0,
-            right: super::CONTENT_PAD,
-            bottom: 0.0,
-            left: 0.0,
-        })
-        .show(|frame| {
-            if opts.show_header {
+    let col_widths = resolve_column_widths(columns, row_width, collection::INSET, space::LG);
+    let height = opts.viewport_height.unwrap_or(800.0);
+    let header_space = track_table::HEADER_HEIGHT + gap;
+    let show_header = opts.show_header && height >= header_space + row_height;
+    let body_height = if show_header {
+        height - header_space
+    } else {
+        height
+    };
+    // Keep the column labels in normal flow. Only data rows participate in
+    // scrolling, so the virtual row offsets start at the first track.
+    // The scroll area inherits its child spacing from the theme. Keep it in
+    // sync with the virtual offsets, including the overscan spacers.
+    with_theme(frame, frame.theme().with_gap(gap), |frame| {
+        frame.column().gap(gap).show(|frame| {
+            if show_header {
                 let header_theme = frame.theme().with_fg(p.text_tertiary);
                 frame
                     .row()
                     .width(row_width)
-                    .height(30.0)
+                    .height(track_table::HEADER_HEIGHT)
                     .gap(space::LG)
-                    .padding_xy(space::MD, 0.0)
+                    .padding_xy(collection::INSET, 0.0)
                     .items_center()
                     .show(|frame| {
                         with_theme(frame, header_theme, |frame| {
@@ -190,67 +195,94 @@ where
                         });
                     });
             }
-            if row_count > 0 && start_row > 0 {
-                let top_spacer = start_row as f32 * row_step - gap;
-                if top_spacer > 0.0 {
-                    frame.spacer(top_spacer);
-                }
-            }
-            let row_id = format!("{id}-row");
-            for row in start_row..end_row {
-                let selected = row_selected(row);
-                frame.push_id_int(i64::try_from(row).unwrap_or(i64::MAX));
-                let (response, ()) = frame
-                    .row()
-                    .id(&row_id)
-                    .width(row_width)
-                    .height(row_height)
-                    .gap(space::LG)
-                    .padding_xy(space::MD, 0.0)
-                    .items_center()
-                    .bg(if selected {
-                        p.surface_selected
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .corner_radii(radius::MD)
-                    .show(|frame| {
-                        for (column_index, &col_width) in col_widths.iter().enumerate() {
-                            let text = cell(row, column_index);
-                            frame.row().width(col_width).items_center().show(|frame| {
-                                let color = match (selected, column_index) {
-                                    (true, 0) => p.accent_ink,
-                                    (_, 0) => p.text,
-                                    _ => p.text_secondary,
-                                };
-                                frame
-                                    .text(&text)
-                                    .width(col_width)
-                                    .max_width(col_width)
-                                    .size(type_scale::LABEL)
-                                    .weight(if column_index == 0 { 550.0 } else { 400.0 })
-                                    .color(color)
-                                    .ellipsis()
-                                    .show();
-                            });
+            let scroll_y = frame.scroll_offset(id).map_or(0.0, |(_, y)| y).max(0.0);
+            let first_visible = (scroll_y / row_step).floor() as usize;
+            let visible_rows = (body_height / row_step).ceil() as usize;
+            let overscan = 3;
+            let start_row = first_visible.saturating_sub(overscan).min(row_count);
+            let end_row = (first_visible + visible_rows + overscan).min(row_count);
+
+            frame
+                .scroll_area(id)
+                .width(opts.viewport_width.unwrap_or(800.0))
+                .height(body_height)
+                .padding_insets(Insets {
+                    top: 0.0,
+                    right: super::CONTENT_PAD,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .show(|frame| {
+                    if row_count > 0 && start_row > 0 {
+                        let top_spacer = start_row as f32 * row_step - gap;
+                        if top_spacer > 0.0 {
+                            frame.spacer(top_spacer);
                         }
-                    });
-                if response.clicked {
-                    result.clicked = true;
-                    result.selected = Some(row);
-                }
-                if response.right_clicked {
-                    result.context_row = Some((row, response.rect));
-                }
-                frame.pop_id();
-            }
-            if row_count > 0 && end_row < row_count {
-                let bottom_spacer = (row_count - end_row) as f32 * row_step - gap;
-                if bottom_spacer > 0.0 {
-                    frame.spacer(bottom_spacer);
-                }
-            }
+                    }
+                    let row_id = format!("{id}-row");
+                    for row in start_row..end_row {
+                        let state = row_state(row);
+                        frame.push_id_int(i64::try_from(row).unwrap_or(i64::MAX));
+                        let motion = frame.motion(&row_id);
+                        let bg = p.media_fill(state.selected, motion.hover_t, motion.active_t);
+                        let title = cell(row, opts.title_column);
+                        let (response, ()) = frame
+                            .row()
+                            .id_label(&row_id, &title)
+                            .width(row_width)
+                            .height(row_height)
+                            .gap(space::LG)
+                            .padding_xy(collection::INSET, 0.0)
+                            .items_center()
+                            .bg(bg)
+                            .corner_radii(radius::MD)
+                            .show(|frame| {
+                                for (column_index, &col_width) in col_widths.iter().enumerate() {
+                                    if column_index == opts.title_column {
+                                        kit::media_title(
+                                            frame,
+                                            &title,
+                                            Some(col_width),
+                                            type_scale::LABEL,
+                                            550.0,
+                                            state.playback,
+                                        );
+                                        continue;
+                                    }
+                                    let text = cell(row, column_index);
+                                    frame.row().width(col_width).items_center().show(|frame| {
+                                        frame
+                                            .text(&text)
+                                            .width(col_width)
+                                            .max_width(col_width)
+                                            .size(type_scale::LABEL)
+                                            .color(p.text_secondary)
+                                            .ellipsis()
+                                            .show();
+                                    });
+                                }
+                            });
+                        // The caller commits selection after this row has been painted.
+                        if response.clicked {
+                            super::kit::mark_animation_pending();
+                            result.clicked = true;
+                            result.selected = Some(row);
+                        }
+                        if response.right_clicked || (opts.right_pressed && response.hovered) {
+                            kit::mark_animation_pending();
+                            result.context_row = Some((row, response.rect));
+                        }
+                        frame.pop_id();
+                    }
+                    if row_count > 0 && end_row < row_count {
+                        let bottom_spacer = (row_count - end_row) as f32 * row_step - gap;
+                        if bottom_spacer > 0.0 {
+                            frame.spacer(bottom_spacer);
+                        }
+                    }
+                });
         });
+    });
     result
 }
 
@@ -285,7 +317,7 @@ pub struct ContextItem<T: Copy> {
     pub icon: Option<IconId>,
     pub shortcut: Option<String>,
     pub disabled: bool,
-    pub data: Option<T>,
+    pub data: T,
 }
 
 impl<T: Copy> ContextItem<T> {
@@ -296,18 +328,7 @@ impl<T: Copy> ContextItem<T> {
             icon: None,
             shortcut: None,
             disabled: false,
-            data: Some(data),
-        }
-    }
-
-    /// A non-selectable divider.
-    pub fn separator() -> Self {
-        Self {
-            label: String::new(),
-            icon: None,
-            shortcut: None,
-            disabled: true,
-            data: None,
+            data,
         }
     }
 
@@ -344,11 +365,7 @@ pub fn context_menu<T: Copy>(
     let menu_items: Vec<MenuItem> = items
         .iter()
         .map(|item| {
-            let mut entry = if item.label.is_empty() && item.data.is_none() {
-                MenuItem::separator()
-            } else {
-                MenuItem::new(item.label.clone())
-            };
+            let mut entry = MenuItem::new(item.label.clone());
             if let Some(icon) = item.icon {
                 entry = entry.icon(icon);
             }
@@ -359,8 +376,11 @@ pub fn context_menu<T: Copy>(
         })
         .collect();
 
-    let chosen = PopupMenu::new(id).show(frame, anchor, &menu_items)?;
-    items.get(chosen).and_then(|item| item.data)
+    let chosen =
+        PopupMenu::new(id)
+            .width(track_table::MENU_WIDTH)
+            .show(frame, anchor, &menu_items)?;
+    items.get(chosen).map(|item| item.data)
 }
 
 #[cfg(test)]

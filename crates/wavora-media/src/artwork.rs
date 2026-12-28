@@ -4,7 +4,7 @@ use image::imageops::FilterType;
 use image::{ImageReader, Limits};
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, Cursor, Write};
+use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use symphonia::core::formats::FormatOptions;
@@ -75,7 +75,7 @@ impl ArtworkDiskCache {
     /// Reads the cached JPEG thumbnail bytes for `hash`, if present on disk.
     #[must_use]
     pub fn read(&self, hash: &[u8; 32]) -> Option<Vec<u8>> {
-        fs::read(self.path_for(hash)).ok()
+        read_artwork_bytes(&self.path_for(hash))
     }
 
     /// Ensures a 384px JPEG thumbnail exists on disk for `raw_bytes` and
@@ -117,7 +117,14 @@ impl ArtworkDiskCache {
         let mut removed = 0_usize;
         for shard in shards.flatten() {
             let shard_path = shard.path();
-            if !shard_path.is_dir() {
+            let shard_name = shard.file_name();
+            let Some(prefix) = shard_name.to_str() else {
+                continue;
+            };
+            if !shard.file_type().is_ok_and(|kind| kind.is_dir())
+                || prefix.len() != 2
+                || !prefix.bytes().all(|b| b.is_ascii_hexdigit())
+            {
                 continue;
             }
             let Ok(entries) = fs::read_dir(&shard_path) else {
@@ -125,13 +132,19 @@ impl ArtworkDiskCache {
             };
             for entry in entries.flatten() {
                 let path = entry.path();
-                if !path.is_file() {
+                if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
                     continue;
                 }
                 let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
                     continue;
                 };
-                if file_name.starts_with('.') {
+                if file_name
+                    .strip_prefix(".artwork.tmp.")
+                    .and_then(|suffix| suffix.split_once('.'))
+                    .is_some_and(|(pid, seq)| {
+                        pid.parse::<u32>().is_ok() && seq.parse::<u64>().is_ok()
+                    })
+                {
                     if fs::remove_file(&path).is_ok() {
                         removed += 1;
                     }
@@ -143,7 +156,10 @@ impl ArtworkDiskCache {
                 let Some(hash) = decode_hex(stem) else {
                     continue;
                 };
-                if !active_hashes.contains(&hash) && fs::remove_file(&path).is_ok() {
+                if stem.starts_with(prefix)
+                    && !active_hashes.contains(&hash)
+                    && fs::remove_file(&path).is_ok()
+                {
                     removed += 1;
                 }
             }
@@ -153,7 +169,13 @@ impl ArtworkDiskCache {
     }
 }
 
-fn encode_thumbnail_jpeg(raw_bytes: &[u8]) -> Option<Vec<u8>> {
+/// Decode within the shared cover budget. Crop before resizing so even a
+/// one-pixel-wide source never expands into a huge intermediate panorama.
+#[must_use]
+pub fn decode_square_artwork(raw_bytes: &[u8]) -> Option<image::DynamicImage> {
+    if u64::try_from(raw_bytes.len()).ok()? > MAX_ARTWORK_BYTES {
+        return None;
+    }
     let mut reader = ImageReader::new(Cursor::new(raw_bytes))
         .with_guessed_format()
         .ok()?;
@@ -164,11 +186,23 @@ fn encode_thumbnail_jpeg(raw_bytes: &[u8]) -> Option<Vec<u8>> {
     reader.limits(limits);
     let decoded = reader.decode().ok()?;
     let (width, height) = (decoded.width(), decoded.height());
-    let prepared = if width == height && width <= THUMBNAIL_MAX_EDGE {
+    let edge = width.min(height);
+    if edge == 0 {
+        return None;
+    }
+    Some(if width == height {
         decoded
     } else {
-        let edge = width.min(height).clamp(1, THUMBNAIL_MAX_EDGE);
-        decoded.resize_to_fill(edge, edge, FilterType::Triangle)
+        decoded.crop_imm((width - edge) / 2, (height - edge) / 2, edge, edge)
+    })
+}
+
+fn encode_thumbnail_jpeg(raw_bytes: &[u8]) -> Option<Vec<u8>> {
+    let decoded = decode_square_artwork(raw_bytes)?;
+    let prepared = if decoded.width() <= THUMBNAIL_MAX_EDGE {
+        decoded
+    } else {
+        decoded.resize_exact(THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE, FilterType::Triangle)
     };
     let rgb = prepared.to_rgb8();
     let mut jpeg = Vec::new();
@@ -181,7 +215,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let Some(parent) = path.parent() else {
         return Err(io::Error::other("missing cache parent directory"));
     };
-    create_private_directory(parent)?;
+    wavora_domain::create_private_directory(parent)?;
     let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let temporary = parent.join(format!(".artwork.tmp.{}.{}", std::process::id(), sequence));
     let result = (|| -> io::Result<()> {
@@ -201,10 +235,6 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temporary);
     }
     result
-}
-
-fn create_private_directory(path: &Path) -> io::Result<()> {
-    wavora_domain::create_private_directory(path)
 }
 
 fn encode_hex(bytes: &[u8; 32]) -> String {
@@ -308,12 +338,24 @@ pub(crate) fn sidecar_artwork(audio_path: &Path) -> Option<ArtworkData> {
     read_artwork_file(&path)
 }
 
-fn read_artwork_file(path: &Path) -> Option<ArtworkData> {
+/// Read a regular local image, enforcing the byte limit even if it grows.
+#[must_use]
+pub fn read_artwork_bytes(path: &Path) -> Option<Vec<u8>> {
     let metadata = path.metadata().ok()?;
     if !metadata.is_file() || metadata.len() > MAX_ARTWORK_BYTES {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?.into_boxed_slice();
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(MAX_ARTWORK_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (u64::try_from(bytes.len()).ok()? <= MAX_ARTWORK_BYTES).then_some(bytes)
+}
+
+fn read_artwork_file(path: &Path) -> Option<ArtworkData> {
+    let bytes = read_artwork_bytes(path)?.into_boxed_slice();
     let media_type = path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -378,6 +420,40 @@ mod tests {
             .write_to(&mut buf, ImageFormat::Png)
             .expect("encode png");
         buf.into_inner()
+    }
+
+    #[test]
+    fn artwork_limits_apply_to_cache_and_extreme_aspect_ratios() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = ArtworkDiskCache::new(root.path());
+        let path = cache.path_for(&[0; 32]);
+        fs::create_dir(path.parent().unwrap()).unwrap();
+        File::create(path)
+            .unwrap()
+            .set_len(MAX_ARTWORK_BYTES + 1)
+            .unwrap();
+        assert!(cache.read(&[0; 32]).is_none());
+        let square = decode_square_artwork(&png_bytes(8192, 1, [1, 2, 3])).unwrap();
+        assert_eq!((square.width(), square.height()), (1, 1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pruning_preserves_unrelated_files_and_skips_linked_shards() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let cache = ArtworkDiskCache::new(root.path());
+        std::os::unix::fs::symlink(outside.path(), root.path().join("00")).unwrap();
+        let linked = cache.path_for(&[0; 32]);
+        fs::write(&linked, b"outside").unwrap();
+        let shard = root.path().join("ab");
+        fs::create_dir(&shard).unwrap();
+        fs::write(shard.join(".keep"), b"keep").unwrap();
+        fs::write(shard.join(".artwork.tmp.1.2"), b"stale").unwrap();
+        assert_eq!(cache.prune_unreferenced(&HashSet::new()), 1);
+        assert!(linked.exists());
+        assert!(shard.join(".keep").exists());
+        assert!(!shard.join(".artwork.tmp.1.2").exists());
     }
 
     #[test]

@@ -55,6 +55,23 @@ fn validate(
     Ok(existing)
 }
 
+/// Local metadata and matching ordered rows from one catalog read.
+pub struct PlaylistSnapshot {
+    pub description: String,
+    pub entries: Vec<PlaylistEntry>,
+    pub tracks: Vec<Track>,
+}
+
+fn query_rows(
+    db: &Connection,
+    id: PlaylistId,
+) -> Result<(Vec<PlaylistEntry>, Vec<Track>), CatalogError> {
+    Ok((
+        query_playlist_entries(db, id)?,
+        query_playlist_tracks(db, id)?,
+    ))
+}
+
 impl Catalog {
     /// Creates an ordered manual playlist, preserving intentional repetitions.
     /// Replaying the same ID and contents returns the original playlist.
@@ -67,6 +84,28 @@ impl Catalog {
         name: &str,
         tracks: &[TrackId],
     ) -> Result<Playlist, CatalogError> {
+        self.insert_playlist(id, name, tracks, "")
+    }
+
+    /// Creates an empty manual playlist and its description atomically.
+    ///
+    /// # Errors
+    /// Rejects blank names and returns database errors.
+    pub fn create_described_playlist(
+        &mut self,
+        name: &str,
+        description: &str,
+    ) -> Result<Playlist, CatalogError> {
+        self.insert_playlist(PlaylistId::new(), name, &[], description.trim())
+    }
+
+    fn insert_playlist(
+        &mut self,
+        id: PlaylistId,
+        name: &str,
+        tracks: &[TrackId],
+        description: &str,
+    ) -> Result<Playlist, CatalogError> {
         let tx = self.write_tx()?;
         if let Some(existing) = validate(&tx, id, name, tracks)? {
             return Ok(existing);
@@ -77,6 +116,12 @@ impl Catalog {
             "INSERT INTO playlists(id,name,created_at_ms,updated_at_ms) VALUES(?1,?2,?3,?3)",
             params![key, name.trim(), now],
         )?;
+        if !description.is_empty() {
+            tx.execute(
+                "INSERT INTO playlist_descriptions(playlist_id, description) VALUES(?1,?2)",
+                params![key, description],
+            )?;
+        }
         {
             let mut insert = tx.prepare(
                 "INSERT INTO playlist_items(playlist_id,track_id,position,added_at_ms)
@@ -94,6 +139,39 @@ impl Catalog {
             created_at_ms: now,
             updated_at_ms: now,
         })
+    }
+
+    /// Sets the description or clears it when blank.
+    ///
+    /// # Errors
+    /// Rejects missing and system playlists and returns database errors.
+    pub fn set_playlist_description(
+        &mut self,
+        id: PlaylistId,
+        description: &str,
+    ) -> Result<(), CatalogError> {
+        let tx = self.write_tx()?;
+        ensure_manual_playlist(&tx, id)?;
+        let key = id.to_string();
+        let description = description.trim();
+        if description.is_empty() {
+            tx.execute(
+                "DELETE FROM playlist_descriptions WHERE playlist_id=?1",
+                [&key],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO playlist_descriptions(playlist_id, description) VALUES(?1,?2)
+                ON CONFLICT(playlist_id) DO UPDATE SET description=excluded.description",
+                params![key, description],
+            )?;
+        }
+        tx.execute(
+            "UPDATE playlists SET updated_at_ms=?2 WHERE id=?1",
+            params![key, unix_time_ms()],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Appends once, returning None for an existing member.
@@ -144,12 +222,32 @@ impl Catalog {
         id: PlaylistId,
     ) -> Result<(Vec<PlaylistEntry>, Vec<Track>), CatalogError> {
         let tx = self.connection.savepoint()?;
-        let result = (
-            query_playlist_entries(&tx, id)?,
-            query_playlist_tracks(&tx, id)?,
-        );
+        let result = query_rows(&tx, id)?;
         tx.commit()?;
         Ok(result)
+    }
+
+    /// Loads the open playlist without mixing edits from concurrent writers.
+    ///
+    /// # Errors
+    /// Returns database errors or a missing playlist.
+    pub fn playlist_snapshot(&mut self, id: PlaylistId) -> Result<PlaylistSnapshot, CatalogError> {
+        let tx = self.connection.savepoint()?;
+        let (entries, tracks) = query_rows(&tx, id)?;
+        let description = tx
+            .query_row(
+                "SELECT description FROM playlist_descriptions WHERE playlist_id=?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        tx.commit()?;
+        Ok(PlaylistSnapshot {
+            description,
+            entries,
+            tracks,
+        })
     }
 
     /// Validates ownership and a zero-based target before editing one occurrence.
@@ -281,12 +379,8 @@ impl CatalogReader {
             [id.to_string()],
             super::playlist_from_row,
         )?;
-        let result = (
-            p,
-            query_playlist_entries(&tx, id)?,
-            query_playlist_tracks(&tx, id)?,
-        );
+        let (entries, tracks) = query_rows(&tx, id)?;
         tx.commit()?;
-        Ok(result)
+        Ok((p, entries, tracks))
     }
 }

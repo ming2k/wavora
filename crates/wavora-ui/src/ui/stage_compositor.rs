@@ -6,7 +6,7 @@
 //!
 //! 1. **Pass 1 & 2 (GPU)**: `Backdrop` / `Stage` + optional `GPU Lyrics`
 //! 2. **Stage UI Capture (Offscreen `HiDPI` Canvas)**: `Backdrop + GPU Lyrics` +
-//!    readability veil + native UI Cover Card, Track Display, and Scrolling
+//!    native UI Cover Card, Track Display, and Scrolling
 //!    Lyrics
 //! 3. **Pass 3 (GPU Post-Process)**: `Foreground Overlay` sampling the full
 //!    captured scene at native physical resolution so raindrops / glass /

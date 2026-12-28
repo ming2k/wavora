@@ -2,12 +2,11 @@
 
 use super::kit::{self, Tone};
 use super::*;
+use crate::ui_widgets::tokens::search;
 
 const CARD_MIN: f32 = 168.0;
 const CARD_MAX_COLUMNS: usize = 8;
 const GRID_SCROLL_ID: &str = "albums-grid";
-/// Card height beyond its square cover: padding, gap, two text lines.
-const CARD_CHROME: f32 = space::SM * 2.0 + space::SM + 40.0;
 
 pub(super) fn album_artist(album: &wavora_app::AlbumSummary, language: Language) -> &str {
     if album.various_artists {
@@ -27,6 +26,7 @@ pub(super) fn albums(
     height: f32,
     language: Language,
     galleries: Galleries<'_>,
+    search_buf: &mut TextBuf,
 ) {
     app.albums();
     if let Some(key) = app.selected_album().map(|album| album.key.clone()) {
@@ -35,36 +35,100 @@ pub(super) fn albums(
         );
         return;
     }
-    let count = app.derived_albums().len();
+    let grid_width = (width - CONTENT_PAD).max(1.0);
+    let show_summary = grid_width >= search::MIN_WIDTH + space::SM + search::SUMMARY_MIN;
+    let search_width = if show_summary {
+        (grid_width * 0.4).clamp(search::MIN_WIDTH, search::MAX_WIDTH)
+    } else {
+        grid_width
+    };
+    let search = kit::toolbar(frame, |frame| {
+        if show_summary {
+            let (albums, matches) = app.filtered_albums(&search_buf.as_str());
+            let total = albums.len();
+            let unit = text(language, Key::Albums(total));
+            let width = grid_width - search_width - space::SM - collection::INSET;
+            kit::toolbar_leading(frame, |frame| {
+                if search_buf.as_str().trim().is_empty() {
+                    kit::collection_summary(frame, width, total, unit, None);
+                } else {
+                    kit::collection_summary(
+                        frame,
+                        width,
+                        matches.len(),
+                        &format!("/ {total} {unit}"),
+                        None,
+                    );
+                }
+            });
+        }
+        kit::search_field(
+            frame,
+            "albums-search",
+            search_buf,
+            text(language, Key::SearchAlbums),
+            text(language, Key::ClearSearch),
+            app_icons,
+            search_width,
+        )
+    });
+    app.text_input_focused |= search.focused;
+    let query = search_buf.as_str();
+    let scroll_id = if query.trim().is_empty() {
+        GRID_SCROLL_ID
+    } else {
+        "albums-filtered-grid"
+    };
+    if search.changed {
+        if scroll_id != GRID_SCROLL_ID {
+            frame.scroll_to(scroll_id, 0.0, 0.0);
+        }
+        kit::mark_animation_pending();
+    }
+    let current = app.current_track().map(|track| track.id);
+    let playback = playback_mark(app);
+    let (albums, matches) = app.filtered_albums(&query);
+    let count = matches.len();
     if count == 0 {
+        let (glyph, title, hint) = if albums.is_empty() {
+            (Glyph::Album, None, Key::NoAlbums)
+        } else {
+            (
+                Glyph::Search,
+                Some(text(language, Key::NoMatchingAlbums)),
+                Key::NoMatchingAlbumsHint,
+            )
+        };
         kit::empty_state(
             frame,
             app_icons,
-            Glyph::Album,
-            None,
-            text(language, Key::NoAlbums),
-            (width - 80.0).clamp(240.0, 420.0),
+            glyph,
+            title,
+            text(language, hint),
+            (grid_width - space::XXL * 2.0).max(1.0),
         );
         return;
     }
-
-    let grid_width = (width - CONTENT_PAD).max(160.0);
+    let viewport = (height - control::SM - collection::TOOLBAR_GAP).max(1.0);
     let (columns, card) = kit::columns_for(grid_width, CARD_MIN, space::SM, CARD_MAX_COLUMNS);
-    let row_height = card + CARD_CHROME;
+    let row_height = card + kit::COVER_CARD_CHROME;
     let row_step = row_height + space::SM;
     let rows = count.div_ceil(columns);
     let scroll_y = frame
-        .scroll_offset(GRID_SCROLL_ID)
+        .scroll_offset(scroll_id)
         .map_or(0.0, |(_, y)| y)
-        .max(0.0);
+        .clamp(
+            0.0,
+            (rows as f32 * row_step - space::SM - viewport).max(0.0),
+        );
     let first = (scroll_y / row_step).floor() as usize;
-    let visible = (height / row_step).ceil() as usize + 1;
+    let visible = (viewport / row_step).ceil() as usize + 1;
     let start = first.saturating_sub(1).min(rows);
     let end = (first + visible + 1).min(rows);
 
     let mut opened = None;
     frame
-        .scroll_area(GRID_SCROLL_ID)
+        .scroll_area(scroll_id)
         .width(width)
         .flex(1.0)
         .padding_insets(Insets {
@@ -83,10 +147,10 @@ pub(super) fn albums(
                     if start > 0 {
                         frame.spacer(start as f32 * row_step - space::SM);
                     }
-                    let albums = app.derived_albums();
                     for row in start..end {
                         frame.row().height(row_height).gap(space::SM).show(|frame| {
-                            for album in albums.iter().skip(row * columns).take(columns) {
+                            for &index in matches.iter().skip(row * columns).take(columns) {
+                                let album = &albums[index];
                                 let token = album_token(&album.key);
                                 let id = format!("albums-card-{token:x}");
                                 if kit::cover_card(
@@ -98,6 +162,8 @@ pub(super) fn albums(
                                     &album.title,
                                     album_artist(album, language),
                                     card,
+                                    playback
+                                        .when(current.is_some_and(|id| album.tracks.contains(&id))),
                                 )
                                 .clicked
                                 {
@@ -139,6 +205,10 @@ fn album_detail(
     frame
         .row()
         .width(header_width)
+        .padding(Insets {
+            left: collection::INSET,
+            ..Insets::ZERO
+        })
         .gap(space::XXL)
         .items_center()
         .show(|frame| {
@@ -221,18 +291,24 @@ fn album_detail(
     frame.size_next(width, table_height);
     let rows: Vec<Option<&Track>> = album.tracks.iter().map(|&id| app.track_by_id(id)).collect();
     let current = app.current_track().map(|track| track.id);
+    let highlight = app.table_highlight(View::Albums);
+    let playback = playback_mark(app);
     let result = table(
         frame,
         "album-tracks",
         &columns,
         rows.len(),
         TableOpts {
-            row_height: 44.0,
+            right_pressed: app.table_right_pressed(),
             show_header: true,
+            title_column: 1,
             viewport_width: Some(width),
             viewport_height: Some(table_height),
         },
-        |row| rows.get(row).copied().flatten().map(|t| t.id) == current && current.is_some(),
+        |row| compose::RowState {
+            playback: playback.when(Some(album.tracks[row]) == current),
+            selected: Some(album.tracks[row]) == highlight,
+        },
         |row, column| {
             let Some(track) = rows.get(row).copied().flatten() else {
                 return String::new();
@@ -258,7 +334,7 @@ fn album_detail(
             .map(|track| (track.id, anchor))
     });
     if let Some((track_id, anchor)) = context {
-        crate::ui::menu_ui::open_track_row_menu(app, frame, track_id, anchor);
+        crate::ui::menu_ui::open_track_row_menu(app, track_id, anchor);
     }
     if back {
         app.close_album();

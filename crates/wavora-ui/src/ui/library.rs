@@ -12,7 +12,7 @@ fn track_summary(
     favorites: bool,
     language: Language,
     width: f32,
-) -> String {
+) {
     let total = if favorites {
         app.favorite_count()
     } else {
@@ -21,25 +21,20 @@ fn track_summary(
     let unit = text(language, Key::Tracks(total));
     if !app.search.is_empty() {
         let matched = app.visible_track_indices(favorites).len();
-        return format!("{matched} / {total} {unit}");
+        kit::collection_summary(frame, width, matched, &format!("/ {total} {unit}"), None);
+        return;
     }
-    let tracks = format!("{total} {unit}");
-    if favorites {
-        return tracks;
-    }
-    let stats = app.catalog_stats();
-    let full = format!(
-        "{tracks}  ·  {} {}  ·  {} {}",
-        stats.albums,
-        text(language, Key::Albums(stats.albums)),
-        stats.artists,
-        text(language, Key::Artists(stats.artists))
-    );
-    if frame.measure_text(&full, type_scale::LABEL).width <= width {
-        full
-    } else {
-        tracks
-    }
+    let extra = (!favorites).then(|| {
+        let stats = app.catalog_stats();
+        format!(
+            "{} {}  ·  {} {}",
+            stats.albums,
+            text(language, Key::Albums(stats.albums)),
+            stats.artists,
+            text(language, Key::Artists(stats.artists))
+        )
+    });
+    kit::collection_summary(frame, width, total, unit, extra.as_deref());
 }
 
 pub(super) fn library(
@@ -99,34 +94,20 @@ pub(super) fn library(
     let scanning = !favorites_only && app.scanning;
     let (search, action) = kit::toolbar(frame, |frame| {
         if show_summary {
-            // Match the first column's text inset.
-            let width = available - search_width - space::SM - space::MD;
-            let summary = if scanning {
-                text(language, Key::Scanning).to_owned()
-            } else {
-                track_summary(app, frame, favorites_only, language, width)
-            };
-            frame
-                .row()
-                .flex(1.0)
-                .padding(Insets {
-                    left: space::MD,
-                    ..Insets::ZERO
-                })
-                .items_center()
-                .show(|frame| {
+            let width = available - search_width - space::SM - collection::INSET;
+            kit::toolbar_leading(frame, |frame| {
+                if scanning {
                     frame
-                        .text(&summary)
+                        .text(text(language, Key::Scanning))
                         .size(type_scale::LABEL)
                         .flex(1.0)
                         .ellipsis()
-                        .color(if scanning {
-                            p.accent_ink
-                        } else {
-                            p.text_secondary
-                        })
+                        .color(p.accent_ink)
                         .show();
-                });
+                } else {
+                    track_summary(app, frame, favorites_only, language, width);
+                }
+            });
         }
         let hint = if favorites_only {
             Key::SearchFavorites
@@ -277,12 +258,18 @@ pub(super) fn library(
     } else {
         &[title, artist, time]
     };
-    let table_height = (height - control::SM - space::SM).max(1.0);
+    let table_height = (height - control::SM - collection::TOOLBAR_GAP).max(1.0);
     frame.size_next(width, table_height);
     // Borrow `tracks` and `visible` by shared reference for the table callbacks
     // only (keeping `app` free to be mutably borrowed again for row activation/menu).
     let tracks: &[Track] = app.tracks();
     let visible: &[usize] = app.derived_visible(favorites_only);
+    let highlight = app.table_highlight(if favorites_only {
+        View::Favorites
+    } else {
+        View::Library
+    });
+    let playback = playback_mark(app);
     let result = table(
         frame,
         if favorites_only {
@@ -293,12 +280,16 @@ pub(super) fn library(
         columns,
         visible.len(),
         TableOpts {
-            row_height: 44.0,
+            right_pressed: app.table_right_pressed(),
             show_header: true,
+            title_column: 0,
             viewport_width: Some(width),
             viewport_height: Some(table_height),
         },
-        |row| visible.get(row).copied() == app.current_index,
+        |row| compose::RowState {
+            playback: playback.when(Some(visible[row]) == app.current_index),
+            selected: Some(tracks[visible[row]].id) == highlight,
+        },
         |row, column| {
             let Some(track) = visible.get(row).and_then(|index| tracks.get(*index)) else {
                 return String::new();
@@ -331,7 +322,7 @@ pub(super) fn library(
         app.click_library_table_row(index, favorites_only);
     }
     if let Some((track_id, anchor)) = context {
-        crate::ui::menu_ui::open_track_row_menu(app, frame, track_id, anchor);
+        crate::ui::menu_ui::open_track_row_menu(app, track_id, anchor);
     }
 }
 

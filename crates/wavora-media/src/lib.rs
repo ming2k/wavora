@@ -17,7 +17,10 @@ mod stretcher;
 mod uri;
 mod watcher;
 
-pub use artwork::{ArtworkData, ArtworkDiskCache, THUMBNAIL_MAX_EDGE, artwork_hash, load_artwork};
+pub use artwork::{
+    ArtworkData, ArtworkDiskCache, THUMBNAIL_MAX_EDGE, artwork_hash, decode_square_artwork,
+    load_artwork, read_artwork_bytes,
+};
 pub use audio::{
     AudioController, AudioError, AudioEvent, OutputLatencySnapshot, OutputTransportProfile,
     PlaybackDiagnostics,

@@ -5,6 +5,10 @@
 - Deciders: maintainer
 - Supersedes: ADR-0003
 
+> Compatibility note for current releases. The v1 upgrade described below
+> is historical. The [current catalog contract](../reference/configuration.md#recovery-and-version-compatibility)
+> requires v2 for existing databases.
+
 ## Context
 
 Wavora's initial library ingestion and artwork caching design revealed three structural defects as the catalog and UI matured:

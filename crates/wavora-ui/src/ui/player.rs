@@ -546,7 +546,7 @@ fn stage_dock_transport_button(
     icon_id: IconId,
     primary: bool,
 ) -> bool {
-    let fg = palette().on_artwork_scrim;
+    let fg = palette().stage_ink(255);
     let motion = frame.motion(id);
     let (box_size, glyph_size, bg, icon_color) = if primary {
         let bg = fg
@@ -563,8 +563,8 @@ fn stage_dock_transport_button(
         let bg = Color::TRANSPARENT
             .lerp(fg.with_alpha(18), motion.hover_t)
             .lerp(fg.with_alpha(32), motion.active_t);
-        let icon_color = fg
-            .with_alpha(168)
+        let icon_color = palette()
+            .stage_ink(168)
             .lerp(fg, motion.hover_t.max(motion.active_t));
         (
             STAGE_DOCK_SECONDARY_SIZE,
@@ -584,7 +584,9 @@ fn stage_dock_transport_button(
         .corner_radii(radius::PILL)
         .show(|frame| {
             kit::fill(frame);
+            frame.push_style(palette().stage_style(icon_color));
             kit::glyph(frame, icon_id, glyph_size, icon_color);
+            frame.pop_style();
             kit::fill(frame);
         });
     kit::track_tooltip(id, label, response.rect, response.hovered, response.clicked);
@@ -662,7 +664,7 @@ pub(super) fn stage_minimal_playback_controls(
 
 /// Elastic, Zen-styled transport for the immersive Lyrics card:
 /// a pure edge-to-edge hairline scrubber (no digital timestamp clutter)
-/// paired above de-colored frosted-white Previous / Play-Pause / Next buttons
+/// paired above monochrome Previous / Play-Pause / Next buttons
 /// that anchor the bottom of the card over any album artwork or VFX palette.
 /// Formats `(elapsed, remaining)` timestamps for the engaged stage scrubber.
 pub(super) fn stage_timeline_readout(ratio: f32, duration_ms: u64) -> (String, String) {
@@ -742,7 +744,6 @@ pub(super) fn lyrics_card_playback_controls(
 }
 
 fn render_stage_timeline_times(app: &App, frame: &mut Frame, width: f32, reveal: f32) {
-    let fg = palette().on_artwork_scrim;
     let alpha = (165.0 * reveal.clamp(0.0, 1.0)).round().clamp(0.0, 255.0) as u8;
     // Fixed-height slot prevents any vertical shift of the transport row when
     // timestamps fade in on hover/drag.
@@ -757,10 +758,12 @@ fn render_stage_timeline_times(app: &App, frame: &mut Frame, width: f32, reveal:
             }
             let (elapsed, remaining) =
                 stage_timeline_readout(app.timeline_ratio(), app.duration_ms);
-            let color = fg.with_alpha(alpha);
+            let color = palette().stage_ink(alpha);
+            frame.push_style(palette().stage_style(color));
             kit::text(frame, &elapsed, type_scale::MICRO, color);
             kit::fill(frame);
             kit::text(frame, &remaining, type_scale::MICRO, color);
+            frame.pop_style();
         });
 }
 
@@ -771,7 +774,7 @@ fn stage_transport_button(
     icon_id: IconId,
     primary: bool,
 ) -> bool {
-    let fg = palette().on_artwork_scrim;
+    let fg = palette().stage_ink(255);
     let motion = frame.motion(id);
     // Pure frameless stage transport: at rest both primary and secondary glyphs
     // float directly over the backdrop with clear size & luminance hierarchy
@@ -781,8 +784,8 @@ fn stage_transport_button(
         let bg = Color::TRANSPARENT
             .lerp(fg.with_alpha(22), motion.hover_t)
             .lerp(fg.with_alpha(38), motion.active_t);
-        let icon_color = fg
-            .with_alpha(238)
+        let icon_color = palette()
+            .stage_ink(238)
             .lerp(fg, motion.hover_t.max(motion.active_t));
         (
             STAGE_PRIMARY_TRANSPORT_SIZE,
@@ -791,8 +794,8 @@ fn stage_transport_button(
             icon_color,
         )
     } else {
-        let icon_color = fg
-            .with_alpha(155)
+        let icon_color = palette()
+            .stage_ink(155)
             .lerp(fg, motion.hover_t.max(motion.active_t));
         (
             STAGE_SECONDARY_TRANSPORT_SIZE,
@@ -812,7 +815,9 @@ fn stage_transport_button(
         .corner_radii(radius::PILL)
         .show(|frame| {
             kit::fill(frame);
+            frame.push_style(palette().stage_style(icon_color));
             kit::glyph(frame, icon_id, glyph_size, icon_color);
+            frame.pop_style();
             kit::fill(frame);
         });
     kit::track_tooltip(id, label, response.rect, response.hovered, response.clicked);
@@ -840,7 +845,7 @@ fn stage_hairline_timeline(
     rest_thickness: f32,
     engaged_thickness: f32,
 ) -> f32 {
-    let fg = palette().on_artwork_scrim;
+    let fg = palette().stage_ink(255);
     let motion = frame.motion(id);
     let engage = motion.hover_t.max(motion.active_t);
     let track_w = width.max(1.0);
@@ -1151,7 +1156,6 @@ pub(super) fn volume_control(
 ) -> Response {
     const OVERLAY_WIDTH: f32 = 52.0;
     const SLIDER_HEIGHT: f32 = 140.0;
-    const VOLUME_STEP: f32 = 0.05;
 
     let p = palette();
     let is_open = frame.place_is_open(VOLUME_OVERLAY_ID);
@@ -1170,6 +1174,16 @@ pub(super) fn volume_control(
     }
 
     let overlay_hovered = place_hovered(frame, VOLUME_OVERLAY);
+    // Volume is a non-scrolling anchored popover; wheel adjustment is handled
+    // explicitly at the trigger/popover level rather than inside Slider.
+    let scrolled = (trigger.hovered || overlay_hovered)
+        && adjust_float_on_scroll(
+            app.wheel_scroll_y(),
+            &mut app.volume,
+            0.0,
+            1.0,
+            App::VOLUME_STEP,
+        );
     let mut slider_changed = false;
     let mut mute_clicked = false;
     if frame.place_is_open(VOLUME_OVERLAY_ID) {
@@ -1194,8 +1208,8 @@ pub(super) fn volume_control(
                     type_scale::MICRO,
                     p.text_secondary,
                 );
-                let active_volume = app.volume > 0.001;
-                let (changed, _) = kit::vertical_slider(
+                let active_volume = !wavora_domain::volume_is_muted(app.volume);
+                let changed = kit::vertical_slider(
                     frame,
                     text(language, Key::Volume),
                     &mut app.volume,
@@ -1203,13 +1217,13 @@ pub(super) fn volume_control(
                     1.0,
                     SLIDER_HEIGHT,
                     kit::FaderOpts {
-                        step: VOLUME_STEP,
+                        step: App::VOLUME_STEP,
                         active_value: active_volume,
                         ..kit::FaderOpts::unipolar(p.surface_raised)
                     },
                 );
                 slider_changed = changed;
-                let muted = app.volume <= 0.001;
+                let muted = wavora_domain::volume_is_muted(app.volume);
                 let mute_label = if muted {
                     text(language, Key::Unmute)
                 } else {
@@ -1233,14 +1247,12 @@ pub(super) fn volume_control(
         );
     }
 
-    // Volume is a non-scrolling anchored popover; wheel adjustment is handled
-    // explicitly at the trigger/popover level rather than inside Slider.
-    let scrolled = (trigger.hovered || overlay_hovered)
-        && adjust_float_on_scroll(app.wheel_scroll_y(), &mut app.volume, 0.0, 1.0, VOLUME_STEP);
     if slider_changed || scrolled {
         app.apply_volume_with_feedback();
+        kit::mark_frame_dirty();
     } else if mute_clicked {
         app.toggle_mute();
+        kit::mark_frame_dirty();
     }
     trigger
 }
@@ -1489,7 +1501,7 @@ pub(super) enum PlayerIcon {
 }
 
 pub(super) fn volume_icon(volume: f32) -> PlayerIcon {
-    if volume <= 0.001 {
+    if wavora_domain::volume_is_muted(volume) {
         PlayerIcon::VolumeMuted
     } else if volume < 0.5 {
         PlayerIcon::VolumeLow

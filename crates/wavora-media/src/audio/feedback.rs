@@ -3,10 +3,12 @@ use super::{AudioError, build_audio_sink, make_element};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const SAMPLE_RATE: i32 = 48_000;
-const PREROLL_MS: u16 = 12;
+const BLOCK_MS: u16 = 5;
+const BLOCK_BYTES: usize = SAMPLE_RATE as usize * BLOCK_MS as usize / 1000 * 2;
 const KEEP_ALIVE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,15 +101,33 @@ impl FeedbackOutput {
             self.stream = Some(Stream::new(now)?);
         }
         if let Some(stream) = &mut self.stream {
-            stream.play(cue, now)?;
+            stream.play(cue, now);
         }
         Ok(())
     }
 }
 
+// Keep the sink clock running between detents. A sparse 14 ms buffer can
+// underrun before the device finishes starting, especially on PulseAudio.
+#[derive(Default)]
+struct Samples {
+    clip: Vec<u8>,
+    cursor: usize,
+}
+
+impl Samples {
+    fn read(&mut self, block: &mut [u8]) {
+        let remaining = &self.clip[self.cursor..];
+        let count = remaining.len().min(block.len());
+        block[..count].copy_from_slice(&remaining[..count]);
+        block[count..].fill(0);
+        self.cursor += count;
+    }
+}
+
 struct Stream {
     pipeline: gst::Pipeline,
-    source: gst_app::AppSrc,
+    samples: Arc<Mutex<Samples>>,
     bus: gst::Bus,
     release_at: Instant,
     last: Option<(Sound, Instant)>,
@@ -126,6 +146,29 @@ impl Stream {
             .format(gst::Format::Time)
             .is_live(true)
             .build();
+        let samples = Arc::new(Mutex::new(Samples::default()));
+        let reader = Arc::clone(&samples);
+        let duration = gst::ClockTime::from_mseconds(u64::from(BLOCK_MS));
+        let mut pts = gst::ClockTime::ZERO;
+        source.set_callbacks(
+            gst_app::AppSrcCallbacks::builder()
+                .need_data(move |src, _| {
+                    let mut block = vec![0; BLOCK_BYTES];
+                    // Prime the device with two silent blocks before the first attack.
+                    if pts >= duration + duration {
+                        reader
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .read(&mut block);
+                    }
+                    let mut buffer = gst::Buffer::from_mut_slice(block);
+                    buffer.make_mut().set_pts(pts);
+                    buffer.make_mut().set_duration(duration);
+                    pts += duration;
+                    let _ = src.push_buffer(buffer);
+                })
+                .build(),
+        );
         let convert = make_element("audioconvert", "feedback-convert")?;
         let resample = make_element("audioresample", "feedback-resample")?;
         let sink = build_audio_sink()?;
@@ -152,7 +195,7 @@ impl Stream {
             .ok_or_else(|| AudioError::Pipeline("missing feedback bus".to_owned()))?;
         let stream = Self {
             pipeline,
-            source,
+            samples,
             bus,
             release_at: now,
             last: None,
@@ -164,41 +207,18 @@ impl Stream {
         Ok(stream)
     }
 
-    fn play(&mut self, cue: FeedbackCue, now: Instant) -> Result<(), AudioError> {
-        // Skip intervening detents during a sweep instead of replaying a backlog.
-        if !cue.sound.accepts(self.last, now) || self.source.current_level_bytes() > 0 {
-            return Ok(());
+    fn play(&mut self, cue: FeedbackCue, now: Instant) {
+        // Replace stale samples instead of queueing a backlog during a sweep.
+        if !cue.sound.accepts(self.last, now) {
+            return;
         }
-        let mut pts = self
-            .pipeline
-            .current_running_time()
-            .unwrap_or(gst::ClockTime::ZERO);
-        if self.last.is_none() {
-            // PipeWire can consume the first buffer during graph negotiation.
-            // Prime once with silence and schedule the click on the same clock.
-            let frames = SAMPLE_RATE as usize * usize::from(PREROLL_MS) / 1000;
-            self.push(vec![0; frames * 2], pts)?;
-            pts += gst::ClockTime::from_mseconds(u64::from(PREROLL_MS));
-        }
-        self.push(cue.sound.scaled(cue.gain), pts)?;
+        let clip = cue.sound.scaled(cue.gain);
+        *self
+            .samples
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Samples { clip, cursor: 0 };
         self.last = Some((cue.sound, now));
         self.release_at = now + KEEP_ALIVE;
-        Ok(())
-    }
-
-    fn push(&self, data: Vec<u8>, pts: gst::ClockTime) -> Result<(), AudioError> {
-        let frames = data.len() as u64 / 2;
-        let mut buffer = gst::Buffer::from_mut_slice(data);
-        buffer.make_mut().set_pts(pts);
-        buffer
-            .make_mut()
-            .set_duration(gst::ClockTime::from_nseconds(
-                frames * 1_000_000_000 / SAMPLE_RATE as u64,
-            ));
-        self.source
-            .push_buffer(buffer)
-            .map_err(|e| AudioError::Output(e.to_string()))?;
-        Ok(())
     }
 }
 
@@ -249,6 +269,42 @@ mod tests {
         assert!(!Sound::Center.accepts(Some((Sound::Center, start)), next));
         assert!(Sound::Step.accepts(last, start + Duration::from_millis(60)));
         assert!(Sound::Volume.accepts(Some((Sound::Step, start)), next));
+    }
+
+    #[test]
+    fn feedback_reaches_the_sink_and_returns_to_silence_between_cues() {
+        gst::init().unwrap();
+        let mut stream = Stream::new(Instant::now()).unwrap();
+        let sink = stream.pipeline.by_name("wavora-test-sink").unwrap();
+        let pad = sink.static_pad("sink").unwrap();
+        let (tx, rx) = crossbeam_channel::bounded(64);
+        let _probe = pad
+            .add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+                if let Some(buffer) = info.buffer() {
+                    let data = buffer.map_readable().unwrap();
+                    let _ = tx.try_send(data.as_slice().to_vec());
+                }
+                gst::PadProbeReturn::Ok
+            })
+            .unwrap();
+        let mut now = Instant::now();
+        for sound in [Sound::Volume, Sound::Step, Sound::Center] {
+            let expected = sound.scaled(0.5);
+            stream.play(FeedbackCue { sound, gain: 0.5 }, now);
+            now += Duration::from_millis(100);
+            let mut actual = Vec::new();
+            for _ in 0..64 {
+                let block = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                if !actual.is_empty() || block.iter().any(|&v| v != 0) {
+                    actual.extend(block);
+                }
+                if actual.len() >= expected.len() + BLOCK_BYTES {
+                    break;
+                }
+            }
+            assert!(actual.starts_with(&expected), "{sound:?}");
+            assert!(actual[expected.len()..].iter().all(|&v| v == 0));
+        }
     }
 
     #[test]

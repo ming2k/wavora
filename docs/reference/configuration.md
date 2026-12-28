@@ -18,7 +18,8 @@ The project ID is `com.hihusky.wavora`.
 |---|---|---|
 | `config.json` | `$XDG_CONFIG_HOME/wavora/` | User preferences |
 | `library.sqlite3` | `$XDG_DATA_HOME/wavora/` | Music catalog, playlists, favorites, playback state |
-| `artwork/<ab>/<hash>.jpg` | `$XDG_CACHE_HOME/wavora/` | Regenerable 384px square content-addressed cover thumbnails |
+| `playlist-covers/<playlist-id>.png` | `$XDG_DATA_HOME/wavora/` | Custom playlist covers, stored separately from the catalog |
+| `artwork/<ab>/<hash>.jpg` | `$XDG_CACHE_HOME/wavora/` | Regenerable content-addressed thumbnails up to 384px per side |
 
 Favorites, playlists, and the most-recently-played track live in the
 SQLite catalog, not in JSON. See the
@@ -52,9 +53,15 @@ ignored and disappears on the next save.
 
 ## Recovery and version compatibility
 
-If a newer Wavora release wrote a higher schema version, the player stops
+If a newer Wavora release wrote a higher `config.json` version, the player stops
 before opening the catalog and leaves the configuration untouched. Open it
 with a release that understands that version.
+
+Catalog compatibility is checked separately. Wavora initializes a new
+database at schema v2 and rejects other nonzero versions, including v1.
+Keep the original database and use a compatible release to access it.
+For a backup, close Wavora and copy the whole data directory, including
+`playlist-covers/`. Playlist exports omit local descriptions and images.
 
 If `config.json` is corrupted, Wavora renames it to `config.json.invalid` (or
 `config.json.invalid.<N>`) and starts with default preferences. This prevents
@@ -80,9 +87,13 @@ Optics. If unavailable, it uses the first nonempty value from `LC_ALL`,
 
 ## Adjustment sounds
 
-While paused or stopped, both previews follow the player volume. Faders
+The volume slider, wheel and arrow keys adjust volume in steps of one
+percentage point. Hold an arrow key to repeat. A focused fader handles
+arrow keys locally.
+
+Both previews follow the player volume while paused or stopped. Faders
 use a distinct tick at neutral (0 dB or 100% stereo width). During playback,
-only the volume preview can play, and only with a shared PipeWire or PulseAudio
+both previews require a shared PipeWire or PulseAudio
 output. Both previews stay silent while muted or buffering. Buttons, including
 mute and unmute, are silent.
 

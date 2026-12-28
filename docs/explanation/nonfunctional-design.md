@@ -50,11 +50,11 @@ drops its workers to background CPU and I/O priority (`nice(10)` +
 
 The catalog is the durability boundary: identities, playlists, and play
 history must survive crashes without fsync-per-write cost. WAL journaling
-with `synchronous = NORMAL` is the standard trade: readers never block the
-writer, a crash loses at most recent transactions but never corrupts.
-Schema changes go through versioned `PRAGMA user_version` migrations, so
-an old binary opening a new catalog fails explicitly instead of
-misreading it.
+with `synchronous = NORMAL` lets readers see committed snapshots during
+writes. A power loss can discard recent commits. Wavora checks
+`PRAGMA user_version` before using the catalog and rejects unsupported
+versions. Optional v2 metadata can live in additional tables when existing
+readers can ignore them, as described in [ADR-0012](../adr/0012-playlist-automation.md).
 
 ## Why zero network is a requirement, not a preference
 

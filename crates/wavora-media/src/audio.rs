@@ -890,7 +890,7 @@ fn audio_worker(
                 AudioCommand::SetVolume(value) => {
                     pending_cue = None;
                     volume = value.clamp(0.0, 1.0);
-                    if volume <= 0.001 {
+                    if wavora_domain::volume_is_muted(volume) {
                         feedback.reset();
                     }
                     if let Some(active) = playback.as_ref() {
@@ -949,10 +949,10 @@ fn audio_worker(
 
         // Only a known shared mixer can safely accept another stream during
         // playback. An automatic sink may resolve to an exclusive ALSA device.
-        feedback.update(pending_cue.filter(|cue| {
-            volume > 0.001
+        feedback.update(pending_cue.filter(|_| {
+            !wavora_domain::volume_is_muted(volume)
                 && (!requested_state.is_active()
-                    || (cue.sound == Sound::Volume
+                    || (requested_state.is_playing()
                         && playback.as_ref().is_some_and(|p| {
                             p.is_pipewire_sink
                                 || p.sink.factory().is_some_and(|f| f.name() == "pulsesink")
@@ -1952,7 +1952,7 @@ fn build_audio_sink() -> Result<gst::Element, AudioError> {
         } else {
             &["pulsesink", "autoaudiosink", "alsasink"]
         };
-        candidates
+        let sink = candidates
             .iter()
             .copied()
             .find_map(|factory| gst::ElementFactory::make(factory).build().ok())
@@ -1960,7 +1960,13 @@ fn build_audio_sink() -> Result<gst::Element, AudioError> {
                 AudioError::Output(
                     "no PipeWire, PulseAudio, automatic, or ALSA sink is installed".to_owned(),
                 )
-            })
+            })?;
+        // PulseAudio otherwise buffers 200 ms downstream of our gain element.
+        if sink.factory().is_some_and(|f| f.name() == "pulsesink") {
+            sink.set_property("buffer-time", 40_000_i64);
+            sink.set_property("latency-time", 5_000_i64);
+        }
+        Ok(sink)
     }
 }
 

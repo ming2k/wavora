@@ -94,6 +94,360 @@ fn shell_geometry_matches_the_layout_reference() {
 }
 
 #[test]
+fn track_table_scrolls_rows_below_a_fixed_header() {
+    let mut ui = Ui::headless().unwrap();
+    let size = (600., 300.);
+    let mut render = |input: &Input| {
+        let mut first = usize::MAX;
+        ui.frame(input, |frame| {
+            frame.size_next(size.0, size.1);
+            table(
+                frame,
+                "scrolling-tracks",
+                &[TableColumn {
+                    title: "Title",
+                    width: 0.,
+                }],
+                200,
+                TableOpts {
+                    viewport_width: Some(size.0),
+                    viewport_height: Some(size.1),
+                    ..Default::default()
+                },
+                |_| compose::RowState::default(),
+                |row, _| {
+                    first = first.min(row);
+                    format!("Track {row}")
+                },
+            );
+        });
+        let snapshot = ui.snapshot().unwrap();
+        if first == 0 {
+            let nodes = snapshot.accessibility_nodes();
+            let bounds = |name: &str| {
+                nodes
+                    .iter()
+                    .find(|n| n.name.as_deref() == Some(name))
+                    .unwrap()
+                    .bounds
+            };
+            let row = bounds("Track 0");
+            let next = bounds("Track 1");
+            assert_eq!(row.h, control::MD);
+            assert_eq!(next.y - row.y - row.h, space::XXS);
+        }
+        let header = snapshot
+            .accessibility_nodes()
+            .into_iter()
+            .find(|node| node.name.as_deref() == Some("Title"))
+            .expect("column heading")
+            .bounds;
+        ui.activate(&snapshot).unwrap();
+        assert!(ui.stats().overflow.is_empty());
+        (header, first)
+    };
+    let idle = Input::new(size, 1. / 60.);
+    let (header, first) = render(&idle);
+    assert_eq!(first, 0);
+    let mut wheel = Input::new(size, 1. / 60.);
+    wheel.set_cursor(150., 180.).set_scroll_pixels(0., -240.);
+    for _ in 0..4 {
+        render(&wheel);
+    }
+    let (after, first) = render(&idle);
+    assert!(first > 0, "scroll must move beyond overscan");
+    assert_eq!(after, header);
+}
+
+#[test]
+fn album_keyboard_focus_and_pointer_hover_preserve_playback_layout() {
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
+    let mut render = |input: &Input, mark| {
+        let mut response = None;
+        ui.frame(input, |frame| {
+            response = Some(kit::cover_card(
+                frame,
+                "album",
+                &icons,
+                None,
+                Glyph::Album,
+                "Album with a long title that must truncate",
+                "Artist",
+                180.,
+                mark,
+            ));
+        });
+        let snap = ui.snapshot().unwrap();
+        ui.activate(&snap).unwrap();
+        assert!(ui.stats().overflow.is_empty());
+        response.unwrap()
+    };
+    let mut idle = Input::new((400., 400.), 1. / 60.);
+    idle.set_cursor(350., 350.);
+    render(&idle, kit::PlaybackMark::None);
+    let rect = render(&idle, kit::PlaybackMark::Paused).rect;
+    let mut tab = Input::new((400., 400.), 1. / 60.);
+    tab.set_cursor(350., 350.)
+        .push_key(optics_ui::key::TAB, true, false);
+    render(&tab, kit::PlaybackMark::Playing(400));
+    let focused = render(&idle, kit::PlaybackMark::Playing(500));
+    assert!(focused.focus_visible && !focused.clicked && !focused.hovered);
+    assert_eq!(focused.rect, rect);
+    let mut hover = Input::new((400., 400.), 1. / 60.);
+    hover.set_cursor(rect.x + 40., rect.y + 40.);
+    let hovered = render(&hover, kit::PlaybackMark::Playing(800));
+    assert!(hovered.hovered && !hovered.clicked);
+    assert_eq!(hovered.rect, rect);
+}
+
+#[test]
+fn playback_mark_preserves_table_column_geometry() {
+    let mut ui = Ui::headless().unwrap();
+    let mut render = |playback, selected| {
+        ui.frame(&Input::new((500., 240.), 1. / 60.), |frame| {
+            table(
+                frame,
+                "tracks",
+                &[
+                    TableColumn {
+                        title: "Title",
+                        width: 0.,
+                    },
+                    TableColumn {
+                        title: "Time",
+                        width: 64.,
+                    },
+                ],
+                1,
+                TableOpts {
+                    viewport_width: Some(500.),
+                    viewport_height: Some(220.),
+                    ..Default::default()
+                },
+                |_| compose::RowState { playback, selected },
+                |_, col| {
+                    if col == 0 {
+                        "Track ".repeat(50)
+                    } else {
+                        "3:20".into()
+                    }
+                },
+            );
+        });
+        let snap = ui.snapshot().unwrap();
+        let time = snap
+            .accessibility_nodes()
+            .into_iter()
+            .find(|n| n.name.as_deref() == Some("3:20"))
+            .unwrap()
+            .bounds;
+        ui.activate(&snap).unwrap();
+        assert!(ui.stats().overflow.is_empty());
+        time
+    };
+    let rest = render(kit::PlaybackMark::None, false);
+    assert_eq!(rest, render(kit::PlaybackMark::Paused, true));
+    assert_eq!(rest, render(kit::PlaybackMark::Playing(500), false));
+}
+
+#[test]
+fn album_card_hover_covers_art_and_caption_without_layout_shift() {
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
+    let mut render = |x, y| {
+        let mut input = Input::new((400., 400.), 1. / 60.);
+        input.set_cursor(x, y);
+        let mut result = None;
+        ui.frame(&input, |frame| {
+            let motion = frame.motion("album");
+            let response = kit::cover_card(
+                frame,
+                "album",
+                &icons,
+                None,
+                Glyph::Album,
+                "Album",
+                "Artist",
+                180.,
+                kit::PlaybackMark::None,
+            );
+            result = Some((response.rect, response.hovered, motion.hover_t));
+        });
+        let snap = ui.snapshot().unwrap();
+        ui.activate(&snap).unwrap();
+        result.unwrap()
+    };
+    render(350., 350.);
+    let (rect, _, _) = render(350., 350.);
+    let x = rect.x + rect.w * 0.5;
+    for y in [rect.y + 40., rect.y + rect.h - 18.] {
+        assert!(render(x, y).1);
+        let (hovered, _, intensity) = render(x, y);
+        assert_eq!(hovered, rect);
+        assert!(intensity > 0.);
+    }
+    assert!(!render(350., 350.).1);
+    icons.unregister(&mut ui);
+}
+
+#[test]
+fn home_and_collection_pages_share_content_alignment() {
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
+    let root = tempfile::tempdir().unwrap();
+    let mut app = populated_library_app(root.path());
+    let mut search = SearchBuffers::new("");
+    let mut dialog = PlaylistDialog::default();
+    let (w, h) = (900., 600.);
+    let input = &Input::new((w, h), 1. / 60.);
+    app.recent = app.tracks().to_vec();
+    assert!(app.create_playlist("Morning mix"));
+    app.close_playlist_detail();
+    let mut origin = None;
+    for (view, heading, content) in [
+        (
+            View::Home,
+            text(Language::English, Key::ForYou),
+            text(Language::English, Key::RecentlyPlayed),
+        ),
+        (View::Library, "10", "Title"),
+        (View::Favorites, "5", "Title"),
+        (View::Albums, "10", "Artist 0"),
+        (
+            View::Recent,
+            text(Language::English, Key::RecentlyPlayed),
+            "Title",
+        ),
+        (View::Playlists, "Morning mix", "Morning mix"),
+    ] {
+        app.view = view;
+        ui.frame(input, |frame| {
+            kit::begin_tooltip_frame();
+            chrome::main_content(
+                &mut app,
+                frame,
+                &icons,
+                w,
+                h,
+                Language::English,
+                Galleries {
+                    current: None,
+                    playlists: &RefCell::new(ArtworkGallery::default()),
+                    queue: &ArtworkGallery::default(),
+                    albums: &RefCell::new(ArtworkGallery::default()),
+                    device: None,
+                },
+                None,
+                &mut search,
+                &mut dialog,
+            );
+        });
+        let snapshot = ui.snapshot().unwrap();
+        ui.activate(&snapshot).unwrap();
+        assert!(ui.stats().overflow.is_empty(), "{:?}", ui.stats().overflow);
+        let nodes = snapshot.accessibility_nodes();
+        let bounds = |name: &str| {
+            nodes
+                .iter()
+                .find(|n| n.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("missing {name} in {view:?}"))
+                .bounds
+        };
+        if matches!(view, View::Home | View::Playlists) {
+            let name = if view == View::Home {
+                text(Language::English, Key::DailyMix)
+            } else {
+                content
+            };
+            let card = bounds(name);
+            assert_eq!(card.x, CONTENT_PAD);
+            assert_eq!(
+                card.y,
+                collection::TOP + control::SM + collection::TOOLBAR_GAP
+            );
+            assert!(nodes.iter().any(|n| n.name.as_deref() == Some(name)
+                && n.bounds.x == CONTENT_PAD + collection::INSET));
+            if view == View::Playlists {
+                continue;
+            }
+        }
+        let summary = bounds(heading);
+        assert_eq!(summary.x, CONTENT_PAD + collection::INSET);
+        assert_eq!(summary.x, bounds(content).x);
+        assert_eq!(*origin.get_or_insert(summary.y), summary.y);
+    }
+    icons.unregister(&mut ui);
+}
+
+#[test]
+fn album_search_filters_cards_without_changing_song_search() {
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
+    let root = tempfile::tempdir().unwrap();
+    let mut app = populated_library_app(root.path());
+    app.view = View::Albums;
+    app.set_search("Song 4");
+    let mut search = SearchBuffers::new(&app.search);
+    let mut dialog = PlaylistDialog::default();
+    let mut render = |app: &mut App, input: &Input| {
+        let (w, h) = input.display_size();
+        ui.frame(input, |frame| {
+            kit::begin_tooltip_frame();
+            chrome::main_content(
+                app,
+                frame,
+                &icons,
+                w,
+                h,
+                Language::English,
+                Galleries {
+                    current: None,
+                    playlists: &RefCell::new(ArtworkGallery::default()),
+                    queue: &ArtworkGallery::default(),
+                    albums: &RefCell::new(ArtworkGallery::default()),
+                    device: None,
+                },
+                None,
+                &mut search,
+                &mut dialog,
+            );
+        });
+        let snapshot = ui.snapshot().unwrap();
+        ui.activate(&snapshot).unwrap();
+        assert!(ui.stats().overflow.is_empty(), "{:?}", ui.stats().overflow);
+        snapshot
+            .accessibility_nodes()
+            .into_iter()
+            .filter_map(|n| n.name)
+            .collect::<Vec<_>>()
+    };
+    let size = (900., 600.);
+    let idle = Input::new(size, 1. / 60.);
+    render(&mut app, &idle);
+    kit::request_search_focus();
+    let mut typing = Input::new(size, 1. / 60.);
+    typing.set_text("ARTIST 9");
+    let labels = render(&mut app, &typing);
+    assert!(labels.iter().any(|s| s == "Album 3"), "{labels:?}");
+    assert!(!labels.iter().any(|s| s == "Album 0"));
+    assert_eq!(app.search, "Song 4");
+    assert!(
+        render(&mut app, &Input::new((320., 500.), 1. / 60.))
+            .iter()
+            .any(|s| s == "Album 3")
+    );
+    assert!(
+        render(&mut app, &typing)
+            .iter()
+            .any(|s| s == "No matching albums")
+    );
+    assert_eq!(app.filtered_albums(" album 1 ").1.len(), 3);
+    assert_eq!(app.filtered_albums("").1.len(), 10);
+    icons.unregister(&mut ui);
+}
+
+#[test]
 fn virtualized_table_does_not_overflow_arena_with_large_library() {
     let mut ui = Ui::headless().expect("create headless ui");
     let input = Input::new((800.0, 600.0), 1.0 / 60.0);
@@ -116,8 +470,9 @@ fn virtualized_table_does_not_overflow_arena_with_large_library() {
     ui.frame(&input, |frame| {
         frame.size_next(700.0, 500.0);
         let opts = TableOpts {
-            row_height: 40.0,
+            right_pressed: false,
             show_header: true,
+            title_column: 0,
             viewport_height: Some(500.0),
             viewport_width: Some(700.0),
         };
@@ -127,7 +482,7 @@ fn virtualized_table_does_not_overflow_arena_with_large_library() {
             &columns,
             row_count,
             opts,
-            |_| false,
+            |_| compose::RowState::default(),
             |row, col| {
                 cell_calls += 1;
                 format!("Row {row} Col {col}")
@@ -289,7 +644,206 @@ fn every_destination_has_an_outline_and_a_solid_glyph() {
 }
 
 #[test]
+fn playlist_custom_cover_is_normalized_and_saved_only_for_the_selected_playlist() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = App::new(
+        AppConfig::default(),
+        PersistenceStore::in_dir(root.path()),
+        &[],
+        SharedVisualState::default(),
+    )
+    .unwrap();
+    assert!(app.create_playlist("After Hours"));
+    let id = app.selected_playlist_id().unwrap();
+    let source = root.path().join("landscape.jpg");
+    image::RgbImage::new(960, 800).save(&source).unwrap();
+    let (preview, png) = crate::artwork::prepare_playlist_cover(&source).unwrap();
+    assert_eq!(preview.width(), preview.height());
+    assert_eq!(image::guess_format(&png).unwrap(), image::ImageFormat::Png);
+    assert_eq!(app.playlist_cover_candidates(id).len(), 0);
+    assert!(app.save_playlist_cover(id, &png));
+    let path = root
+        .path()
+        .join("playlist-covers")
+        .join(format!("{id}.png"));
+    assert_eq!(std::fs::read(&path).unwrap(), png);
+    assert_eq!(
+        app.playlist_cover_candidates(id),
+        &[wavora_media::path_to_file_uri(&path)]
+    );
+    std::fs::write(&source, b"invalid").unwrap();
+    assert!(crate::artwork::prepare_playlist_cover(&source).is_none());
+    assert!(app.create_playlist("Other"));
+    assert!(!app.save_playlist_cover(id, b"stale"));
+    app.delete_confirmed_playlist(id);
+    assert_eq!(app.playlists().len(), 2);
+    assert_eq!(std::fs::read(&path).unwrap(), png);
+}
+
+#[test]
+fn playlist_row_context_menu_edits_the_clicked_row_and_keeps_header_stable() {
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
+    let root = tempfile::tempdir().unwrap();
+    let mut app = populated_library_app(root.path());
+    app.view = View::Playlists;
+    assert!(app.create_described_playlist("Mix", "A quiet evening"));
+    let id = app.selected_playlist_id().unwrap();
+    for index in 0..3 {
+        assert!(app.add_track_to_playlist(id, app.tracks()[index].id));
+    }
+    app.play_selected_playlist_row(1);
+    let mut search = SearchBuffers::new("");
+    let mut dialog = PlaylistDialog::default();
+    let covers = RefCell::new(ArtworkGallery::default());
+    let mut render = |app: &mut App, input: &Input| {
+        let (w, h) = input.display_size();
+        app.set_display_size(w, h);
+        app.set_pointer_state(input.cursor(), false, false, false);
+        app.set_table_pointer(
+            input.mouse_down(MouseButton::Right),
+            input.mouse_pressed(MouseButton::Right),
+            input.mouse_released(MouseButton::Right),
+        );
+        ui.frame(input, |frame| {
+            kit::begin_tooltip_frame();
+            chrome::main_content(
+                app,
+                frame,
+                &icons,
+                w,
+                h,
+                Language::English,
+                Galleries {
+                    current: None,
+                    playlists: &covers,
+                    queue: &ArtworkGallery::default(),
+                    albums: &RefCell::new(ArtworkGallery::default()),
+                    device: None,
+                },
+                None,
+                &mut search,
+                &mut dialog,
+            );
+            track_row_menu(app, frame, &icons, Language::English);
+        });
+        let snapshot = ui.snapshot().unwrap();
+        ui.activate(&snapshot).unwrap();
+        assert!(ui.stats().overflow.is_empty(), "{:?}", ui.stats().overflow);
+        snapshot
+            .accessibility_nodes()
+            .into_iter()
+            .filter_map(|n| n.name.map(|label| (label, n.bounds)))
+            .collect::<std::collections::HashMap<_, _>>()
+    };
+    let size = (960., 600.);
+    let idle = Input::new(size, 1. / 60.);
+    render(&mut app, &Input::new((268., 580.), 1. / 60.));
+    let labels = render(&mut app, &idle);
+    let edit = labels["Edit description"];
+    assert!(labels.contains_key("Pause"));
+    assert!(labels.contains_key("Playing track already added"));
+    assert!(!labels.contains_key("Remove from playlist"));
+    let first = labels["Song 0"];
+    let mouse = |rect: Rect, button, down| {
+        let mut event = Input::new(size, 1. / 60.);
+        event
+            .set_cursor(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+            .set_mouse_down(button, down)
+            .set_mouse_pressed(button, down)
+            .set_mouse_released(button, !down);
+        event
+    };
+    for down in [true, false] {
+        render(&mut app, &mouse(first, MouseButton::Right, down));
+    }
+    let labels = render(&mut app, &idle);
+    assert_eq!(app.track_menu_playlist_row(), Some(0));
+    assert!(labels.contains_key("Move down"), "{labels:?}");
+    let remove = labels["Remove from playlist"];
+    for down in [true, false] {
+        render(&mut app, &mouse(remove, MouseButton::Left, down));
+    }
+    let labels = render(&mut app, &idle);
+    assert_eq!(app.selected_playlist_tracks().len(), 2);
+    assert_eq!(app.selected_playlist_tracks()[0].title, "Song 1");
+    assert_eq!(labels["Edit description"], edit);
+    assert_eq!(app.playback_queue_position(), Some(0));
+    app.playback_state = wavora_domain::PlaybackState::Paused;
+    assert!(render(&mut app, &idle).contains_key("Play"));
+    for down in [true, false] {
+        render(&mut app, &mouse(edit, MouseButton::Left, down));
+    }
+    assert!(kit::is_input_focused("playlist-description"));
+    let labels = render(&mut app, &idle);
+    for down in [true, false] {
+        render(
+            &mut app,
+            &mouse(labels["Clear description"], MouseButton::Left, down),
+        );
+    }
+    let mut input = Input::new(size, 1. / 60.);
+    input.set_text("深夜听歌");
+    render(&mut app, &input);
+    for down in [true, false] {
+        render(&mut app, &mouse(labels["Save"], MouseButton::Left, down));
+    }
+    assert_eq!(app.selected_playlist_description(), "深夜听歌");
+    app.view = View::Library;
+    let labels = render(&mut app, &idle);
+    let playing = app.current_index;
+    for down in [true, false] {
+        render(&mut app, &mouse(labels["Song 2"], MouseButton::Left, down));
+    }
+    assert_eq!(app.table_highlight(View::Library), Some(app.tracks()[2].id));
+    assert_eq!(app.current_index, playing);
+    let target = labels["Song 1"];
+    let press = mouse(target, MouseButton::Right, true);
+    let mut held = mouse(target, MouseButton::Right, true);
+    held.set_mouse_pressed(MouseButton::Right, false);
+    for event in [&press, &held, &held] {
+        render(&mut app, event);
+        assert_eq!(app.table_highlight(View::Library), Some(app.tracks()[1].id));
+        assert!(app.track_menu().is_none());
+        assert_eq!(app.current_index, playing);
+    }
+    render(
+        &mut app,
+        &mouse(labels["Song 0"], MouseButton::Right, false),
+    );
+    assert!(app.track_menu().is_none());
+    assert_eq!(app.table_highlight(View::Library), Some(app.tracks()[2].id));
+    render(&mut app, &press);
+    let mut outside = mouse(target, MouseButton::Right, false);
+    outside.set_cursor(1., 1.);
+    render(&mut app, &outside);
+    assert!(app.track_menu().is_none());
+    assert_eq!(app.table_highlight(View::Library), Some(app.tracks()[2].id));
+
+    render(&mut app, &press);
+    render(&mut app, &held);
+    render(&mut app, &mouse(target, MouseButton::Right, false));
+    let labels = render(&mut app, &idle);
+    assert!(labels.contains_key("Add to playlist"));
+    assert!(!labels.contains_key("Remove from playlist"));
+    assert_eq!(app.track_menu().unwrap().track_id, app.tracks()[1].id);
+    assert_eq!(app.table_highlight(View::Library), Some(app.tracks()[1].id));
+    assert_eq!(app.current_index, playing);
+    app.close_track_menu();
+    assert_eq!(app.table_highlight(View::Library), Some(app.tracks()[2].id));
+    render(&mut app, &idle);
+    let mut tap = mouse(target, MouseButton::Right, false);
+    tap.set_mouse_pressed(MouseButton::Right, true);
+    render(&mut app, &tap);
+    assert_eq!(app.track_menu().unwrap().track_id, app.tracks()[1].id);
+    assert_eq!(app.current_index, playing);
+    icons.unregister(&mut ui);
+}
+
+#[test]
 fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
+    use crate::ui_widgets::tokens::playlist;
+
     let mut ui = Ui::headless().unwrap();
     let icons = Icons::register(&mut ui);
     let root = tempfile::tempdir().unwrap();
@@ -301,10 +855,12 @@ fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
     )
     .unwrap();
     app.view = View::Playlists;
-    let mut name = TextBuf::new(128, "");
+    let mut dialog = PlaylistDialog::default();
+    let buttons = RefCell::new(Vec::new());
     let covers = RefCell::new(ArtworkGallery::default());
     let mut render = |app: &mut App, input: &Input| {
         let (w, h) = input.display_size();
+        app.set_display_size(w, h);
         let mut editor_open = false;
         ui.frame(input, |frame| {
             kit::begin_tooltip_frame();
@@ -312,7 +868,7 @@ fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
                 .column()
                 .width(w)
                 .height(h)
-                .gap(space::LG)
+                .gap(collection::TOOLBAR_GAP)
                 .cross(Align::Stretch)
                 .show(|frame| {
                     playlists::playlists(
@@ -329,12 +885,13 @@ fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
                             albums: &RefCell::new(ArtworkGallery::default()),
                             device: None,
                         },
-                        &mut name,
+                        &mut dialog,
                     );
-                    editor_open = frame.place_is_open("playlist-name-editor");
+                    editor_open = frame.place_is_open("playlist-dialog");
                 });
         });
         let snapshot = ui.snapshot().unwrap();
+        buttons.replace(snapshot.accessibility_nodes());
         ui.activate(&snapshot).unwrap();
         assert!(
             ui.stats().overflow.is_empty(),
@@ -361,21 +918,74 @@ fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
     let [press, release] = click(358.0, 18.0);
     render(&mut app, &press);
     assert!(render(&mut app, &release));
+    let mut escape = Input::new(size, 1.0 / 60.0);
+    escape.push_key(optics_ui::key::ESCAPE, true, false);
+    render(&mut app, &escape);
+    assert!(!render(&mut app, &idle));
+    assert_eq!(app.playlists().len(), 0);
+    render(&mut app, &press);
+    assert!(render(&mut app, &release));
     let mut enter = Input::new(size, 1.0 / 60.0);
     enter.push_key(optics_ui::key::RETURN, true, false);
     assert!(render(&mut app, &enter));
+    assert!(render(&mut app, &Input::new((268., size.1), 1.0 / 60.0)));
     assert_eq!(app.playlists().len(), 0);
     let mut input = Input::new(size, 1.0 / 60.0);
     input.set_text("  After Hours  ");
     render(&mut app, &input);
+    assert!(kit::is_input_focused("playlist-name"));
+    let clear = buttons
+        .borrow()
+        .iter()
+        .find(|node| node.name.as_deref() == Some("Clear playlist name"))
+        .expect("nonempty playlist field has a clear action")
+        .bounds;
+    for event in click(clear.x + clear.w * 0.5, clear.y + clear.h * 0.5) {
+        assert!(render(&mut app, &event));
+    }
+    assert!(kit::is_input_focused("playlist-name"));
+    assert!(render(&mut app, &enter));
+    render(&mut app, &input);
     assert!(!render(&mut app, &enter));
+    assert!(!kit::is_input_focused("playlist-name"));
     assert_eq!(app.playlists()[0].name, "After Hours");
     let first = app.selected_playlist_id();
     assert!(app.playlist_detail_open());
+    let wide = Input::new((1128.0, size.1), 1.0 / 60.0);
+    let first_card_width = || {
+        buttons
+            .borrow()
+            .iter()
+            .find(|node| node.name.as_deref() == Some("After Hours"))
+            .expect("playlist card")
+            .bounds
+            .w
+    };
+    render(&mut app, &idle);
+    let back = buttons
+        .borrow()
+        .iter()
+        .find(|node| node.name.as_deref() == Some("Back to playlists"))
+        .expect("playlist detail back button")
+        .bounds;
+    for event in click(back.x + back.w * 0.5, back.y + back.h * 0.5) {
+        render(&mut app, &event);
+    }
+    assert!(!app.playlist_detail_open());
+    render(&mut app, &wide);
+    let single = first_card_width();
+    assert!(
+        (playlist::CARD_MIN..=playlist::CARD_MAX).contains(&single),
+        "single card width {single}"
+    );
     for i in 0..12 {
         assert!(app.create_playlist(&format!("Mix {i} {}", "歌单".repeat(20))));
+        if i == 0 || i == 11 {
+            app.close_playlist_detail();
+            render(&mut app, &wide);
+            assert!((first_card_width() - single).abs() < 1.0);
+        }
     }
-    app.close_playlist_detail();
     for w in [268.0, 440.0, 1080.0, 1400.0, size.0] {
         assert!(!render(&mut app, &Input::new((w, size.1), 1.0 / 60.0)));
     }
@@ -386,10 +996,35 @@ fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
     render(&mut app, &release);
     assert!(app.playlist_detail_open());
     assert_eq!(app.selected_playlist_id(), first);
+    assert!(app.save_playlist_description(first.unwrap(), "Late night listening"));
     for w in [268.0, 440.0, 1080.0] {
         render(&mut app, &Input::new((w, size.1), 1.0 / 60.0));
         assert_eq!(covers.borrow().requested_count(), usize::from(w >= 1080.0));
     }
+    let mut activate = |app: &mut App, key: Key| {
+        render(app, &idle);
+        let label = text(Language::English, key);
+        let rect = buttons
+            .borrow()
+            .iter()
+            .rev()
+            .find(|node| node.name.as_deref() == Some(label))
+            .expect("playlist action")
+            .bounds;
+        let [press, release] = click(rect.x + rect.w / 2., rect.y + rect.h / 2.);
+        render(app, &press);
+        render(app, &release)
+    };
+    assert!(activate(&mut app, Key::ChangeCover));
+    assert!(!activate(&mut app, Key::Cancel));
+    assert!(activate(&mut app, Key::DeletePlaylist));
+    assert_eq!(app.selected_playlist_id(), first);
+    assert!(!activate(&mut app, Key::Cancel));
+    assert_eq!(app.selected_playlist_id(), first);
+    assert!(activate(&mut app, Key::DeletePlaylist));
+    assert!(!activate(&mut app, Key::DeletePlaylist));
+    assert!(!app.playlist_detail_open());
+    assert!(app.playlists().iter().all(|list| Some(list.id) != first));
     icons.unregister(&mut ui);
 }
 
@@ -616,6 +1251,20 @@ fn collection_toolbar_fits_narrow_and_wide_panels_without_duplicate_titles() {
                         .find(|n| n.role == optics_ui::A11yRole::TextField)
                         .expect("search field")
                         .bounds;
+                    if favorites && w >= 1120.0 && query.is_empty() {
+                        let count = nodes
+                            .iter()
+                            .find(|n| n.name.as_deref() == Some("5"))
+                            .unwrap()
+                            .bounds;
+                        let unit = nodes
+                            .iter()
+                            .find(|n| n.name.as_deref() == Some("tracks"))
+                            .unwrap()
+                            .bounds;
+                        assert!(count.h > unit.h);
+                        assert!(count.x + count.w <= unit.x && unit.x < field.x);
+                    }
                     let button = find(action).expect("toolbar action").bounds;
                     assert_eq!(field.h, control::SM);
                     assert_eq!(field.y, button.y);
@@ -804,8 +1453,8 @@ fn main_content_routes_settings_vfx_view() {
     app.view = View::Settings;
     app.set_settings_category(SettingsCategory::Vfx);
 
-    let mut search_buf = TextBuf::new(64, "");
-    let mut pl_buf = TextBuf::new(64, "");
+    let mut search_buf = SearchBuffers::new("");
+    let mut pl_buf = PlaylistDialog::default();
     ui.frame(&input, |frame| {
         let empty_playlists = RefCell::new(ArtworkGallery::default());
         let empty_queue = ArtworkGallery::default();
@@ -859,8 +1508,8 @@ fn settings_shell_preserves_gutters_across_tabs_and_viewports() {
         App::new(config, store, &[], SharedVisualState::default()).expect("create test app");
 
     app.view = View::Settings;
-    let mut search = TextBuf::new(64, "");
-    let mut playlist = TextBuf::new(64, "");
+    let mut search = SearchBuffers::new("");
+    let mut playlist = PlaylistDialog::default();
     let empty = RefCell::new(ArtworkGallery::default());
     let albums = RefCell::new(ArtworkGallery::default());
     let original = style::palette();
@@ -1067,7 +1716,7 @@ fn track_row_menu_opens_persists_and_stays_dismissed() {
         h: 46.0,
     };
     ui.frame(&idle, |frame| {
-        open_track_row_menu(&mut app, frame, track_id, anchor);
+        open_track_row_menu(&mut app, track_id, anchor);
         track_row_menu(&mut app, frame, &app_icons, Language::English);
     });
     assert_eq!(
@@ -1201,7 +1850,6 @@ fn track_row_menu_refuses_a_track_outside_the_catalog() {
     ui.frame(&idle, |frame| {
         open_track_row_menu(
             &mut app,
-            frame,
             TrackId::new(),
             Rect {
                 x: 0.0,
@@ -1382,6 +2030,53 @@ fn compact_queue_item_is_square_and_horizontally_symmetric_inside_panel() {
 }
 
 #[test]
+fn current_queue_title_has_room_next_to_playback_indicator() {
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
+    let width = QueueLayout::Detailed.width();
+    let title = "Song title ".repeat(32);
+    let mut render = |playback| {
+        ui.frame(&Input::new((width, 120.), 1. / 60.), |frame| {
+            frame
+                .column()
+                .width(width)
+                .cross(Align::Stretch)
+                .show(|frame| {
+                    queue_item(
+                        frame,
+                        &icons,
+                        QueueItem {
+                            position: 0,
+                            title: &title,
+                            metadata: Some("Artist"),
+                            artwork: None,
+                            playback,
+                            context_target: true,
+                        },
+                        QueueLayout::Detailed,
+                        false,
+                    );
+                });
+        });
+        let snap = ui.snapshot().unwrap();
+        let label = snap
+            .accessibility_nodes()
+            .into_iter()
+            .rev()
+            .find(|n| n.name.as_deref() == Some(title.as_str()))
+            .unwrap()
+            .bounds;
+        ui.activate(&snap).unwrap();
+        assert!(label.w > 0. && label.x + label.w <= width, "{label:?}");
+        label
+    };
+    let idle = render(kit::PlaybackMark::None);
+    let paused = render(kit::PlaybackMark::Paused);
+    assert!(paused.x > idle.x && paused.w < idle.w);
+    assert_eq!(paused, render(kit::PlaybackMark::Playing(1200)));
+}
+
+#[test]
 fn queue_item_artwork_play_overlay_preserves_hover_and_click() {
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
@@ -1400,7 +2095,8 @@ fn queue_item_artwork_play_overlay_preserves_hover_and_click() {
                         title: "困獸之鬥",
                         metadata: Some("周杰倫 · 七里香"),
                         artwork: None,
-                        active: false,
+                        playback: kit::PlaybackMark::None,
+                        context_target: false,
                     },
                     layout,
                     false,
@@ -1425,7 +2121,8 @@ fn queue_item_artwork_play_overlay_preserves_hover_and_click() {
                     title: "困獸之鬥",
                     metadata: Some("周杰倫 · 七里香"),
                     artwork: None,
-                    active: false,
+                    playback: kit::PlaybackMark::None,
+                    context_target: false,
                 },
                 layout,
                 false,
@@ -1450,7 +2147,8 @@ fn queue_item_artwork_play_overlay_preserves_hover_and_click() {
                     title: "困獸之鬥",
                     metadata: Some("周杰倫 · 七里香"),
                     artwork: None,
-                    active: false,
+                    playback: kit::PlaybackMark::None,
+                    context_target: false,
                 },
                 layout,
                 false,
@@ -1473,7 +2171,8 @@ fn queue_item_artwork_play_overlay_preserves_hover_and_click() {
                     title: "困獸之鬥",
                     metadata: Some("周杰倫 · 七里香"),
                     artwork: None,
-                    active: false,
+                    playback: kit::PlaybackMark::None,
+                    context_target: false,
                 },
                 layout,
                 false,
@@ -1623,6 +2322,7 @@ fn home_renders_daily_mix_quick_actions_and_track_grids() {
     app.view = View::Home;
     let size = (1024.0, 720.0);
     let mut render = |app: &mut App, input: &Input| {
+        let size = input.display_size();
         ui.frame(input, |frame| {
             frame
                 .column()
@@ -1670,6 +2370,25 @@ fn home_renders_daily_mix_quick_actions_and_track_grids() {
         }
         assert_eq!(app.view, expected);
     }
+
+    // At the end of the page the final tile needs only the bottom inset.
+    let size = (1024., 480.);
+    let last_title = app.most_played.last().unwrap().track.title.clone();
+    let mut scroll = Input::new(size, 1.0 / 60.0);
+    scroll.set_cursor(300., 400.).set_scroll_pixels(0., -2000.);
+    render(&mut app, &Input::new(size, 1. / 60.));
+    render(&mut app, &scroll);
+    let nodes = render(&mut app, &Input::new(size, 1. / 60.));
+    let bottom = nodes
+        .iter()
+        .filter(|n| n.name.as_ref() == Some(&last_title))
+        .map(|n| n.bounds.y + n.bounds.h)
+        .reduce(f32::max)
+        .unwrap();
+    assert!(
+        (0.0..=space::LG).contains(&(size.1 - bottom)),
+        "last tile ends at {bottom}"
+    );
 
     app_icons.unregister(&mut ui);
 }
@@ -2035,8 +2754,8 @@ fn lyrics_curtain_suppresses_frame_scrollbar_theme_and_restores_when_closed() {
     let playlist_gallery = RefCell::new(ArtworkGallery::default());
     let queue_gallery = ArtworkGallery::default();
     let album_gallery = RefCell::new(ArtworkGallery::default());
-    let mut search_buf = TextBuf::new(64, "");
-    let mut playlist_buf = TextBuf::new(64, "");
+    let mut search_buf = SearchBuffers::new("");
+    let mut playlist_buf = PlaylistDialog::default();
     let input = optics_ui::Input::new((1280.0, 800.0), 1.0 / 60.0);
 
     // Closed: standard slim auto-hiding scrollbar theme is active.
@@ -2438,8 +3157,8 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
         albums: &albums,
         device: None,
     };
-    let mut search_buf = TextBuf::new(128, "");
-    let mut playlist_name_buf = TextBuf::new(128, "");
+    let mut search_buf = SearchBuffers::new("");
+    let mut playlist_dialog = PlaylistDialog::default();
     let (w, h) = (1_280.0, 800.0);
     let input = Input::new((w, h), 1.0 / 60.0);
 
@@ -2455,7 +3174,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
             galleries,
             None,
             &mut search_buf,
-            &mut playlist_name_buf,
+            &mut playlist_dialog,
         );
     });
     assert!(
@@ -2483,7 +3202,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
             galleries,
             None,
             &mut search_buf,
-            &mut playlist_name_buf,
+            &mut playlist_dialog,
         );
     });
     assert!(
@@ -2503,7 +3222,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
             galleries,
             None,
             &mut search_buf,
-            &mut playlist_name_buf,
+            &mut playlist_dialog,
         );
     });
     let mid_bounds = mid_bounds.expect("lyrics-curtain node must exist while mid-flight");
@@ -2529,7 +3248,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
             galleries,
             None,
             &mut search_buf,
-            &mut playlist_name_buf,
+            &mut playlist_dialog,
         );
     });
     assert!(
@@ -2550,7 +3269,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
             galleries,
             None,
             &mut search_buf,
-            &mut playlist_name_buf,
+            &mut playlist_dialog,
         );
     });
     let open_bounds = open_bounds.expect("lyrics-curtain node must exist when settled open");
@@ -2587,8 +3306,8 @@ fn mid_flight_lyrics_curtain_occludes_itself_dismisses_above_and_moves_chrome_un
         albums: &albums,
         device: None,
     };
-    let mut search_buf = TextBuf::new(128, "");
-    let mut playlist_name_buf = TextBuf::new(128, "");
+    let mut search_buf = SearchBuffers::new("");
+    let mut playlist_dialog = PlaylistDialog::default();
     let (w, h) = (1_280.0, 800.0);
 
     // Advance the opening spring into mid-flight (~halfway up) so both the
@@ -2619,7 +3338,7 @@ fn mid_flight_lyrics_curtain_occludes_itself_dismisses_above_and_moves_chrome_un
                 galleries,
                 None,
                 &mut search_buf,
-                &mut playlist_name_buf,
+                &mut playlist_dialog,
             );
         });
         let snap = ui.snapshot().expect("snapshot lyrics curtain frame");
@@ -2939,14 +3658,16 @@ fn adjustment_sound_policy_respects_playback_mute_and_preference() {
     use wavora_app::SoundKind::{Fader, Volume};
     use wavora_domain::PlaybackState;
     let (_sandbox, mut app) = sfx_test_app();
+    app.volume = 0.01;
+    app.apply_volume();
+    app.toggle_mute();
+    app.toggle_mute();
+    assert!((app.volume - 0.01).abs() < f32::EPSILON);
     for kind in [Volume, Fader] {
         assert!(app.can_preview_sound(kind));
         for state in [PlaybackState::Playing, PlaybackState::Buffering] {
             app.playback_state = state;
-            assert_eq!(
-                app.can_preview_sound(kind),
-                kind == Volume && state == PlaybackState::Playing
-            );
+            assert_eq!(app.can_preview_sound(kind), state == PlaybackState::Playing);
         }
         app.playback_state = PlaybackState::Paused;
         assert!(app.can_preview_sound(kind));
@@ -3087,10 +3808,7 @@ fn sfx_settings_readouts_switch_and_choices_update_their_own_parameters() {
         (Button, "1.5×"),
         (Button, "Tape"),
         (Checkbox, "Volume preview"),
-        (
-            Checkbox,
-            "EQ and stereo width faders when paused or stopped",
-        ),
+        (Checkbox, "EQ, preamp and stereo width faders"),
     ] {
         let rect = render(&idle)
             .accessibility_nodes()
@@ -3734,25 +4452,25 @@ fn volume_popover_wheel_adjusts_by_single_step_without_double_stepping() {
     let anchor = step(&mut ui, &mut app, &idle, false);
 
     // 1. Scroll up directly over the vertical volume slider inside the open popover:
-    //    must step by exactly +0.05 (never double-step).
+    //    must step by exactly +0.01 (never double-step).
     let mut over_slider = Input::new(size, 1.0 / 60.0);
     over_slider.set_cursor(anchor.x + anchor.w * 0.5, anchor.y - 100.0);
     over_slider.set_scroll(0.0, 1.0);
     let _ = step(&mut ui, &mut app, &over_slider, false);
     assert!(
-        (app.volume - 0.55).abs() < 1e-4,
-        "wheel over volume popover slider must adjust by exactly +0.05, got {}",
+        (app.volume - 0.51).abs() < 1e-4,
+        "wheel over volume popover slider must adjust by exactly +0.01, got {}",
         app.volume
     );
 
-    // 2. Scroll down over the volume trigger button itself: must step by -0.05.
+    // 2. Scroll down over the volume trigger button itself: must step by -0.01.
     let mut over_trigger = Input::new(size, 1.0 / 60.0);
     over_trigger.set_cursor(anchor.x + anchor.w * 0.5, anchor.y + anchor.h * 0.5);
     over_trigger.set_scroll(0.0, -1.0);
     let _ = step(&mut ui, &mut app, &over_trigger, false);
     assert!(
         (app.volume - 0.50).abs() < 1e-4,
-        "wheel over volume trigger button must adjust by exactly -0.05, got {}",
+        "wheel over volume trigger button must adjust by exactly -0.01, got {}",
         app.volume
     );
 
@@ -3899,8 +4617,8 @@ fn lyrics_curtain_covers_window_controls_and_owns_their_input() {
     let mut ui = Ui::headless().unwrap();
     ui.set_scale(1.5);
     let icons = Icons::register(&mut ui);
-    let mut search = TextBuf::new(64, "");
-    let mut playlist = TextBuf::new(64, "");
+    let mut search = SearchBuffers::new("");
+    let mut playlist = PlaylistDialog::default();
     let galleries = Galleries {
         current: None,
         playlists: &RefCell::new(ArtworkGallery::default()),

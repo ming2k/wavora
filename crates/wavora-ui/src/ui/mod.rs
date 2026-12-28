@@ -34,6 +34,7 @@ use lyrics::{
 };
 use menu_ui::{track_playlist_picker, track_row_menu};
 use player::{playback_mode_toast, playback_speed_toast, player_bar};
+pub use playlists::PlaylistDialog;
 use playlists::playlists as playlists_page;
 use queue::{queue, queue_layout, queue_panel_animation};
 use recent::recent;
@@ -46,7 +47,9 @@ pub use window_chrome::Action as WindowAction;
 // (re-exports would force the items to crate-visible).
 
 use crate::artwork::{ArtworkGallery, ArtworkTexture};
-use crate::ui_widgets::tokens::{control, icon as icon_size, radius, space, type_scale};
+use crate::ui_widgets::tokens::{
+    collection, control, icon as icon_size, radius, space, type_scale,
+};
 use compose::{TableColumn, TableOpts, adjust_float_on_scroll, place_hovered, table, with_theme};
 use icons::{Glyph, Icons};
 use optics_ui::{
@@ -141,7 +144,19 @@ struct QueueItem<'a> {
     title: &'a str,
     metadata: Option<&'a str>,
     artwork: Option<ArtworkTexture>,
-    active: bool,
+    playback: kit::PlaybackMark,
+    context_target: bool,
+}
+
+// Reuse the transport clock and its existing wakeups. A decorative indicator
+// should never force continuous rendering during off-stage playback.
+fn playback_mark(app: &App) -> kit::PlaybackMark {
+    use wavora_domain::PlaybackState;
+    match app.playback_state {
+        PlaybackState::Stopped => kit::PlaybackMark::None,
+        PlaybackState::Paused | PlaybackState::Buffering => kit::PlaybackMark::Paused,
+        PlaybackState::Playing => kit::PlaybackMark::Playing(app.smooth_position_ms()),
+    }
 }
 
 impl QueueLayout {
@@ -297,6 +312,22 @@ pub struct StageHost<'a> {
     pub input: &'a optics_ui::Input,
 }
 
+/// Album searches stay independent of the shared Songs/Favorites filter.
+pub struct SearchBuffers {
+    pub(crate) tracks: TextBuf,
+    pub(crate) albums: TextBuf,
+}
+
+impl SearchBuffers {
+    #[must_use]
+    pub fn new(track_query: &str) -> Self {
+        Self {
+            tracks: TextBuf::new(256, track_query),
+            albums: TextBuf::new(256, ""),
+        }
+    }
+}
+
 /// Build one frame in window coordinates. The runner dispatches any
 /// requested window action on the thread that owns the native surface.
 pub fn build(
@@ -308,18 +339,22 @@ pub fn build(
     window: optics_window::WindowState,
     galleries: Galleries<'_>,
     stage_host: Option<StageHost<'_>>,
-    search_buf: &mut TextBuf,
-    playlist_name_buf: &mut TextBuf,
+    search_buf: &mut SearchBuffers,
+    playlist_dialog: &mut PlaylistDialog,
 ) -> Option<WindowAction> {
     let vfx_accent = stage_host
         .as_ref()
         .and_then(|host| host.renderer.vfx().active_accent());
     let palette = style::palette_for_accent(app, vfx_accent);
     style::install(palette);
+    kit::SLIDER_FOCUSED.set(false);
     kit::begin_tooltip_frame();
     equalizer::begin_frame();
     let base_theme = palette.theme().with_bg(palette.canvas);
     let lyrics_visible = app.lyrics_sheet_visible();
+    if app.view != View::Playlists || lyrics_visible {
+        playlist_dialog.close(frame, galleries);
+    }
     let lyrics_settled = app.lyrics_sheet_settled_open();
     let lyrics_progress = app.lyrics_sheet_progress();
     // Optics emits scrollbars at `optics_ui_end` using the frame's active
@@ -408,7 +443,7 @@ pub fn build(
                                     galleries,
                                     shell_stage_host,
                                     search_buf,
-                                    playlist_name_buf,
+                                    playlist_dialog,
                                 );
                                 player_bar(
                                     app,
@@ -447,6 +482,9 @@ pub fn build(
             .map_or_else(wavora_visuals::vfx::ResolvedPresentation::default, |host| {
                 host.renderer.vfx().resolved_presentation()
             });
+        // A live shader can be much darker than the shell. Use light glyphs
+        // with a dark contour over it, retaining the theme for the bare sheet.
+        let stage_palette = palette.over_vfx();
         let top_radii = [curtain.top_radius, curtain.top_radius, 0.0, 0.0];
         let window_rect = Rect {
             x: 0.0,
@@ -517,7 +555,7 @@ pub fn build(
             let display = if overlay_post_active {
                 // Full-scene post-processing (ADR-0011):
                 // 1. Run Pass 1 (Backdrop) + Pass 2 (optional GPU Lyrics) only.
-                // 2. Render Pass 1+2 + veil + native UI Cover/Track/Lyrics into
+                // 2. Render Pass 1+2 + native UI Cover/Track/Lyrics into
                 //    an offscreen HiDPI capture target.
                 // 3. Run Pass 3 (Foreground Overlay) over the full capture so
                 //    raindrops / glass / atmosphere genuinely refract native UI.
@@ -538,14 +576,10 @@ pub fn build(
                 // capture so `lyrics_with_offset` is never invoked twice.
                 if scene_ready && host.renderer.vfx().has_pending_overlay() {
                     let scene_display = host.renderer.cached_stage_scene();
-                    let capture_vfx_takes_over = presentation.lyrics.style
-                        == wavora_visuals::vfx::LyricsStyle::Custom
-                        || presentation.deck.style == wavora_visuals::vfx::DeckStyle::Custom
-                        || presentation.layout != wavora_visuals::vfx::PresentationLayout::Split;
-
                     let suppress_pointer =
                         curtain.mid_flight || (!app.lyrics_drag_active() && over_chrome);
 
+                    style::install(stage_palette);
                     let capture = host.device.and_then(|device| {
                         if host.compositor.is_none() {
                             *host.compositor = StageCompositor::new(device);
@@ -582,14 +616,6 @@ pub fn build(
                                                 .height(height)
                                                 .show();
                                         }
-                                        if !capture_vfx_takes_over {
-                                            stage_frame
-                                                .row()
-                                                .width(width)
-                                                .height(height)
-                                                .bg(palette.curtain_veil())
-                                                .show(|_| {});
-                                        }
                                         stage_frame.column().width(width).height(height).show(
                                             |stage_frame| {
                                                 if curtain.content_parallax_y > 0.0 {
@@ -620,6 +646,7 @@ pub fn build(
                         )
                     });
 
+                    style::install(palette);
                     if let Some(captured) = capture {
                         if captured.cursor_hint != optics_ui::CursorHint::Default {
                             frame.set_cursor_hint(captured.cursor_hint);
@@ -715,10 +742,11 @@ pub fn build(
             }
             geometry = stage_geometry(presentation);
         }
-        let vfx_takes_over_stage = stage_display.is_some()
-            && (presentation.lyrics.style == wavora_visuals::vfx::LyricsStyle::Custom
-                || presentation.deck.style == wavora_visuals::vfx::DeckStyle::Custom
-                || presentation.layout != wavora_visuals::vfx::PresentationLayout::Split);
+        let active_stage = if stage_display.is_some() {
+            stage_palette
+        } else {
+            palette
+        };
 
         frame.clip_begin(window_rect);
 
@@ -748,9 +776,10 @@ pub fn build(
             );
         }
 
+        style::install(active_stage);
         // Layer 2: Unified unclamped curtain composite surface (`Band::Chrome`).
         // Ground, top-edge radius, flight shadow, live GPU VFX viewport,
-        // readability veil, and full-bleed lyrics content all live inside one
+        // and full-bleed lyrics content all live inside one
         // atomic `width × height` surface at `(0, curtain.sheet_y)` so the
         // entire curtain physically rises from the bottom edge to cover the
         // shell and drops back down to uncover it.
@@ -779,15 +808,6 @@ pub fn build(
                             .show();
                     }
                     if !full_scene_post_composited {
-                        if !vfx_takes_over_stage {
-                            frame
-                                .row()
-                                .width(width)
-                                .height(height)
-                                .bg(palette.curtain_veil())
-                                .corner_radii(top_radii)
-                                .show(|_| {});
-                        }
                         frame.column().width(width).height(height).show(|frame| {
                             if curtain.content_parallax_y > 0.0 {
                                 frame.spacer(curtain.content_parallax_y);
@@ -831,6 +851,7 @@ pub fn build(
         );
         frame.clip_end();
 
+        style::install(palette);
         if curtain.mid_flight {
             kit::dismiss_tooltip();
         }
@@ -847,6 +868,8 @@ pub fn build(
     // *last* frame rect), and so nothing after it can cover it. Dismiss any
     // underlying table popups while the Lyrics curtain is visible.
     if lyrics_visible {
+        app.close_track_menu();
+        app.close_playlist_picker();
         if frame.place_is_open(compose::TRACK_MENU_ID) {
             frame.place_close(compose::TRACK_MENU_ID);
         }

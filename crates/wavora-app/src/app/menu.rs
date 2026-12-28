@@ -6,38 +6,203 @@ pub enum TrackMenuAction {
     ToggleFavorite,
     AddToPlaylist,
     CopyPath,
+    MoveUp,
+    MoveDown,
+    RemoveFromPlaylist,
+}
+
+/// A right press previews a row without opening a popup or changing selection.
+#[derive(Clone, Copy)]
+pub(super) enum TablePress {
+    Idle,
+    Pressed,
+    Held(TrackMenuTarget),
+    Released(Option<TrackMenuTarget>),
 }
 
 impl App {
+    /// Feed secondary button transitions before building the table. A complete
+    /// tap in one input batch already has a release hit from the UI.
+    pub fn set_table_pointer(&mut self, down: bool, pressed: bool, released: bool) {
+        self.table_press = match (pressed, released, down, self.table_press) {
+            (true, false, _, _) => TablePress::Pressed,
+            (false, true, _, TablePress::Held(target)) => TablePress::Released(Some(target)),
+            (false, true, _, _) => TablePress::Released(None),
+            (false, false, true, held @ TablePress::Held(_)) => held,
+            _ => TablePress::Idle,
+        };
+    }
+
+    #[must_use]
+    pub fn table_right_pressed(&self) -> bool {
+        matches!(self.table_press, TablePress::Pressed)
+    }
+
+    fn table_menu_hit(&mut self, target: TrackMenuTarget) -> bool {
+        match self.table_press {
+            TablePress::Pressed => {
+                self.table_activation.pending = None;
+                self.table_press = TablePress::Held(target);
+                true
+            }
+            TablePress::Released(pressed) => {
+                self.table_press = TablePress::Idle;
+                pressed.is_some_and(|start| {
+                    start.origin == target.origin && start.track_id == target.track_id
+                }) && self.open_menu(target)
+            }
+            TablePress::Idle => self.open_menu(target),
+            TablePress::Held(_) => false,
+        }
+    }
+
     pub fn open_track_menu(&mut self, track_id: TrackId, anchor: (f32, f32, f32, f32)) -> bool {
-        self.open_menu(TrackMenuTarget {
+        self.table_menu_hit(TrackMenuTarget {
+            origin: MenuOrigin::Table(self.view),
             track_id,
             anchor,
-            playlist_entry: None,
         })
+    }
+
+    pub fn open_home_menu(
+        &mut self,
+        section: HomeShelf,
+        track_id: TrackId,
+        anchor: (f32, f32, f32, f32),
+    ) -> bool {
+        self.open_menu(TrackMenuTarget {
+            origin: MenuOrigin::Home(section),
+            track_id,
+            anchor,
+        })
+    }
+
+    /// Keep the same row highlighted through the handoff to the playlist picker.
+    fn row_context(&self) -> Option<TrackMenuTarget> {
+        match self.table_press {
+            TablePress::Held(target) | TablePress::Released(Some(target)) => Some(target),
+            _ => self.track_menu.or(self.playlist_picker),
+        }
+    }
+
+    #[must_use]
+    pub fn home_context_track(&self, section: HomeShelf) -> Option<TrackId> {
+        let target = self.row_context()?;
+        (target.origin == MenuOrigin::Home(section)).then_some(target.track_id)
+    }
+
+    #[must_use]
+    pub fn queue_context_position(&self) -> Option<usize> {
+        let target = self.row_context()?;
+        let MenuOrigin::QueuePosition(position) = target.origin else {
+            return None;
+        };
+        (self.playback_queue.entries().get(position) == Some(&target.track_id)).then_some(position)
+    }
+
+    #[must_use]
+    pub fn playlist_highlight_row(&self) -> Option<usize> {
+        if let Some(MenuOrigin::PlaylistEntry(entry)) =
+            self.row_context().map(|target| target.origin)
+        {
+            return self.playlist_entry_row(entry);
+        }
+        self.selected_playlist_row()
+    }
+
+    /// Selection follows track identity across filtering and reordering.
+    /// A context menu temporarily takes precedence over the last left click.
+    #[must_use]
+    pub fn table_highlight(&self, view: View) -> Option<TrackId> {
+        if let Some(target) = self.row_context()
+            && target.origin == MenuOrigin::Table(view)
+        {
+            return Some(target.track_id);
+        }
+        match (view, self.table_activation.selected?) {
+            (
+                View::Library,
+                TableActivationTarget::Library {
+                    favorites_only: false,
+                    track_id,
+                },
+            )
+            | (
+                View::Favorites,
+                TableActivationTarget::Library {
+                    favorites_only: true,
+                    track_id,
+                },
+            )
+            | (View::Recent, TableActivationTarget::Recent { track_id }) => Some(track_id),
+            _ => None,
+        }
     }
 
     pub fn open_playlist_row_menu(&mut self, row: usize, anchor: (f32, f32, f32, f32)) -> bool {
         let Some(entry) = self.playlist_entry_at(row) else {
             return false;
         };
-        self.open_menu(TrackMenuTarget {
+        self.table_menu_hit(TrackMenuTarget {
+            origin: MenuOrigin::PlaylistEntry(entry.id),
             track_id: entry.track_id,
             anchor,
-            playlist_entry: Some(entry.id),
         })
     }
 
-    fn open_menu(&mut self, target: TrackMenuTarget) -> bool {
-        if !self.track_index.contains_key(&target.track_id) {
+    pub fn open_queue_row_menu(&mut self, position: usize, anchor: (f32, f32, f32, f32)) -> bool {
+        let Some(&track_id) = self.playback_queue.entries().get(position) else {
+            return false;
+        };
+        self.open_menu(TrackMenuTarget {
+            origin: MenuOrigin::QueuePosition(position),
+            track_id,
+            anchor,
+        })
+    }
+
+    #[must_use]
+    pub fn track_menu_playlist_row(&self) -> Option<usize> {
+        let MenuOrigin::PlaylistEntry(entry) = self.track_menu?.origin else {
+            return None;
+        };
+        self.playlist_entry_row(entry)
+    }
+
+    fn open_menu(&mut self, mut target: TrackMenuTarget) -> bool {
+        if !matches!(target.origin, MenuOrigin::PlaylistEntry(_))
+            && !self.track_index.contains_key(&target.track_id)
+        {
             return false;
         }
+        // Keep menus near the pointer on wide rows. Keyboard invocation
+        // or a pointer outside the row retains the supplied row anchor.
+        let (x, y) = self.pointer_pos();
+        let (left, top, w, h) = target.anchor;
+        if (left..left + w).contains(&x) && (top..top + h).contains(&y) && (x, y) != (0., 0.) {
+            target.anchor = (x, y, 1., 1.);
+        }
         self.playlist_picker = None;
+        self.table_activation.pending = None;
+        self.track_menu_requested = true;
         self.track_menu = Some(target);
         true
     }
 
+    /// The root overlay consumes a secondary click once, in its own ID scope.
+    pub fn take_track_menu_request(&mut self) -> bool {
+        // A release outside the table has no row hit to consume the preview.
+        if let TablePress::Released(target) = self.table_press {
+            self.table_press = TablePress::Idle;
+            if target.is_some() {
+                self.request_animation_frame();
+            }
+        }
+        std::mem::take(&mut self.track_menu_requested) && self.track_menu.is_some()
+    }
+
     pub fn close_track_menu(&mut self) {
+        self.track_menu_requested = false;
         self.track_menu = None;
     }
 
@@ -72,20 +237,42 @@ impl App {
     }
 
     pub fn apply_track_menu_action(&mut self, action: TrackMenuAction) {
+        self.track_menu_requested = false;
         let Some(target) = self.track_menu.take() else {
             return;
         };
+        if let MenuOrigin::PlaylistEntry(entry) = target.origin {
+            match action {
+                TrackMenuAction::MoveUp => return self.edit_playlist_entry(entry, Some(-1)),
+                TrackMenuAction::MoveDown => return self.edit_playlist_entry(entry, Some(1)),
+                TrackMenuAction::RemoveFromPlaylist => {
+                    return self.edit_playlist_entry(entry, None);
+                }
+                TrackMenuAction::Play => {
+                    if let Some(row) = self.playlist_entry_row(entry) {
+                        self.play_selected_playlist_row(row);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         let Some(&index) = self.track_index.get(&target.track_id) else {
             return;
         };
         match action {
             TrackMenuAction::Play => {
-                if let Some(entry) = target.playlist_entry {
-                    self.play_playlist_entry(entry);
+                if let MenuOrigin::QueuePosition(position) = target.origin {
+                    if self.playback_queue.entries().get(position) == Some(&target.track_id) {
+                        self.play_queue_position(position);
+                    }
                 } else {
                     self.play_track_in_current_view(target.track_id, index);
                 }
             }
+            TrackMenuAction::MoveUp
+            | TrackMenuAction::MoveDown
+            | TrackMenuAction::RemoveFromPlaylist => {}
             TrackMenuAction::ToggleFavorite => {
                 self.toggle_favorite(target.track_id);
             }
@@ -264,6 +451,70 @@ mod tests {
     }
 
     #[test]
+    fn playlist_description_survives_reopen_and_is_deleted_with_playlist() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let mut app = seeded_app(&sandbox);
+        assert!(app.create_described_playlist("Reading", "  安静的夜晚  "));
+        let id = app.selected_playlist_id().unwrap();
+        app.close_playlist_detail();
+        app.open_playlist(id);
+        assert_eq!(app.selected_playlist_description(), "安静的夜晚");
+        assert!(app.save_playlist_description(id, "  "));
+        assert_eq!(app.catalog.playlist_snapshot(id).unwrap().description, "");
+        assert!(app.save_playlist_description(id, "New"));
+        app.delete_confirmed_playlist(id);
+        assert!(matches!(
+            app.catalog.playlist_snapshot(id),
+            Err(CatalogError::PlaylistNotFound)
+        ));
+    }
+
+    #[test]
+    fn playlist_menu_and_transport_preserve_duplicate_occurrences() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let mut app = seeded_app(&sandbox);
+        let mut other = Catalog::open(app.catalog.path()).unwrap();
+        let id = PlaylistId::new();
+        let a = app.tracks()[0].id;
+        let b = app.tracks()[1].id;
+        other
+            .create_playlist_with_tracks(id, "Repeated", &[a, b, a])
+            .unwrap();
+        app.reload_external_playlists().unwrap();
+        app.open_playlist(id);
+        let anchor = (10., 10., 100., 40.);
+        app.toggle_selected_playlist();
+        assert!(app.selected_playlist_is_current());
+        assert!(app.open_home_menu(HomeShelf::Recent, a, anchor));
+        assert_eq!(app.home_context_track(HomeShelf::Recent), Some(a));
+        assert_eq!(app.home_context_track(HomeShelf::MostPlayed), None);
+        assert!(app.open_queue_row_menu(2, anchor));
+        assert_eq!(app.queue_context_position(), Some(2));
+        assert_eq!(app.home_context_track(HomeShelf::Recent), None);
+        app.apply_track_menu_action(TrackMenuAction::Play);
+        assert_eq!(app.playback_queue_position(), Some(2));
+        app.toggle_selected_playlist();
+        assert_eq!(app.playback_queue_position(), Some(2));
+        assert!(app.open_playlist_row_menu(2, anchor));
+        assert_eq!(app.playlist_highlight_row(), Some(2));
+        app.click_playlist_table_row(0);
+        assert!(app.playlist_row_is_current(2));
+        assert!(!app.playlist_row_is_current(0));
+        assert_eq!(app.playlist_highlight_row(), Some(2));
+        assert_eq!(app.queue_context_position(), None);
+        app.apply_track_menu_action(TrackMenuAction::MoveUp);
+        assert_eq!(app.playback_queue_position(), Some(1));
+        assert!(app.open_playlist_row_menu(0, anchor));
+        app.apply_track_menu_action(TrackMenuAction::RemoveFromPlaylist);
+        assert_eq!(app.playback_queue_position(), Some(0));
+        assert_eq!(app.selected_playlist_tracks().len(), 2);
+        assert_eq!(app.selected_playlist_tracks()[0].id, a);
+        assert!(app.open_playlist_row_menu(0, anchor));
+        app.apply_track_menu_action(TrackMenuAction::MoveDown);
+        assert_eq!(app.playback_queue_position(), Some(1));
+    }
+
+    #[test]
     fn playlist_menu_follows_the_clicked_occurrence_across_edits() {
         let sandbox = tempfile::tempdir().unwrap();
         let mut app = seeded_app(&sandbox);
@@ -382,6 +633,7 @@ mod tests {
         let track_id = app.tracks()[0].id;
         let anchor = (10.0, 20.0, 300.0, 44.0);
 
+        app.view = View::Library;
         // Without any playlists, Add to playlist is disabled.
         assert!(app.open_track_menu(track_id, anchor));
         assert!(!app.track_menu_can_add_to_playlist());
@@ -392,12 +644,13 @@ mod tests {
 
         app.apply_track_menu_action(TrackMenuAction::AddToPlaylist);
         assert_eq!(app.track_menu(), None);
+        assert_eq!(app.table_highlight(View::Library), Some(track_id));
         assert_eq!(
             app.playlist_picker(),
             Some(TrackMenuTarget {
                 track_id,
                 anchor,
-                playlist_entry: None
+                origin: MenuOrigin::Table(View::Library),
             })
         );
     }

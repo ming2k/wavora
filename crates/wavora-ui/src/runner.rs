@@ -1,7 +1,7 @@
 use crate::artwork::{ArtworkCache, ArtworkGallery, configure_artwork_store};
 use crate::ui::icons::Icons;
 use optics_app::{Application, Config, DevtoolsMode, StartHost, StopHost};
-use optics_ui::{MouseButton, TextBuf, key};
+use optics_ui::{MouseButton, key};
 use optics_window::{record_mark_static, request_frame_skip_render};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -159,7 +159,9 @@ fn require_supported_optics() -> Result<(), UiError> {
 
 // Empty Favorites has no search field to receive Ctrl+F.
 fn search_view(current: View, favorite_count: usize) -> View {
-    if current == View::Favorites && favorite_count > 0 {
+    if current == View::Albums {
+        View::Albums
+    } else if current == View::Favorites && favorite_count > 0 {
         View::Favorites
     } else {
         View::Library
@@ -352,8 +354,8 @@ pub fn run() -> Result<(), UiError> {
     let log_presents = std::env::var_os("WAVORA_LOG_PRESENTS").is_some_and(|v| v != "0");
     let mut present_log = log_presents.then(PresentLog::new);
 
-    let mut search_buf = TextBuf::new(256, &app.search);
-    let mut playlist_name_buf = TextBuf::new(128, "");
+    let mut search_buf = crate::ui::SearchBuffers::new(&app.search);
+    let mut playlist_dialog = crate::ui::PlaylistDialog::default();
 
     let mut gestures = crate::ui::window_chrome::Gestures::default();
     let lyrics_visible = Rc::clone(&gestures.lyrics_visible);
@@ -403,11 +405,18 @@ pub fn run() -> Result<(), UiError> {
                 input.mouse_pressed(MouseButton::Left),
                 input.mouse_released(MouseButton::Left),
             );
+            app.set_table_pointer(
+                input.mouse_down(MouseButton::Right),
+                input.mouse_pressed(MouseButton::Right),
+                input.mouse_released(MouseButton::Right),
+            );
             let (_scroll_x, scroll_y) = input.scroll();
             let (_scroll_pixels_x, scroll_pixels_y) = input.scroll_pixels();
             app.set_wheel_scroll_y(scroll_y + scroll_pixels_y / 40.0);
             let shortcut_mod = frame.key_convention().shortcut_mod();
-            if input.mods() == shortcut_mod {
+            if playlist_dialog.is_open() {
+                // Let the modal handle typing and Escape without firing app shortcuts.
+            } else if input.mods() == shortcut_mod {
                 const KEY_F: i32 = b'f' as i32;
                 const KEY_K: i32 = b'k' as i32;
                 const KEY_O: i32 = b'o' as i32;
@@ -419,6 +428,9 @@ pub fn run() -> Result<(), UiError> {
                         KEY_F => {
                             app.close_lyrics_sheet();
                             app.view = search_view(app.view, app.favorite_count());
+                            if app.view == View::Albums {
+                                app.close_album();
+                            }
                             crate::ui::kit::request_search_focus();
                         }
                         KEY_K => {
@@ -448,10 +460,12 @@ pub fn run() -> Result<(), UiError> {
                         crate::ui::kit::clear_focus(frame);
                         app.toggle_stage_fullscreen();
                     } else if event.key == key::ESCAPE {
-                        if matches!(app.view, View::Library | View::Favorites)
-                            && !search_buf.as_str().is_empty()
+                        if app.view == View::Albums && !search_buf.albums.as_str().is_empty() {
+                            search_buf.albums.set("");
+                        } else if matches!(app.view, View::Library | View::Favorites)
+                            && !search_buf.tracks.as_str().is_empty()
                         {
-                            search_buf.set("");
+                            search_buf.tracks.set("");
                             app.set_search("");
                         } else {
                             crate::ui::kit::clear_focus(frame);
@@ -460,8 +474,18 @@ pub fn run() -> Result<(), UiError> {
                 }
             } else if !app.text_input_focused && input.mods() == 0 {
                 for event in input.pressed_keys() {
-                    if !event.repeat
-                        && let Some(action) = shortcut_action(event.key)
+                    // Focused Optics sliders already consume arrows, including repeats.
+                    if crate::ui::kit::SLIDER_FOCUSED.get()
+                        && matches!(event.key, key::UP | key::DOWN | key::LEFT | key::RIGHT)
+                    {
+                        continue;
+                    }
+                    if let Some(action) = shortcut_action(event.key)
+                        && (!event.repeat
+                            || matches!(
+                                action,
+                                ShortcutAction::VolumeUp | ShortcutAction::VolumeDown
+                            ))
                         && (action != ShortcutAction::ToggleFullscreen || can_toggle_fullscreen)
                     {
                         app.handle_action(action);
@@ -558,7 +582,7 @@ pub fn run() -> Result<(), UiError> {
                         input,
                     }),
                     &mut search_buf,
-                    &mut playlist_name_buf,
+                    &mut playlist_dialog,
                 );
                 if let Some(action) = action {
                     action.apply();
@@ -675,6 +699,7 @@ mod tests {
 
     #[test]
     fn local_search_targets_a_visible_field() {
+        assert_eq!(search_view(View::Albums, 0), View::Albums);
         assert_eq!(search_view(View::Favorites, 0), View::Library);
         assert_eq!(search_view(View::Favorites, 1), View::Favorites);
         assert_eq!(search_view(View::Library, 1), View::Library);
