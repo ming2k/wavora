@@ -1,7 +1,7 @@
 //! Lyrics: loading, active-cue resolution and offset adjustment.
 use super::*;
 use std::sync::Arc;
-use wavora_media::LyricsOrigin;
+use wavora_media::{LoadedLyrics, LyricsFormat, LyricsOrigin};
 
 /// Keep the source and its bounded metadata projection in one generation.
 pub(super) struct CurrentLyrics {
@@ -12,6 +12,7 @@ pub(super) struct CurrentLyrics {
     index: wavora_domain::LyricIndex,
     content: LyricsContent,
     origin: Option<LyricsOrigin>,
+    format: Option<LyricsFormat>,
     text: Option<Arc<str>>,
 }
 
@@ -20,6 +21,7 @@ impl CurrentLyrics {
         track: Option<TrackId>,
         content: LyricsContent,
         origin: Option<LyricsOrigin>,
+        format: Option<LyricsFormat>,
     ) -> Self {
         // The UI can reuse geometry until this immutable snapshot changes.
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -41,6 +43,7 @@ impl CurrentLyrics {
             track,
             content,
             origin,
+            format,
             text,
         }
     }
@@ -77,6 +80,21 @@ impl App {
         self.lyrics.as_ref()?.origin.as_ref()
     }
 
+    #[must_use]
+    pub fn lyrics_format(&self) -> Option<LyricsFormat> {
+        self.lyrics.as_ref()?.format
+    }
+
+    #[must_use]
+    pub fn lyrics_timing(&self) -> Option<wavora_domain::LyricsTiming> {
+        Some(self.lyrics.as_ref()?.content.timing())
+    }
+
+    #[must_use]
+    pub fn has_lyrics(&self) -> bool {
+        self.plain_lyrics().is_some() || self.lyrics().is_some_and(|doc| !doc.cues.is_empty())
+    }
+
     /// Text-only metadata for both timed and untimed lyrics.
     #[must_use]
     pub fn lyrics_text(&self) -> Option<Arc<str>> {
@@ -94,7 +112,20 @@ impl App {
     pub fn set_lyrics_content(&mut self, document: Option<LyricsContent>) {
         self.playback_io.invalidate_lyrics();
         let track = self.current_track().map(|t| t.id);
-        self.replace_lyrics(document.map(|content| CurrentLyrics::new(track, content, None)));
+        self.replace_lyrics(document.map(|content| CurrentLyrics::new(track, content, None, None)));
+    }
+
+    pub fn set_loaded_lyrics(&mut self, loaded: Option<LoadedLyrics>) {
+        self.playback_io.invalidate_lyrics();
+        let track = self.current_track().map(|t| t.id);
+        self.replace_lyrics(loaded.map(|loaded| {
+            CurrentLyrics::new(
+                track,
+                loaded.content,
+                Some(loaded.origin),
+                Some(loaded.format),
+            )
+        }));
     }
 
     pub(super) fn replace_lyrics(&mut self, lyrics: Option<CurrentLyrics>) {

@@ -50,7 +50,12 @@ fn load(catalog: &Catalog, request: &Request) -> LyricsResult {
             for diagnostic in loaded.diagnostics {
                 eprintln!("Skipping lyrics candidate: {diagnostic}");
             }
-            CurrentLyrics::new(Some(request.id), loaded.content, Some(loaded.origin))
+            CurrentLyrics::new(
+                Some(request.id),
+                loaded.content,
+                Some(loaded.origin),
+                Some(loaded.format),
+            )
         })
     })
 }

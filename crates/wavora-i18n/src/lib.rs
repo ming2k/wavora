@@ -284,6 +284,21 @@ pub enum Key {
     LocalStorage,
     LocalStorageDesc,
     TrackInfo,
+    TrackDetails,
+    LyricsSource,
+    LyricsSourceEmbedded,
+    LyricsSourceExternal,
+    LyricsFormatPlain,
+    LyricsFormatEnhancedLrc,
+    LyricsTiming,
+    LyricsTimingLine,
+    LyricsTimingWord,
+    LyricsLines(usize),
+    CopyLyrics,
+    LyricsCopied,
+    ReloadLyrics,
+    NoLyricsTitle,
+    NoLyricsHint,
     Format,
     SampleRate,
     BitDepth,
@@ -519,6 +534,24 @@ const fn english(key: Key) -> &'static str {
         Key::LocalStorage => "Local storage",
         Key::LocalStorageDesc => "File sizes and locations for settings and the music catalog.",
         Key::TrackInfo => "Track info",
+        Key::TrackDetails => "Details",
+        Key::LyricsSource => "Source",
+        Key::LyricsSourceEmbedded => "Embedded",
+        Key::LyricsSourceExternal => "External file",
+        Key::LyricsFormatPlain => "Plain text",
+        Key::LyricsFormatEnhancedLrc => "Enhanced LRC",
+        Key::LyricsTiming => "Timing",
+        Key::LyricsTimingLine => "Line-synced",
+        Key::LyricsTimingWord => "Word-synced",
+        Key::LyricsLines(1) => "line",
+        Key::LyricsLines(_) => "lines",
+        Key::CopyLyrics => "Copy lyrics",
+        Key::LyricsCopied => "Lyrics copied",
+        Key::ReloadLyrics => "Reload lyrics",
+        Key::NoLyricsTitle => "No lyrics",
+        Key::NoLyricsHint => {
+            "Add a matching .ttml or .lrc file beside the song, or embed lyrics in its tags."
+        }
         Key::Format => "Format",
         Key::SampleRate => "Sample rate",
         Key::BitDepth => "Bit depth",
@@ -848,6 +881,23 @@ const fn chinese(key: Key) -> &'static str {
         Key::LocalStorage => "本地存储",
         Key::LocalStorageDesc => "查看配置文件与音乐目录数据库的大小和位置。",
         Key::TrackInfo => "歌曲信息",
+        Key::TrackDetails => "详情",
+        Key::LyricsSource => "来源",
+        Key::LyricsSourceEmbedded => "内嵌标签",
+        Key::LyricsSourceExternal => "外置文件",
+        Key::LyricsFormatPlain => "纯文本",
+        Key::LyricsFormatEnhancedLrc => "增强型 LRC",
+        Key::LyricsTiming => "同步",
+        Key::LyricsTimingLine => "逐行",
+        Key::LyricsTimingWord => "逐字",
+        Key::LyricsLines(_) => "行",
+        Key::CopyLyrics => "复制歌词",
+        Key::LyricsCopied => "已复制歌词",
+        Key::ReloadLyrics => "重新载入歌词",
+        Key::NoLyricsTitle => "暂无歌词",
+        Key::NoLyricsHint => {
+            "可在歌曲同目录放置同名 .ttml 或 .lrc 文件，或将歌词内嵌到音频标签中。"
+        }
         Key::Format => "格式",
         Key::SampleRate => "采样率",
         Key::BitDepth => "位深",
@@ -1305,5 +1355,35 @@ mod tests {
             assert!(!chinese.is_empty(), "{key:?} missing Chinese text");
             assert_ne!(english, chinese, "{key:?} looks untranslated");
         }
+    }
+
+    #[test]
+    fn track_info_lyrics_strings_are_localized_in_both_languages() {
+        for key in [
+            Key::TrackDetails,
+            Key::LyricsSource,
+            Key::LyricsSourceEmbedded,
+            Key::LyricsSourceExternal,
+            Key::LyricsFormatPlain,
+            Key::LyricsFormatEnhancedLrc,
+            Key::LyricsTiming,
+            Key::LyricsTimingLine,
+            Key::LyricsTimingWord,
+            Key::CopyLyrics,
+            Key::LyricsCopied,
+            Key::ReloadLyrics,
+            Key::NoLyricsTitle,
+            Key::NoLyricsHint,
+        ] {
+            let english = text(Language::English, key);
+            let chinese = text(Language::SimplifiedChinese, key);
+            assert!(!english.is_empty(), "{key:?} missing English text");
+            assert!(!chinese.is_empty(), "{key:?} missing Chinese text");
+            assert_ne!(english, chinese, "{key:?} looks untranslated");
+        }
+        assert_eq!(text(Language::English, Key::LyricsLines(1)), "line");
+        assert_eq!(text(Language::English, Key::LyricsLines(2)), "lines");
+        assert_eq!(text(Language::SimplifiedChinese, Key::LyricsLines(1)), "行");
+        assert_eq!(text(Language::SimplifiedChinese, Key::LyricsLines(2)), "行");
     }
 }

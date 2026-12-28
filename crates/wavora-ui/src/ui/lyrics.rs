@@ -158,10 +158,6 @@ pub(super) fn resolve_stage_wide_split_layout(
     }
 }
 
-fn has_active_lyrics_content(app: &App) -> bool {
-    app.plain_lyrics().is_some() || app.lyrics().is_some_and(|doc| !doc.cues.is_empty())
-}
-
 /// Clean stage subtitle: artist name only (no middle-dot `· album` clutter),
 /// falling back to album only when artist is absent and album is meaningful.
 pub(super) fn stage_subtitle(track: &Track) -> Option<&str> {
@@ -638,12 +634,7 @@ pub(super) fn stage_has_behind_glass_ui(
     presentation: ResolvedPresentation,
     has_artwork: bool,
 ) -> bool {
-    presentation_has_behind_glass_ui(
-        width,
-        presentation,
-        has_active_lyrics_content(app),
-        has_artwork,
-    )
+    presentation_has_behind_glass_ui(width, presentation, app.has_lyrics(), has_artwork)
 }
 
 fn presentation_has_behind_glass_ui(
@@ -683,8 +674,7 @@ pub(super) fn lyrics_with_offset(
     floating_chrome: StageFloatingChromeGeometry,
 ) {
     let custom_lyrics = presentation.lyrics.style == LyricsStyle::Custom;
-    let has_ui_lyrics =
-        presentation.lyrics.style == LyricsStyle::Scroll && has_active_lyrics_content(app);
+    let has_ui_lyrics = presentation.lyrics.style == LyricsStyle::Scroll && app.has_lyrics();
     let has_split_deck = matches!(
         presentation.deck.style,
         DeckStyle::Airy(cfg) if cfg.has_visible_content(artwork.is_some())
@@ -2240,7 +2230,7 @@ fn cue_animation_weight_for_span(start_ms: u64, end_ms: u64, position_ms: u64) -
 }
 
 /// Measure common font metrics once per layout, including on a cold open.
-fn wrapped_height(
+pub(super) fn wrapped_height(
     frame: &Frame,
     size: f32,
     weight_scale: f32,

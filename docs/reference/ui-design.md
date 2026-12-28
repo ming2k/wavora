@@ -184,6 +184,16 @@ outside the track details target. Give the artist priority over the album
 when space is tight. If only an album is available, use it as the primary
 metadata label.
 
+Clicking the track summary opens the centered Track Info popover (`Band::Popup`,
+`surface_raised`). Center the cover, title and `Artist · Album` subtitle at the
+top so identity metadata never repeats below, followed by a `kit::segmented`
+switch between **Details** and **Lyrics**. Place each tab's metadata rows inside
+a borderless recessed `surface` well with left-aligned labels, right-aligned
+values, and a single-line ellipsized location row with a trailing copy action.
+Lyrics inspection reports source origin (embedded tag or external file), format,
+sync timing, optional sidecar path, and a virtualized preview using the lyrics
+typeface role.
+
 Shuffle and Repeat One flank the transport. Selecting either switches
 directly to that mode. Selecting the active mode restores Sequential.
 Keep the seek knob diameter fixed because Optics uses it to map pointer

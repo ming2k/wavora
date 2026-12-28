@@ -1,12 +1,14 @@
 //! The floating player card: now playing, transport, timeline, and the
 //! listening tools (format, speed, volume, lyrics, queue).
 
+mod track_info;
+
 use super::kit::{self, Tone};
 use super::shared::{metadata_parts, metric_alpha};
 use super::*;
 use crate::ui_widgets::tokens::player as bar;
 use optics_ui::{IconId, Response, Style};
-use wavora_media::file_uri_to_path;
+use track_info::{TrackInfoAction, TrackInfoLyrics, track_info_popover};
 
 pub(super) const TRACK_INFO_OVERLAY_ID: &str = "player-track-info-overlay";
 pub(super) const VOLUME_OVERLAY: &std::ffi::CStr = c"player-volume-overlay";
@@ -205,7 +207,8 @@ fn now_playing_panel(
         (fixed + title.max(subtitle).ceil()).min(width)
     });
     let text_width = (group_width - fixed).max(0.0);
-    let mut copied = false;
+    let mut info_action = TrackInfoAction::default();
+    let mut opened_track_info = false;
     let mut toggle_favorite = false;
     frame
         .row()
@@ -214,7 +217,7 @@ fn now_playing_panel(
         .items_center()
         .show(|frame| {
             // Clicking the now-playing summary opens a compact floating card
-            // with the current track's full metadata.
+            // with the current track's full metadata and lyrics inspection.
             let (response, ()) = frame
                 .row()
                 .id_label(INFO, text(language, Key::TrackInfo))
@@ -280,7 +283,9 @@ fn now_playing_panel(
                 });
             if current.is_some() {
                 if response.clicked {
+                    let was_open = frame.place_is_open(TRACK_INFO_OVERLAY_ID);
                     frame.place_toggle(TRACK_INFO_OVERLAY_ID);
+                    opened_track_info = !was_open;
                 }
             } else if frame.place_is_open(TRACK_INFO_OVERLAY_ID) {
                 frame.place_close(TRACK_INFO_OVERLAY_ID);
@@ -288,11 +293,15 @@ fn now_playing_panel(
             if frame.place_is_open(TRACK_INFO_OVERLAY_ID)
                 && let Some(track) = current
             {
-                copied = track_info_popover(
+                info_action = track_info_popover(
                     frame,
                     app_icons,
                     track,
                     app.playback_diagnostics().map(|stats| stats.source),
+                    TrackInfoLyrics::from_app(app),
+                    app.track_info_tab(),
+                    app.typography().interface_percent,
+                    app.display_size(),
                     artwork,
                     language,
                 );
@@ -316,233 +325,20 @@ fn now_playing_panel(
                 .clicked;
             }
         });
-    if copied {
-        app.set_toast(text(language, Key::PathCopied).to_string(), false);
+    if let Some(next_tab) = info_action.next_tab {
+        app.set_track_info_tab(next_tab);
+    }
+    let entered_lyrics = info_action.next_tab == Some(wavora_app::TrackInfoTab::Lyrics)
+        || (opened_track_info && app.track_info_tab() == wavora_app::TrackInfoTab::Lyrics);
+    if info_action.reload_lyrics || (entered_lyrics && !app.has_lyrics()) {
+        app.refresh_current_lyrics();
+    }
+    if let Some(toast_key) = info_action.copied_toast {
+        app.set_toast(text(language, toast_key).to_string(), false);
     }
     if toggle_favorite {
         app.toggle_current_favorite();
     }
-}
-
-fn audio_detail_rows(
-    sample_rate: u32,
-    bits: Option<u32>,
-    channels: u16,
-    average_kbps: Option<u64>,
-) -> impl Iterator<Item = (Key, String)> {
-    [
-        (
-            Key::SampleRate,
-            (sample_rate > 0).then(|| format!("{} kHz", f64::from(sample_rate) / 1000.0)),
-        ),
-        (
-            Key::BitDepth,
-            bits.filter(|&n| n > 0).map(|n| format!("{n} bit")),
-        ),
-        (Key::Channels, (channels > 0).then(|| channels.to_string())),
-        (
-            Key::AverageBitrate,
-            average_kbps
-                .filter(|&n| n > 0)
-                .map(|n| format!("≈{n} kbps")),
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(key, value)| Some((key, value?)))
-}
-
-fn track_info_popover(
-    frame: &mut Frame,
-    app_icons: &Icons,
-    track: &Track,
-    source: Option<wavora_media::StreamFormat>,
-    artwork: Option<ArtworkTexture>,
-    language: Language,
-) -> bool {
-    const CARD_WIDTH: f32 = 360.0;
-    const ARTWORK_SIZE: f32 = 60.0;
-    const ROW_HEIGHT: f32 = 24.0;
-
-    let p = palette();
-    let label_width = [
-        Key::SampleRate,
-        Key::AverageBitrate,
-        Key::Channels,
-        Key::BitDepth,
-    ]
-    .into_iter()
-    .map(|key| {
-        frame
-            .measure_text(text(language, key), type_scale::CAPTION)
-            .width
-            .ceil()
-    })
-    .fold(64.0, f32::max);
-    let codec = source.map_or_else(
-        || track.codec.trim().to_ascii_uppercase(),
-        |src| src.codec.to_owned(),
-    );
-    let location = file_uri_to_path(&track.uri)
-        .map_or_else(|| track.uri.clone(), |path| path.display().to_string());
-    let mut copy_clicked = false;
-
-    frame.place(
-        TRACK_INFO_OVERLAY_ID,
-        &PlaceOpts {
-            band: Band::Popup,
-            mode: PlaceMode::Centered,
-            transient: true,
-            interactive: true,
-            layout: player_popover_layout(&p, CARD_WIDTH, space::LG, space::LG, Align::Stretch),
-            ..PlaceOpts::default()
-        },
-        |frame| {
-            let inner_width = CARD_WIDTH - space::LG * 2.0;
-            let header_text_width = (inner_width - ARTWORK_SIZE - space::MD).max(1.0);
-            frame
-                .row()
-                .width(inner_width)
-                .gap(space::MD)
-                .items_center()
-                .show(|frame| {
-                    kit::artwork(
-                        frame,
-                        app_icons,
-                        artwork,
-                        ARTWORK_SIZE,
-                        radius::MD,
-                        Glyph::Music,
-                    );
-                    frame
-                        .column()
-                        .width(header_text_width)
-                        .gap(space::XS)
-                        .show(|frame| {
-                            frame
-                                .text(&track.title)
-                                .width(header_text_width)
-                                .max_width(header_text_width)
-                                .size(type_scale::BODY)
-                                .weight(600.0)
-                                .color(p.text)
-                                .ellipsis()
-                                .show();
-                            if !track.artist.trim().is_empty() {
-                                frame
-                                    .text(&track.artist)
-                                    .width(header_text_width)
-                                    .max_width(header_text_width)
-                                    .size(type_scale::CAPTION)
-                                    .color(p.text_secondary)
-                                    .ellipsis()
-                                    .show();
-                            }
-                        });
-                });
-
-            let value_width = (inner_width - label_width - space::SM).max(1.0);
-            let detail_row = |frame: &mut Frame, label: &str, value: &str| {
-                frame
-                    .row()
-                    .width(inner_width)
-                    .height(ROW_HEIGHT)
-                    .gap(space::SM)
-                    .items_center()
-                    .show(|frame| {
-                        frame.row().width(label_width).show(|frame| {
-                            kit::text(frame, label, type_scale::CAPTION, p.text_tertiary);
-                        });
-                        frame.row().width(value_width).show(|frame| {
-                            frame
-                                .text(value)
-                                .width(value_width)
-                                .max_width(value_width)
-                                .size(type_scale::CAPTION)
-                                .color(p.text)
-                                .ellipsis()
-                                .show();
-                        });
-                    });
-            };
-
-            let location_width =
-                (inner_width - label_width - ROW_HEIGHT - space::SM * 2.0).max(1.0);
-            frame
-                .column()
-                .width(inner_width)
-                .gap(space::XS)
-                .show(|frame| {
-                    if !track.artist.trim().is_empty() {
-                        detail_row(frame, text(language, Key::Artist), &track.artist);
-                    }
-                    if !track.album.trim().is_empty() && track.album != "Local music" {
-                        detail_row(frame, text(language, Key::Album), &track.album);
-                    }
-                    detail_row(
-                        frame,
-                        text(language, Key::Duration),
-                        &format_duration(track.duration_ms),
-                    );
-                    if !codec.is_empty() {
-                        detail_row(frame, text(language, Key::Format), &codec);
-                    }
-                    if let Some(src) = source {
-                        for (key, value) in audio_detail_rows(
-                            src.sample_rate,
-                            src.bits,
-                            src.channels,
-                            src.average_kbps,
-                        ) {
-                            detail_row(frame, text(language, key), &value);
-                        }
-                    }
-                    frame
-                        .row()
-                        .width(inner_width)
-                        .height(ROW_HEIGHT)
-                        .gap(space::SM)
-                        .items_center()
-                        .show(|frame| {
-                            frame.row().width(label_width).show(|frame| {
-                                kit::text(
-                                    frame,
-                                    text(language, Key::Location),
-                                    type_scale::CAPTION,
-                                    p.text_tertiary,
-                                );
-                            });
-                            frame.row().width(location_width).show(|frame| {
-                                frame
-                                    .text(&location)
-                                    .width(location_width)
-                                    .max_width(location_width)
-                                    .size(type_scale::MICRO)
-                                    .color(p.text_secondary)
-                                    .ellipsis()
-                                    .show();
-                            });
-                            if kit::icon_button(
-                                frame,
-                                "##track-info-copy-path",
-                                text(language, Key::CopyPath),
-                                app_icons.get(Glyph::Copy),
-                                ROW_HEIGHT,
-                                icon_size::SM,
-                                Tone::Ghost,
-                            )
-                            .clicked
-                            {
-                                copy_clicked = true;
-                            }
-                        });
-                });
-        },
-    );
-
-    if copy_clicked {
-        frame.copy(&location);
-    }
-    copy_clicked
 }
 
 /// Dock deck transport & scrubber (`deck.style = "dock"`):
@@ -1654,27 +1450,6 @@ mod tests {
     use optics_ui::{Input, MouseButton, Ui};
     use wavora_app::{AppConfig, PersistenceStore};
     use wavora_visuals::SharedVisualState;
-
-    #[test]
-    fn audio_details_preserve_precision_and_skip_unavailable_values() {
-        assert_eq!(
-            audio_detail_rows(44_100, Some(24), 2, Some(921)).collect::<Vec<_>>(),
-            [
-                (Key::SampleRate, "44.1 kHz".to_owned()),
-                (Key::BitDepth, "24 bit".to_owned()),
-                (Key::Channels, "2".to_owned()),
-                (Key::AverageBitrate, "≈921 kbps".to_owned()),
-            ]
-        );
-        assert_eq!(
-            audio_detail_rows(22_050, None, 1, None).collect::<Vec<_>>(),
-            [
-                (Key::SampleRate, "22.05 kHz".to_owned()),
-                (Key::Channels, "1".to_owned())
-            ]
-        );
-        assert_eq!(audio_detail_rows(0, Some(0), 0, Some(0)).count(), 0);
-    }
 
     #[test]
     fn player_bar_reserves_equal_sides_across_breakpoints() {

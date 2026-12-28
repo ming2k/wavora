@@ -186,6 +186,7 @@ impl App {
             queue_panel_open: false,
             queue_panel_progress: 0.0,
             queue_tab: 0,
+            track_info_tab: TrackInfoTab::default(),
             lyrics_sheet_open: false,
             lyrics_sheet_progress: 0.0,
             lyrics_sheet_velocity: 0.0,

@@ -111,6 +111,18 @@ pub mod player {
     pub const MIN_COMPACT_WIDTH: f32 = 96.0;
 }
 
+/// Centered track-info popover (details and lyrics inspection).
+pub mod track_info {
+    pub const DEFAULT_WIDTH: f32 = 376.0;
+    pub const MIN_WIDTH: f32 = 280.0;
+    pub const ARTWORK: f32 = 60.0;
+    pub const PREVIEW_MIN_HEIGHT: f32 = 88.0;
+    pub const PREVIEW_SCROLL_MIN: f32 = 150.0;
+    pub const PREVIEW_SCROLL_MAX: f32 = 224.0;
+    pub const PREVIEW_SCROLL_DEFAULT: f32 = 210.0;
+    pub const PREVIEW_CHROME_RESERVE: f32 = 380.0;
+}
+
 /// Shared alignment inside collection panels, relative to the panel padding.
 pub mod collection {
     pub const TOP: f32 = super::space::LG;

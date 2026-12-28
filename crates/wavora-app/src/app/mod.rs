@@ -54,6 +54,31 @@ pub enum SettingsCategory {
     Vfx,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrackInfoTab {
+    #[default]
+    Details,
+    Lyrics,
+}
+
+impl TrackInfoTab {
+    #[must_use]
+    pub const fn as_index(self) -> usize {
+        match self {
+            Self::Details => 0,
+            Self::Lyrics => 1,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Lyrics,
+            _ => Self::Details,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlaybackModeToast {
     pub mode: PlaybackMode,
@@ -236,6 +261,7 @@ pub struct App {
     queue_panel_open: bool,
     queue_panel_progress: f32,
     queue_tab: usize,
+    track_info_tab: TrackInfoTab,
     /// Whether the full-window Lyrics curtain overlay is requested open.
     lyrics_sheet_open: bool,
     /// Critically-damped spring progress for the Lyrics curtain overlay
@@ -379,6 +405,15 @@ impl App {
     #[must_use]
     pub const fn display_size(&self) -> (f32, f32) {
         self.display_size
+    }
+
+    #[must_use]
+    pub const fn track_info_tab(&self) -> TrackInfoTab {
+        self.track_info_tab
+    }
+
+    pub fn set_track_info_tab(&mut self, tab: TrackInfoTab) {
+        self.track_info_tab = tab;
     }
 
     pub fn set_search(&mut self, search: impl Into<String>) {

@@ -1578,6 +1578,9 @@ mod watcher_event_tests {
         assert!(
             matches!(app.lyrics_origin(), Some(wavora_media::LyricsOrigin::Embedded { audio, .. }) if audio == &path)
         );
+        assert_eq!(app.lyrics_format(), Some(wavora_media::LyricsFormat::Lrc));
+        assert_eq!(app.lyrics_timing(), Some(wavora_domain::LyricsTiming::Line));
+        assert!(app.has_lyrics());
         assert!(app.lyrics_path().is_none());
         assert_eq!(app.active_lyric_cues_at(10), [0]);
         assert_eq!(app.lyrics_text().unwrap().lines().next(), Some("海风"));
@@ -1614,6 +1617,9 @@ mod watcher_event_tests {
         open(&mut app);
         assert!(app.toast.is_none());
         assert_eq!(app.lyrics_path(), Some(sidecar.as_path()));
+        assert_eq!(app.lyrics_format(), Some(wavora_media::LyricsFormat::Ttml));
+        assert_eq!(app.lyrics_timing(), Some(wavora_domain::LyricsTiming::Line));
+        assert!(app.has_lyrics());
         assert_eq!(app.lyrics().unwrap().cues[0].texts[0].text, "Found");
         assert_eq!(app.lyrics_text().as_deref(), Some("Found"));
         std::fs::write(&sidecar, minimal_ttml("Updated")).unwrap();
