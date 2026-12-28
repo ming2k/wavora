@@ -64,6 +64,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.27" date="2026-12-28">
+      <description>
+        <p>Preview the playback time while dragging and seek on release. Wavora now explains where to put missing lyrics files and aligns collection scrollbars with panel edges.</p>
+        <p xml:lang="zh-CN">拖动进度条时可预览播放时间，松开后跳转。缺少歌词时会提示歌词文件的存放位置。歌曲列表的滚动条现已与面板边缘对齐。</p>
+      </description>
+    </release>
     <release version="0.0.26" date="2026-12-28">
       <description>
         <p>Add descriptions and custom covers to manual playlists, move individual copies of repeated tracks, and adjust volume in 1% steps.</p>

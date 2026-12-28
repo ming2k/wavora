@@ -97,6 +97,12 @@ pub mod collection {
     pub const CARD_PAD_Y: f32 = super::space::SM;
 }
 
+/// The album metadata and actions keep their height when the artwork shrinks.
+pub mod album {
+    pub const DETAIL_HEADER: f32 = 176.0;
+    pub const DETAIL_COVER_COMPACT: f32 = 120.0;
+}
+
 /// Playlist gallery and anchored name editor.
 pub mod playlist {
     pub const CARD_MIN: f32 = 184.0;

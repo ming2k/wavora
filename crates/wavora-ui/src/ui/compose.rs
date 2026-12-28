@@ -5,7 +5,7 @@ use super::style::palette;
 use crate::ui_widgets::tokens::{collection, radius, space, track_table, type_scale};
 use optics_ui::patterns::{MenuItem, PopupMenu};
 use optics_ui::sys;
-use optics_ui::{Frame, IconId, Insets, Rect, Theme};
+use optics_ui::{Frame, IconId, Rect, Theme};
 
 /// Stable id of the track row context menu.
 pub(crate) const TRACK_MENU_ID: &str = "track-row-menu";
@@ -206,12 +206,7 @@ where
                 .scroll_area(id)
                 .width(opts.viewport_width.unwrap_or(800.0))
                 .height(body_height)
-                .padding_insets(Insets {
-                    top: 0.0,
-                    right: super::CONTENT_PAD,
-                    bottom: 0.0,
-                    left: 0.0,
-                })
+                .padding_insets(kit::COLLECTION_SCROLL_INSETS)
                 .show(|frame| {
                     if row_count > 0 && start_row > 0 {
                         let top_spacer = start_row as f32 * row_step - gap;

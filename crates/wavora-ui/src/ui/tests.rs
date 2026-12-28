@@ -381,6 +381,73 @@ fn home_and_collection_pages_share_content_alignment() {
 }
 
 #[test]
+fn track_lists_reveal_the_bottom_inset_after_the_last_row() {
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
+    let root = tempfile::tempdir().unwrap();
+    let mut app = populated_library_app(root.path());
+    app.view = View::Library;
+    let mut search = SearchBuffers::new("");
+    let mut dialog = PlaylistDialog::default();
+    let mut render = |app: &mut App, input: &Input| {
+        let size = input.display_size();
+        ui.frame(input, |frame| {
+            kit::begin_tooltip_frame();
+            chrome::main_content(
+                app,
+                frame,
+                &icons,
+                size.0,
+                size.1,
+                Language::English,
+                Galleries {
+                    current: None,
+                    playlists: &RefCell::new(ArtworkGallery::default()),
+                    queue: &ArtworkGallery::default(),
+                    albums: &RefCell::new(ArtworkGallery::default()),
+                    device: None,
+                },
+                None,
+                &mut search,
+                &mut dialog,
+            );
+        });
+        let snapshot = ui.snapshot().unwrap();
+        ui.activate(&snapshot).unwrap();
+        assert!(ui.stats().overflow.is_empty());
+        snapshot
+            .accessibility_nodes()
+            .into_iter()
+            .filter(|node| node.name.as_deref().is_some_and(|s| s.starts_with("Song ")))
+            .map(|node| node.bounds.y + node.bounds.h)
+            .fold(0.0_f32, f32::max)
+    };
+    for (view, size) in [(View::Library, (900., 300.)), (View::Albums, (480., 300.))] {
+        if view == View::Albums {
+            let key = app.albums()[0].key.clone();
+            app.open_album(&key);
+        }
+        let idle = Input::new(size, 1. / 60.);
+        render(&mut app, &idle);
+        let mut wheel = Input::new(size, 1. / 60.);
+        // The former fixed bottom margin must also accept scroll input.
+        wheel
+            .set_cursor(150., size.1 - 5.)
+            .set_scroll_pixels(0., -2000.);
+        render(&mut app, &wheel);
+        for _ in 0..5 {
+            render(&mut app, &idle);
+        }
+        let bottom = render(&mut app, &idle);
+        assert!(
+            (size.1 - bottom - CONTENT_PAD).abs() < 1.0,
+            "{size:?} {bottom}"
+        );
+    }
+    icons.unregister(&mut ui);
+}
+
+#[test]
 fn album_search_filters_cards_without_changing_song_search() {
     let mut ui = Ui::headless().unwrap();
     let icons = Icons::register(&mut ui);
@@ -2386,7 +2453,7 @@ fn home_renders_daily_mix_quick_actions_and_track_grids() {
         .reduce(f32::max)
         .unwrap();
     assert!(
-        (0.0..=space::LG).contains(&(size.1 - bottom)),
+        (size.1 - bottom - CONTENT_PAD).abs() < 1.0,
         "last tile ends at {bottom}"
     );
 

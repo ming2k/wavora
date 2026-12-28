@@ -2,7 +2,7 @@
 
 use super::kit::{self, Tone};
 use super::*;
-use crate::ui_widgets::tokens::search;
+use crate::ui_widgets::tokens::{album, search, track_table};
 
 const CARD_MIN: f32 = 168.0;
 const CARD_MAX_COLUMNS: usize = 8;
@@ -119,7 +119,8 @@ pub(super) fn albums(
         .map_or(0.0, |(_, y)| y)
         .clamp(
             0.0,
-            (rows as f32 * row_step - space::SM - viewport).max(0.0),
+            (rows as f32 * row_step - space::SM + kit::COLLECTION_SCROLL_INSETS.bottom - viewport)
+                .max(0.0),
         );
     let first = (scroll_y / row_step).floor() as usize;
     let visible = (viewport / row_step).ceil() as usize + 1;
@@ -131,12 +132,7 @@ pub(super) fn albums(
         .scroll_area(scroll_id)
         .width(width)
         .flex(1.0)
-        .padding_insets(Insets {
-            top: 0.0,
-            right: CONTENT_PAD,
-            bottom: 0.0,
-            left: 0.0,
-        })
+        .padding_insets(kit::COLLECTION_SCROLL_INSETS)
         .show(|frame| {
             frame
                 .column()
@@ -197,7 +193,11 @@ fn album_detail(
         return;
     };
     let token = album_token(&album.key);
-    let cover = if width >= 640.0 { 176.0 } else { 120.0 };
+    let cover = if width >= track_table::ALBUM_MIN_WIDTH {
+        album::DETAIL_HEADER
+    } else {
+        album::DETAIL_COVER_COMPACT
+    };
 
     let header_width = (width - CONTENT_PAD).max(1.0);
     let mut back = false;
@@ -205,6 +205,7 @@ fn album_detail(
     frame
         .row()
         .width(header_width)
+        .height(album::DETAIL_HEADER)
         .padding(Insets {
             left: collection::INSET,
             ..Insets::ZERO
@@ -267,7 +268,6 @@ fn album_detail(
                 });
             });
         });
-    frame.spacer(space::SM);
 
     let columns = [
         TableColumn {
@@ -287,7 +287,7 @@ fn album_detail(
             width: 64.0,
         },
     ];
-    let table_height = (height - cover - 64.0).max(80.0);
+    let table_height = (height - album::DETAIL_HEADER - space::LG).max(control::XS);
     frame.size_next(width, table_height);
     let rows: Vec<Option<&Track>> = album.tracks.iter().map(|&id| app.track_by_id(id)).collect();
     let current = app.current_track().map(|track| track.id);

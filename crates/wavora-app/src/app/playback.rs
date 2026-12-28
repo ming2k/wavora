@@ -113,6 +113,7 @@ impl App {
                 if !matches!(error, AudioError::Seek(_)) {
                     self.playback_state = PlaybackState::Stopped;
                     self.diagnostics = None;
+                    self.timeline_drag = TimelineDrag::Cancelled;
                     self.loaded_uri = None;
                     self.transport_changed = true;
                 }
@@ -301,6 +302,7 @@ impl App {
         let duration_ms = track.duration_ms;
         self.audio_features = AudioFeatures::default();
         self.diagnostics = None;
+        self.timeline_drag = TimelineDrag::Cancelled;
         self.current_index = Some(index);
         self.position_ms = 0;
         self.position_synced_at = Instant::now();
@@ -320,6 +322,24 @@ impl App {
             self.request_playback_io(true);
         } else {
             self.set_lyrics(None);
+        }
+    }
+
+    /// Preview pointer edits until release. Keyboard adjustments commit immediately.
+    pub fn edit_timeline(&mut self, ratio: f32) {
+        if !self.pointer_left_down {
+            self.seek_to_ratio(ratio);
+        } else if self.duration_ms > 0 && !matches!(self.timeline_drag, TimelineDrag::Cancelled) {
+            // A held slider can still emit changes after a track transition.
+            self.timeline_drag = TimelineDrag::Preview(ratio.clamp(0.0, 1.0));
+        }
+    }
+
+    #[must_use]
+    pub fn timeline_position_ms(&self) -> u64 {
+        match self.timeline_drag {
+            TimelineDrag::Preview(ratio) => self.position_at_ratio(ratio),
+            _ => self.position_ms,
         }
     }
 
@@ -383,6 +403,7 @@ impl App {
             // a track after the queue has already accepted its terminal EOS.
             self.audio.stop();
             self.continuation = None;
+            self.timeline_drag = TimelineDrag::Cancelled;
             self.loaded_uri = None;
         }
     }
@@ -392,11 +413,13 @@ impl App {
         clippy::cast_precision_loss,
         clippy::cast_sign_loss
     )]
+    fn position_at_ratio(&self, ratio: f32) -> u64 {
+        (f64::from(ratio.clamp(0.0, 1.0)) * self.duration_ms as f64).round() as u64
+    }
+
     pub fn seek_to_ratio(&mut self, ratio: f32) {
         if self.duration_ms > 0 {
-            let clamped = ratio.clamp(0.0, 1.0);
-            let position = (f64::from(clamped) * self.duration_ms as f64).round() as u64;
-            self.seek_to_ms(position);
+            self.seek_to_ms(self.position_at_ratio(ratio));
         }
     }
 
@@ -411,6 +434,7 @@ impl App {
         } else {
             target_ms
         };
+        self.timeline_drag = TimelineDrag::Cancelled;
         self.position_ms = position;
         self.position_synced_at = Instant::now();
         self.seek_ratio = if self.duration_ms > 0 {

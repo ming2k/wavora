@@ -305,6 +305,10 @@ impl App {
     /// actually skip.
     #[must_use]
     pub fn timeline_ratio(&self) -> f32 {
+        // Keep the exact pointer target stable across pixel rounding and audio polls.
+        if let TimelineDrag::Preview(ratio) = self.timeline_drag {
+            return ratio;
+        }
         if self.timeline_width_px <= 0.0 || self.duration_ms == 0 {
             return self.seek_ratio;
         }
@@ -363,9 +367,19 @@ impl App {
         let moved =
             (pos.0 - self.pointer_pos.0).abs() > 1.0 || (pos.1 - self.pointer_pos.1).abs() > 1.0;
         self.pointer_pos = pos;
+        if left_pressed {
+            self.timeline_drag = TimelineDrag::Idle;
+        }
         self.pointer_left_down = left_down;
         self.pointer_left_pressed = left_pressed;
         self.pointer_left_released = left_released;
+        // Capture release even outside the slider. Losing capture cancels the drag.
+        if !left_down
+            && let TimelineDrag::Preview(ratio) = std::mem::take(&mut self.timeline_drag)
+            && left_released
+        {
+            self.seek_to_ratio(ratio);
+        }
         if self.stage_fullscreen && (moved || left_down || left_pressed || left_released) {
             self.note_fullscreen_activity();
         }
@@ -823,6 +837,91 @@ mod tests {
         )
         .expect("create app");
         (app, sandbox)
+    }
+
+    #[test]
+    fn timeline_release_after_terminal_eos_does_not_restart_playback() {
+        let (mut app, sandbox) = sandbox_app();
+        app.loaded_uri = Some(format!(
+            "file://{}",
+            sandbox.path().join("song.flac").display()
+        ));
+        app.playback_state = PlaybackState::Playing;
+        app.duration_ms = 120_000;
+        let epoch = app.position_epoch;
+        app.set_pointer_state((0.0, 0.0), true, true, false);
+        app.edit_timeline(0.25);
+        assert_eq!(app.timeline_position_ms(), 30_000);
+        app.handle_audio_event(AudioEvent::EndOfStream { epoch });
+        // The native widget can still report motion until the button is released.
+        app.edit_timeline(0.5);
+        app.set_pointer_state((0.0, 0.0), false, false, true);
+        assert_eq!(app.position_epoch, epoch);
+        assert_eq!(app.timeline_position_ms(), app.duration_ms);
+        assert_eq!(app.playback_state, PlaybackState::Stopped);
+        assert!(app.loaded_uri.is_none());
+    }
+
+    #[test]
+    fn timeline_unknown_duration_does_not_queue_a_future_seek() {
+        let (mut app, _sandbox) = sandbox_app();
+        let epoch = app.position_epoch;
+        app.set_pointer_state((0.0, 0.0), true, true, false);
+        app.edit_timeline(0.5);
+        app.handle_audio_event(AudioEvent::Position {
+            epoch,
+            position_ms: 1_000,
+            duration_ms: 120_000,
+        });
+        app.set_pointer_state((0.0, 0.0), false, false, true);
+        assert_eq!(app.position_epoch, epoch);
+        assert_eq!(app.timeline_position_ms(), 1_000);
+    }
+
+    #[test]
+    fn timeline_commits_once_and_discards_drags_across_tracks() {
+        let (mut app, sandbox) = sandbox_app();
+        let path = sandbox.path().join("next.flac");
+        let mut next =
+            Track::from_path(TrackId::new(), format!("file://{}", path.display()), &path);
+        next.duration_ms = 120_000;
+        app.insert_track(next);
+        app.duration_ms = 120_000;
+        let initial = app.position_epoch;
+        app.set_pointer_state((0.0, 0.0), true, true, false);
+        for ratio in [0.25, 0.5, 0.75] {
+            app.edit_timeline(ratio);
+            app.handle_audio_event(AudioEvent::Position {
+                position_ms: 1000,
+                duration_ms: 120_000,
+                epoch: initial,
+            });
+            assert_eq!(app.position_epoch, initial);
+            assert!((app.timeline_ratio() - ratio).abs() < f32::EPSILON);
+        }
+        assert_eq!(app.timeline_position_ms(), 90_000);
+        app.set_pointer_state((0.0, 0.0), false, false, true);
+        let committed = app.position_epoch;
+        assert!(committed > initial);
+        assert_eq!(app.position_ms, 90_000);
+        app.set_pointer_state((0.0, 0.0), false, false, true);
+        assert_eq!(app.position_epoch, committed);
+        app.edit_timeline(0.5);
+        assert_eq!(app.position_ms, 60_000);
+
+        app.set_pointer_state((0.0, 0.0), true, true, false);
+        app.edit_timeline(0.75);
+        app.set_pointer_state((0.0, 0.0), false, false, false);
+        assert_eq!(app.timeline_position_ms(), 60_000);
+
+        app.set_pointer_state((0.0, 0.0), true, true, false);
+        app.edit_timeline(0.25);
+        app.play_index(0);
+        let next = app.position_epoch;
+        app.edit_timeline(0.25);
+        app.set_pointer_state((0.0, 0.0), false, false, true);
+        assert_eq!(app.position_epoch, next);
+        assert_eq!(app.position_ms, 0);
     }
 
     #[test]

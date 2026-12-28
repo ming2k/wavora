@@ -64,7 +64,7 @@ for size in 16 24 32 48 64 128 256 512; do
     "$STAGE_DIR/share/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png"
 done
 install -Dm644 LICENSE "$STAGE_DIR/LICENSE"
-for file in README.md README-zh.md; do
+for file in README.md README.zh.md; do
   # The source docs live outside the archive. Link to the matching release.
   sed "s|](docs/|](https://github.com/ming2k/wavora/blob/$tag/docs/|g" "$file" > "$STAGE_DIR/$file"
 done

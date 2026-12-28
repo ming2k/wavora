@@ -1,6 +1,6 @@
 # Wavora
 
-**English** | [简体中文](README-zh.md)
+**English** | [简体中文](README.zh.md)
 
 [![CI](https://github.com/ming2k/wavora/actions/workflows/ci.yml/badge.svg)](https://github.com/ming2k/wavora/actions/workflows/ci.yml)
 [![Release](https://github.com/ming2k/wavora/actions/workflows/release.yml/badge.svg)](https://github.com/ming2k/wavora/releases)

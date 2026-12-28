@@ -836,7 +836,9 @@ fn playlist_grid(
         .map_or(0.0, |(_, y)| y)
         .clamp(
             0.0,
-            (total_rows as f32 * row_step - space::MD - viewport_height).max(0.0),
+            (total_rows as f32 * row_step - space::MD + kit::COLLECTION_SCROLL_INSETS.bottom
+                - viewport_height)
+                .max(0.0),
         );
     let first_row = (scroll_y / row_step).floor() as usize;
     let visible_rows = (viewport_height.max(row_step) / row_step).ceil() as usize;
@@ -850,12 +852,7 @@ fn playlist_grid(
         .scroll_area("playlist-cover-gallery")
         .width(width)
         .height(viewport_height)
-        .padding_insets(Insets {
-            top: 0.0,
-            right: CONTENT_PAD,
-            bottom: 0.0,
-            left: 0.0,
-        })
+        .padding_insets(kit::COLLECTION_SCROLL_INSETS)
         .show(|frame| {
             frame
                 .column()

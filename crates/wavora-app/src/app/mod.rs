@@ -163,6 +163,15 @@ impl TableActivationTracker {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+enum TimelineDrag {
+    #[default]
+    Idle,
+    Preview(f32),
+    /// Ignore further slider changes from a press that outlived its track.
+    Cancelled,
+}
+
 #[allow(clippy::struct_excessive_bools)]
 pub struct App {
     /// The catalogue. Private on purpose: three derived structures
@@ -302,6 +311,7 @@ pub struct App {
     /// Drawn width of the timeline, reported by the presentation layer; the
     /// knob's one-pixel quantum is derived from it.
     timeline_width_px: f32,
+    timeline_drag: TimelineDrag,
     toast: Option<(String, Instant)>,
     toast_is_error: bool,
     playback_mode_toast: Option<(PlaybackMode, Instant)>,

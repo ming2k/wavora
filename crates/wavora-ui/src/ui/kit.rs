@@ -661,6 +661,13 @@ pub fn fill(frame: &mut Frame) {
     frame.spacer(0.0);
 }
 
+/// Keep the scrollbar at the panel edge and reveal bottom space at the end.
+pub(super) const COLLECTION_SCROLL_INSETS: Insets = Insets {
+    right: super::CONTENT_PAD,
+    bottom: super::CONTENT_PAD,
+    ..Insets::ZERO
+};
+
 /// One row for page actions. Navigation already names each collection.
 pub fn toolbar<R>(frame: &mut Frame, body: impl FnOnce(&mut Frame) -> R) -> R {
     frame

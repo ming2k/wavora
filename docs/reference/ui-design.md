@@ -57,6 +57,11 @@ counts, artwork and first-column labels at `CONTENT_PAD + collection::INSET`.
 Card backgrounds and row highlights start at `CONTENT_PAD`. Use `collection::TOP`
 above the first heading or toolbar and `collection::TOOLBAR_GAP` below it.
 
+Use the main surface as the boundary for lists and cover grids. Extend the
+scroll viewport to the bottom of the surface. Home and collections share
+`kit::COLLECTION_SCROLL_INSETS` so the final `CONTENT_PAD` scrolls into view
+after the last item. Include this inset in virtual grid scroll limits.
+
 Navigation names the top-level collections.
 Songs, Albums, Favorites and Playlists use one compact action row without a repeated
 page title. Keep titles for secondary views such as Recently Played and for

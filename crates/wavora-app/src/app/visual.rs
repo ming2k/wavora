@@ -72,6 +72,8 @@ impl App {
             self.close_track_menu();
             self.close_playlist_picker();
             self.lyrics_sheet_open = true;
+            // Also discover a sidecar added since playback started.
+            self.check_lyrics_on_open();
             self.request_animation_frame();
         }
     }

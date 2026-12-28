@@ -16,6 +16,7 @@ struct Request {
     uri: String,
     duration_ms: u64,
     record: bool,
+    report_missing: bool,
 }
 
 type History = Result<(Vec<Track>, Vec<MostPlayedTrack>), CatalogError>;
@@ -34,6 +35,7 @@ pub(super) struct PlaybackIo {
     worker: Option<std::thread::JoinHandle<()>>,
     wake: Wake,
     serial: Arc<AtomicU64>,
+    hint_for: Option<TrackId>,
 }
 
 fn load(catalog: &Catalog, request: &Request) -> Result<Option<LoadedLyrics>, String> {
@@ -82,25 +84,8 @@ impl PlaybackIo {
                     // invalidated this request's serial.
                     let lyrics = (worker_serial.load(Ordering::Acquire) == request.serial)
                         .then(|| load(&catalog, &request));
-                    if !request.record {
-                        if let Some(lyrics) = lyrics {
-                            if results_tx
-                                .send(Response {
-                                    serial: request.serial,
-                                    id: request.id,
-                                    history: None,
-                                    lyrics: Some(lyrics),
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                            wake_ui();
-                        }
-                        continue;
-                    }
                     if let Some(lyrics) = lyrics
-                        && !matches!(lyrics, Ok(None))
+                        && (request.report_missing || !matches!(lyrics, Ok(None)))
                     {
                         if results_tx
                             .send(Response {
@@ -114,6 +99,9 @@ impl PlaybackIo {
                             break;
                         }
                         wake_ui();
+                    }
+                    if !request.record {
+                        continue;
                     }
                     let history = (|| {
                         catalog.record_played(request.id)?;
@@ -142,6 +130,7 @@ impl PlaybackIo {
             worker: Some(worker),
             wake,
             serial,
+            hint_for: None,
         })
     }
 
@@ -167,18 +156,34 @@ impl Drop for PlaybackIo {
 }
 
 impl App {
+    pub(super) fn check_lyrics_on_open(&mut self) {
+        if self.lyrics.is_none()
+            && let Some(track) = self.current_track()
+        {
+            // A playback-start request can supersede this read while buffering.
+            // Keep the hint tied to the track until its current read completes.
+            self.playback_io.hint_for = Some(track.id);
+            self.refresh_current_lyrics();
+        }
+    }
+
     pub(super) fn request_playback_io(&mut self, record: bool) {
         self.set_lyrics(None);
         let Some(track) = self.current_track() else {
             return;
         };
+        let report_missing = self.playback_io.hint_for == Some(track.id);
         let request = Request {
             serial: self.playback_io.serial.load(Ordering::Acquire),
             id: track.id,
             uri: track.uri.clone(),
             duration_ms: track.duration_ms,
             record,
+            report_missing: !record || report_missing,
         };
+        if !report_missing {
+            self.playback_io.hint_for = None;
+        }
         if self
             .playback_io
             .requests
@@ -233,11 +238,15 @@ impl App {
             {
                 continue;
             }
+            let requested = self.playback_io.hint_for.take() == Some(response.id);
             match lyrics {
                 Ok(Some(loaded)) => {
                     self.lyrics = Some(loaded.document);
                     self.lyrics_path = Some(loaded.path);
                     self.transport_changed = true;
+                }
+                Ok(None) if requested && self.lyrics_sheet_open => {
+                    self.set_toast(text(self.language, Key::LyricsMissing).to_owned(), false);
                 }
                 Ok(None) => {}
                 Err(e) => self.set_toast(

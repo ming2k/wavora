@@ -134,8 +134,7 @@ pub(super) fn home(
         .padding_insets(Insets {
             top: collection::TOP,
             left: CONTENT_PAD,
-            right: CONTENT_PAD,
-            bottom: space::SM,
+            ..kit::COLLECTION_SCROLL_INSETS
         })
         .show(|frame| {
             frame

@@ -863,14 +863,19 @@ fn stage_hairline_timeline(
         .with_slider_track_color(fg.with_alpha(track_alpha))
         .with_slider_fill_color(fg.with_alpha(fill_alpha))
         .with_slider_knob_color(Color::TRANSPARENT);
-    let mut drawn = app.timeline_ratio();
-    let changed = with_theme(frame, timeline_theme, |frame| {
-        frame.slider(id, &mut drawn, 0.0, 1.0)
-    });
-    if changed {
-        app.seek_to_ratio(drawn);
-    }
+    timeline_slider(app, frame, id, timeline_theme);
     engage
+}
+
+fn timeline_slider(app: &mut App, frame: &mut Frame, id: &str, theme: optics_ui::Theme) {
+    let mut drawn = app.timeline_ratio();
+    let changed = with_theme(frame, theme, |frame| frame.slider(id, &mut drawn, 0.0, 1.0));
+    if frame.response().focused {
+        kit::SLIDER_FOCUSED.set(true);
+    }
+    if changed {
+        app.edit_timeline(drawn);
+    }
 }
 
 fn playback_controls_inner(
@@ -974,7 +979,7 @@ pub(super) fn playback_timeline(app: &mut App, frame: &mut Frame, width: f32) {
         .items_center()
         .show(|frame| {
             if show_times {
-                timeline_time(frame, &format_duration(app.position_ms), true);
+                timeline_time(frame, &format_duration(app.timeline_position_ms()), true);
             }
             let timeline_width = if show_times {
                 (width - TIMELINE_TIME_WIDTH * 2.0 - TIMELINE_GAP * 2.0).max(1.0)
@@ -989,13 +994,7 @@ pub(super) fn playback_timeline(app: &mut App, frame: &mut Frame, width: f32) {
                 .with_slider_knob_size(TIMELINE_KNOB_SIZE)
                 .with_slider_fill_color(p.text)
                 .with_slider_knob_color(p.text);
-            let mut drawn = app.timeline_ratio();
-            let changed = with_theme(frame, timeline_theme, |frame| {
-                frame.slider("##timeline", &mut drawn, 0.0, 1.0)
-            });
-            if changed {
-                app.seek_to_ratio(drawn);
-            }
+            timeline_slider(app, frame, "##timeline", timeline_theme);
             if show_times {
                 timeline_time(frame, &format_duration(app.duration_ms), false);
             }
@@ -1551,4 +1550,110 @@ pub(super) fn player_icon_button(
         _ => (PLAYER_BUTTON_SIZE, icon_size::MD, Tone::Ghost),
     };
     kit::icon_button(frame, id, label, icon_id, box_size, glyph_size, tone).clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use optics_ui::{Input, MouseButton, Ui};
+    use wavora_app::{AppConfig, PersistenceStore};
+    use wavora_visuals::SharedVisualState;
+
+    fn for_each_timeline(mut test: impl FnMut(&mut App, &mut dyn FnMut(&mut App, &Input))) {
+        for stage in [false, true] {
+            let mut ui = Ui::headless().unwrap();
+            let sandbox = tempfile::tempdir().unwrap();
+            let mut app = App::new(
+                AppConfig::default(),
+                PersistenceStore::in_dir(sandbox.path()),
+                &[],
+                SharedVisualState::default(),
+            )
+            .unwrap();
+            app.duration_ms = 180_000;
+            test(&mut app, &mut |app, input| {
+                app.set_pointer_state(
+                    input.cursor(),
+                    input.mouse_down(MouseButton::Left),
+                    input.mouse_pressed(MouseButton::Left),
+                    input.mouse_released(MouseButton::Left),
+                );
+                kit::SLIDER_FOCUSED.set(false);
+                ui.frame(input, |frame| {
+                    frame.set_theme(palette().theme());
+                    if stage {
+                        lyrics_card_timeline(app, frame, 400.0);
+                    } else {
+                        playback_timeline(app, frame, 400.0);
+                    }
+                });
+                let snapshot = ui.snapshot().unwrap();
+                ui.activate(&snapshot).unwrap();
+            });
+            kit::SLIDER_FOCUSED.set(false);
+        }
+    }
+
+    fn pointer(x: f32, down: bool, pressed: bool, released: bool) -> Input {
+        let mut input = Input::new((400.0, 60.0), 1.0 / 60.0);
+        input
+            .set_cursor(x, 8.0)
+            .set_mouse_down(MouseButton::Left, down)
+            .set_mouse_pressed(MouseButton::Left, pressed)
+            .set_mouse_released(MouseButton::Left, released);
+        input
+    }
+
+    #[test]
+    fn timeline_click_focus_reserves_arrows_and_ignores_scroll() {
+        for_each_timeline(|app, render| {
+            app.playback_state = wavora_domain::PlaybackState::Paused;
+            let idle = || pointer(200.0, false, false, false);
+            render(app, &idle());
+            render(app, &pointer(200.0, true, true, false));
+            assert_eq!(app.position_ms, 0);
+            render(app, &pointer(200.0, false, false, true));
+            let clicked = app.position_ms;
+            assert!(clicked > 0 && clicked < app.duration_ms);
+            assert!(
+                kit::SLIDER_FOCUSED.get(),
+                "global shortcuts must yield to the timeline"
+            );
+            render(
+                app,
+                idle().set_scroll(0.0, 1.0).set_scroll_pixels(0.0, 24.0),
+            );
+            assert_eq!(app.position_ms, clicked);
+            assert!(kit::SLIDER_FOCUSED.get());
+            render(app, idle().push_key(optics_ui::key::RIGHT, true, false));
+            assert!(app.position_ms > clicked);
+            let advanced = app.position_ms;
+            render(app, idle().push_key(optics_ui::key::LEFT, true, false));
+            assert!(app.position_ms < advanced);
+            assert_eq!(app.playback_state, wavora_domain::PlaybackState::Paused);
+        });
+    }
+
+    #[test]
+    fn timeline_hold_and_drag_preview_until_release() {
+        for_each_timeline(|app, render| {
+            render(app, &pointer(120.25, false, false, false));
+            render(app, &pointer(120.25, true, true, false));
+            let first = app.timeline_ratio();
+            assert_eq!(app.position_ms, 0);
+            // Playback advances independently while the pointer stays still.
+            app.position_ms = 1234;
+            assert!(first > 0.0 && first < 0.5);
+            for _ in 0..10 {
+                render(app, &pointer(120.25, true, false, false));
+                assert_eq!(app.position_ms, 1234);
+            }
+            render(app, &pointer(270.25, true, false, false));
+            let last = app.timeline_ratio();
+            assert!(last > 0.5 && last < 1.0);
+            assert_eq!(app.position_ms, 1234);
+            render(app, &pointer(450.0, false, false, true));
+            assert!((app.seek_ratio - last).abs() < 0.00001);
+        });
+    }
 }

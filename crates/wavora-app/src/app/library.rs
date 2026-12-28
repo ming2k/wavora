@@ -1273,6 +1273,96 @@ mod watcher_event_tests {
     }
 
     #[test]
+    fn closed_lyrics_sheet_suppresses_late_missing_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = test_app(dir.path());
+        let path = dir.path().join("song.flac");
+        app.insert_track(scanned_track(path.to_str().unwrap(), "Song", 1).track);
+        app.current_index = Some(0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.playback_io.wake_with(move || {
+            let _ = tx.send(());
+        });
+        app.open_lyrics_sheet();
+        app.close_lyrics_sheet();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        app.poll_playback_io();
+        assert!(app.toast.is_none());
+
+        app.open_lyrics_sheet();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        app.poll_playback_io();
+        assert_eq!(
+            app.toast.as_ref().unwrap().0,
+            text(app.language, Key::LyricsMissing)
+        );
+    }
+
+    #[test]
+    fn playback_start_preserves_pending_missing_lyrics_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = test_app(dir.path());
+        let path = dir.path().join("song.flac");
+        app.apply_library_events([
+            LibraryEvent::Track(Box::new(scanned_track(path.to_str().unwrap(), "Song", 1))),
+            LibraryEvent::WatchBatchFinished { updated: 1 },
+        ]);
+        app.current_index = Some(0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.playback_io.wake_with(move || {
+            let _ = tx.send(());
+        });
+        app.open_lyrics_sheet();
+        app.request_playback_io(true);
+        // The first lookup may have completed or been superseded.
+        for _ in 0..3 {
+            rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            app.poll_playback_io();
+            if !app.recent.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(app.recent.len(), 1);
+        assert_eq!(
+            app.toast.as_ref().unwrap().0,
+            text(app.language, Key::LyricsMissing)
+        );
+    }
+
+    #[test]
+    fn opening_lyrics_distinguishes_missing_invalid_and_new_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = test_app(dir.path());
+        let path = dir.path().join("song.flac");
+        app.insert_track(scanned_track(path.to_str().unwrap(), "Song", 1).track);
+        app.current_index = Some(0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.playback_io.wake_with(move || {
+            let _ = tx.send(());
+        });
+        let open = |app: &mut App| {
+            app.close_lyrics_sheet();
+            app.toast = None;
+            app.open_lyrics_sheet();
+            rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            app.poll_playback_io();
+        };
+        open(&mut app);
+        assert!(app.toast.as_ref().unwrap().0.contains(".ttml"));
+        assert!(!app.toast_is_error);
+        let sidecar = path.with_extension("ttml");
+        std::fs::write(&sidecar, [0xff]).unwrap();
+        open(&mut app);
+        assert!(app.toast_is_error);
+        std::fs::write(&sidecar, minimal_ttml("Found")).unwrap();
+        open(&mut app);
+        assert!(app.toast.is_none());
+        assert_eq!(app.lyrics_path(), Some(sidecar.as_path()));
+        assert_eq!(app.lyrics().unwrap().cues[0].texts[0].text, "Found");
+        assert_eq!(app.recent.len(), 0, "lyrics refresh must not record a play");
+    }
+
+    #[test]
     fn playback_history_and_sidecar_lyrics_succeed_during_active_scan() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = test_app(dir.path());

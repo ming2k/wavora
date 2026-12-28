@@ -333,25 +333,27 @@ pub(super) fn main_content(
     playlist_dialog: &mut PlaylistDialog,
 ) {
     let p = palette();
-    let is_home = app.view == View::Home;
     let has_toolbar = matches!(app.view, View::Library | View::Favorites | View::Recent)
         || (app.view == View::Albums && app.selected_album().is_none())
         || (app.view == View::Playlists && !app.playlist_detail_open());
-    let panel_insets = if is_home {
-        Insets::ZERO
-    } else {
-        // Each page reserves its trailing inset inside the scroll area.
-        let pad = if app.view == View::Settings {
-            settings::PAGE_PAD
-        } else {
-            CONTENT_PAD
-        };
-        Insets {
-            top: if has_toolbar { collection::TOP } else { pad },
+    let panel_insets = match app.view {
+        View::Home => Insets::ZERO,
+        View::Settings => Insets {
+            top: settings::PAGE_PAD,
+            left: settings::PAGE_PAD,
+            bottom: settings::PAGE_PAD,
             right: 0.0,
-            bottom: pad,
-            left: pad,
-        }
+        },
+        // Collections scroll to the panel edge, including the final inset.
+        _ => Insets {
+            top: if has_toolbar {
+                collection::TOP
+            } else {
+                CONTENT_PAD
+            },
+            left: CONTENT_PAD,
+            ..Insets::ZERO
+        },
     };
     let inner_width = (width - panel_insets.left - panel_insets.right).max(1.0);
     let inner_height = (height - panel_insets.top - panel_insets.bottom).max(1.0);

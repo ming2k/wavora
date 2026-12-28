@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.27] - 2026-12-28
+
+### Changed
+
+- Dragging the playback timeline previews the target time. Playback seeks
+  once on release, and switching tracks cancels the pending seek.
+- Opening lyrics for a song without a matching file now shows where to
+  put its `.ttml` file.
+
+### Fixed
+
+- Collection scrollbars align with panel edges, and track lists keep
+  space below the last song.
+
 ## [0.0.26] - 2026-12-28
 
 ### Added
@@ -413,7 +427,7 @@ This release includes the changes below from the untagged 0.0.16 build.
 
 - Rewrote README as a concise quick-start (~45 lines) with an inline
   demo video rendered from `docs/media/demo.mp4`.
-- Added `README-zh.md` (Simplified Chinese) with a language toggle.
+- Added `README.zh.md` (Simplified Chinese) with a language toggle.
 
 ### Fixed
 
@@ -459,7 +473,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.26...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.27...HEAD
+[0.0.27]: https://github.com/ming2k/wavora/releases/tag/v0.0.27
 [0.0.26]: https://github.com/ming2k/wavora/releases/tag/v0.0.26
 [0.0.25]: https://github.com/ming2k/wavora/releases/tag/v0.0.25
 [0.0.24]: https://github.com/ming2k/wavora/releases/tag/v0.0.24

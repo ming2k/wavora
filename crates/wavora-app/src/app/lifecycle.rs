@@ -202,6 +202,7 @@ impl App {
             transport_changed: false,
             presented_position_ms: 0,
             timeline_width_px: 0.0,
+            timeline_drag: TimelineDrag::Idle,
             toast: None,
             toast_is_error: false,
             playback_mode_toast: None,
