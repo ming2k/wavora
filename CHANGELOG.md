@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.30] - 2026-12-28
+
+### Added
+
+- Inspect track details and lyrics in the redesigned Track Info popover,
+  including lyrics source, format, sync precision, sidecar location,
+  reload and copy actions, and a scrollable preview.
+- Rebuild the full library index and artwork thumbnail cache from
+  Library settings without losing playlists, favorites or playback history.
+
+### Changed
+
+- Load lyrics on demand instead of maintaining a separate SQLite lyrics
+  cache, so edited sidecar or embedded lyrics take effect immediately.
+- Upgrade the catalog to schema v4 with automatic per-track index
+  backfill across scan policies, format-versioned artwork thumbnails and
+  automatic cleanup of retired legacy artwork tables.
+
 ## [0.0.29] - 2026-12-28
 
 ### Added
@@ -508,7 +526,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.29...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.30...HEAD
+[0.0.30]: https://github.com/ming2k/wavora/releases/tag/v0.0.30
 [0.0.29]: https://github.com/ming2k/wavora/releases/tag/v0.0.29
 [0.0.28]: https://github.com/ming2k/wavora/releases/tag/v0.0.28
 [0.0.27]: https://github.com/ming2k/wavora/releases/tag/v0.0.27

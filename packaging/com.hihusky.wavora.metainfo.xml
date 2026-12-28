@@ -64,6 +64,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.30" date="2026-12-28">
+      <description>
+        <p>Inspect track details and lyrics in the redesigned Track Info popover, rebuild the library index and cover cache from Library settings, and load lyrics on demand.</p>
+        <p xml:lang="zh-CN">全新设计的歌曲信息弹窗支持查看音频详情与歌词来源、格式及预览；可在曲库设置中重建曲库索引与封面缓存，并改为按需加载歌词。</p>
+      </description>
+    </release>
     <release version="0.0.29" date="2026-12-28">
       <description>
         <p>Manage playlists from a track’s context menu, rebuild the lyrics index in Library settings and adjust stage text edges and effect frame rates.</p>
