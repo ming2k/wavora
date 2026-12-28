@@ -60,92 +60,119 @@ pub(super) fn show(
         picker.imports = picker.catalog.imports();
         picker.scanned = true;
     }
-    if fonts.missing || fonts.registry.failed {
-        kit::text(
-            frame,
-            t(Key::FontMissing),
-            type_scale::CAPTION,
-            palette().text_secondary,
-        );
-    }
-    let roles = fonts::roles();
-    for (index, (key, family)) in [
-        (Key::UiFont, frame.text_family()),
-        (Key::LyricsFont, roles.lyrics),
-        (Key::StageFont, roles.stage),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        frame.push_id(t(key));
-        let name = label(role(&mut prefs, index), picker, language);
-        row(frame, t(key), &name, false, |frame| {
-            let open = picker.open == Some(index);
+    kit::card(frame, |frame| {
+        frame.row().gap(space::SM).items_center().show(|frame| {
+            section_heading(frame, t(Key::Typography), t(Key::TypographyDesc));
             if kit::button_sm(
                 frame,
-                "choose",
-                if open {
-                    t(Key::Cancel)
-                } else {
-                    t(Key::FontChoose)
-                },
+                "reset-fonts",
+                t(Key::ResetToDefault),
                 None,
-                Tone::Filled,
+                Tone::Ghost,
             )
             .clicked
             {
-                picker.open = (!open).then_some(index);
-                picker.page = 0;
-                picker.query.set("");
-                picker.removing = None;
-                if !open {
-                    if !picker.scanned {
-                        picker.imports = picker.catalog.imports();
-                        picker.scanned = true;
-                    }
-                    if picker.installed.is_empty() && picker.loading.is_none() {
-                        let mut catalog = Catalog::new(app.fonts_dir());
-                        picker.loading = Some(std::thread::spawn(move || {
-                            let list = catalog.installed();
-                            (catalog, list)
-                        }));
-                    }
-                }
-                kit::mark_frame_dirty();
+                prefs = Typography::default();
+                picker.open = None;
             }
         });
-        let size = if index == 1 {
-            type_scale::TITLE * roles.scale / (f32::from(app.typography().interface_percent) / 100.)
-        } else {
-            type_scale::TITLE
-        };
-        frame
-            .text(t(Key::FontPreview))
-            .family(family)
-            .size(size)
-            .color(palette().text)
-            .ellipsis()
-            .show();
-        if picker.open == Some(index) {
-            choices_list(
-                picker, app, frame, icons, width, language, &mut prefs, index,
+        if fonts.missing || fonts.registry.failed {
+            kit::text(
+                frame,
+                t(Key::FontMissing),
+                type_scale::CAPTION,
+                palette().text_secondary,
             );
         }
-        frame.pop_id();
-    }
-    for (key, pct, step) in [
-        (Key::UiSize, &mut prefs.interface_percent, 5),
-        (Key::LyricsSize, &mut prefs.lyrics_percent, 10),
-    ] {
-        let values = [100 - 2 * step, 100 - step, 100, 100 + step, 100 + 2 * step];
-        let names = values.map(|n| format!("{n}%"));
-        let mut selected = values.iter().position(|n| n == pct).unwrap_or(2);
-        row(
-            frame,
-            t(key),
-            &format!("{pct}%"),
-            width < COMPACT_SETTINGS_WIDTH,
-            |frame| {
+        let roles = fonts::roles();
+        let lyrics_size = type_scale::TITLE * roles.scale
+            / (f32::from(app.typography().interface_percent) / 100.);
+        let p = palette();
+        frame
+            .column()
+            .gap(space::XS)
+            .padding(space::LG)
+            .cross(Align::Stretch)
+            .bg(p.surface_sunken)
+            .corner_radii(radius::MD)
+            .show(|frame| {
+                kit::text_clip(
+                    frame,
+                    t(Key::FontPreview),
+                    type_scale::CAPTION,
+                    p.text_secondary,
+                );
+                frame
+                    .text(t(Key::StagePreview))
+                    .family(roles.stage)
+                    .size(type_scale::DISPLAY)
+                    .color(p.text)
+                    .ellipsis()
+                    .show();
+                frame
+                    .text(t(Key::LyricsPreview))
+                    .family(roles.lyrics)
+                    .size(lyrics_size)
+                    .color(p.text)
+                    .ellipsis()
+                    .show();
+            });
+        for (index, key) in [Key::UiFont, Key::LyricsFont, Key::StageFont]
+            .into_iter()
+            .enumerate()
+        {
+            frame.push_id(t(key));
+            let name = label(role(&mut prefs, index), picker, language);
+            row(frame, t(key), &name, false, |frame| {
+                let open = picker.open == Some(index);
+                if kit::button_sm(
+                    frame,
+                    "choose",
+                    if open {
+                        t(Key::Cancel)
+                    } else {
+                        t(Key::FontChoose)
+                    },
+                    None,
+                    Tone::Filled,
+                )
+                .clicked
+                {
+                    picker.open = (!open).then_some(index);
+                    picker.page = 0;
+                    picker.query.set("");
+                    picker.removing = None;
+                    if !open {
+                        if !picker.scanned {
+                            picker.imports = picker.catalog.imports();
+                            picker.scanned = true;
+                        }
+                        if picker.installed.is_empty() && picker.loading.is_none() {
+                            let mut catalog = Catalog::new(app.fonts_dir());
+                            picker.loading = Some(std::thread::spawn(move || {
+                                let list = catalog.installed();
+                                (catalog, list)
+                            }));
+                        }
+                    }
+                    kit::mark_frame_dirty();
+                }
+            });
+            if picker.open == Some(index) {
+                choices_list(
+                    picker, app, frame, icons, width, language, &mut prefs, index,
+                );
+            }
+            frame.pop_id();
+        }
+        for (key, pct, step) in [
+            (Key::UiSize, &mut prefs.interface_percent, 5),
+            (Key::LyricsSize, &mut prefs.lyrics_percent, 10),
+        ] {
+            let values = [100 - 2 * step, 100 - step, 100, 100 + step, 100 + 2 * step];
+            let names = values.map(|n| format!("{n}%"));
+            let mut selected = values.iter().position(|n| n == pct).unwrap_or(2);
+            row(frame, t(key), "", width < COMPACT_SETTINGS_WIDTH, |frame| {
                 if kit::segmented(
                     frame,
                     t(key),
@@ -154,21 +181,9 @@ pub(super) fn show(
                 ) {
                     *pct = values[selected];
                 }
-            },
-        );
-    }
-    if kit::button_sm(
-        frame,
-        "reset-fonts",
-        t(Key::ResetToDefault),
-        None,
-        Tone::Filled,
-    )
-    .clicked
-    {
-        prefs = Typography::default();
-        picker.open = None;
-    }
+            });
+        }
+    });
     if &prefs != app.typography() {
         app.set_typography(prefs);
         kit::mark_frame_dirty();

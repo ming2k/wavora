@@ -1,23 +1,42 @@
 # How to Organize Music with Playlists
 
+## Add a track from its context menu
+
+Right-click the track and hover over **Add to playlist** or click it.
+Choose **New Playlist** to create a playlist containing that track, or
+click existing playlists to toggle membership. A check marks each playlist
+that contains the track. The menu stays open for further changes.
+
+Use Up and Down to move, Right to expand, Enter to choose and Left to
+return. Escape closes one level at a time. Click outside to close both.
+
+## Manage playlists
+
 1. Open **Playlists** in the top navigation to browse the cover grid.
 2. Select **New Playlist** and enter a name. You can add a short description
    and choose a PNG, JPEG or WebP cover. Press Enter or select **Create**.
    Press Escape to cancel.
-3. Select **Back to playlists** above the title to return to the collection.
-   Select a cover to open that playlist. The pencil opens **Edit description**.
+3. Select **‹ Playlists** at the upper left or press **Alt + Left** to return
+   to the grid. Select a cover or title to open that playlist.
+   Open **More playlist actions** (⋯) and choose **Edit description**.
    Clear the text and select **Save** to remove it.
-4. Select **Play** to start the playlist. **Current queue** means the playlist
-   is the playback source. Use the same button to pause and resume.
-   The plus adds the current track. A check means it is already in the playlist.
+4. Hover over a card with available tracks to slide out the record. Move
+   to the middle of the exposed vinyl to reveal **Play**, then click to
+   listen from the grid. The bars on the record
+   show which playlist is active. Hover over the bars to pause or resume,
+   or tab to the control and press Enter. Your queue position is preserved.
+   Inside the playlist, **Play all** starts playback. **Shuffle all** starts
+   a shuffled queue and sets the player to shuffle mode. **Current queue**
+   identifies the source.
+   In the detail view, the plus adds the current track. A check means it is already in the playlist.
    Double-click a row to play it. Right-click a row for **Move up**, **Move down**
    or **Remove from playlist**. These actions affect only that occurrence,
    even when the playlist includes the same track several times.
-5. Select **Change cover** in the detail view, choose an image and review the
-   square crop. Select **Save cover** to update the detail view and grid.
+5. Open **More playlist actions** (⋯), select **Change cover** and choose
+   an image. Review the square crop. Select **Save cover** to update the detail view and grid.
    Wavora saves a PNG copy and leaves the source image untouched.
-6. To delete a playlist, select the trash icon. Check the name in the dialog
-   and select **Delete playlist** or **Cancel**. Deleting a playlist leaves
+6. To delete a playlist, open **More playlist actions** (⋯) and select
+   **Delete playlist**. Check the name in the dialog and select **Delete playlist** or **Cancel**. Deleting a playlist leaves
    the audio files untouched.
 
 Custom covers live in `playlist-covers/<playlist-id>.png` beside the catalog.

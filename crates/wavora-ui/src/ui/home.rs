@@ -49,6 +49,7 @@ pub(super) fn home(
     height: f32,
     language: Language,
     galleries: Galleries<'_>,
+    scroll: &mut f32,
 ) {
     let content_width = (width - CONTENT_PAD * 2.0).max(1.0);
     if app.tracks().is_empty() {
@@ -127,6 +128,7 @@ pub(super) fn home(
     let mut action: Option<HomeAction> = None;
     let mut context_menu = None;
 
+    let restore = frame.scroll_offset("home-scroll").is_none();
     frame
         .scroll_area("home-scroll")
         .width(width)
@@ -331,6 +333,7 @@ pub(super) fn home(
                 });
         });
 
+    remember_scroll(frame, "home-scroll", scroll, restore);
     if let Some((shelf, track_id, rect)) = context_menu {
         app.open_home_menu(shelf, track_id, (rect.x, rect.y, rect.w, rect.h));
     }

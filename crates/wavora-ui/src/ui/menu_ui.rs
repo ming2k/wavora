@@ -2,23 +2,35 @@
 //! a one-shot request. Open and render the transient at the root, since
 //! Optics resolves IDs relative to the current container. Once open, let
 //! Optics own dismissal so Escape and outside clicks stay dismissed.
-use super::compose::{ContextItem, PLAYLIST_PICKER_ID, TRACK_MENU_ID, context_menu};
+use super::compose::TRACK_MENU_ID;
 use super::*;
+use optics_ui::patterns::MenuItem;
 use wavora_app::TrackMenuAction;
 
 pub(super) fn open_track_row_menu(app: &mut App, track_id: TrackId, anchor: Rect) {
     app.open_track_menu(track_id, (anchor.x, anchor.y, anchor.w, anchor.h));
 }
 
-/// Draws the track row menu when it is open, and applies the chosen action.
+/// Apply menu commands and return the track to seed a new playlist, if requested.
 pub(super) fn track_row_menu(
     app: &mut App,
     frame: &mut Frame,
     app_icons: &Icons,
     language: Language,
-) {
+) -> Option<TrackId> {
+    #[derive(Clone, Copy)]
+    enum Command {
+        Track(TrackMenuAction),
+        Playlists,
+        Create,
+        Toggle(PlaylistId),
+    }
+
     if app.take_track_menu_request() {
         kit::mark_animation_pending();
+        if frame.place_is_open(TRACK_MENU_ID) {
+            frame.place_close(TRACK_MENU_ID);
+        }
         frame.place_open(TRACK_MENU_ID);
     }
     if !frame.place_is_open(TRACK_MENU_ID) {
@@ -29,128 +41,113 @@ pub(super) fn track_row_menu(
             kit::mark_animation_pending();
         }
         app.close_track_menu();
-        return;
+        return None;
     }
     let Some(menu) = app.track_menu() else {
         // The transient outlived the app's record of it (a view change that
         // cleared the target). Close the orphan rather than painting a popup
         // with no track behind it.
         frame.place_close(TRACK_MENU_ID);
-        return;
+        return None;
     };
 
-    let mut items = Vec::new();
-    if let Some(favorite) = app.track_menu_favorite() {
-        items.push(
-            ContextItem::action(text(language, Key::Play), TrackMenuAction::Play)
-                .icon(app_icons.get(Glyph::Play)),
+    let mut rows = Vec::new();
+    let mut commands = Vec::new();
+    let item = |key, glyph| MenuItem::new(text(language, key)).icon(app_icons.get(glyph));
+    let mut push = |row, command| {
+        rows.push(row);
+        commands.push(command);
+        rows.len() - 1
+    };
+    let branch = app.track_menu_favorite().map(|favorite| {
+        push(
+            item(Key::Play, Glyph::Play),
+            Command::Track(TrackMenuAction::Play),
         );
         let label = if favorite {
             Key::RemoveFromFavorites
         } else {
             Key::AddToFavorites
         };
-        let mut heart = ContextItem::action(text(language, label), TrackMenuAction::ToggleFavorite)
-            .icon(app_icons.pick(Glyph::Heart, !favorite));
+        let mut heart =
+            MenuItem::new(text(language, label)).icon(app_icons.pick(Glyph::Heart, !favorite));
         if app
             .current_track()
             .is_some_and(|track| track.id == menu.track_id)
         {
-            heart = heart.shortcut("F".to_owned());
+            heart = heart.shortcut("F");
         }
-        items.push(heart);
-        items.push(
-            ContextItem::action(
-                text(language, Key::AddToPlaylist),
-                TrackMenuAction::AddToPlaylist,
-            )
-            .icon(app_icons.get(Glyph::PlaylistPlus))
-            .disabled(!app.track_menu_can_add_to_playlist()),
+        push(heart, Command::Track(TrackMenuAction::ToggleFavorite));
+        let branch = push(
+            item(Key::AddToPlaylist, Glyph::PlaylistPlus),
+            Command::Playlists,
         );
-        items.push(
-            ContextItem::action(text(language, Key::CopyPath), TrackMenuAction::CopyPath)
-                .icon(app_icons.get(Glyph::Copy)),
+        push(
+            item(Key::CopyPath, Glyph::Copy),
+            Command::Track(TrackMenuAction::CopyPath),
         );
-    }
+        branch
+    });
     if let Some(row) = app.track_menu_playlist_row() {
-        items.push(
-            ContextItem::action(text(language, Key::MoveUp), TrackMenuAction::MoveUp)
-                .icon(app_icons.get(Glyph::ArrowUp))
-                .disabled(row == 0),
+        push(
+            item(Key::MoveUp, Glyph::ArrowUp).disabled(row == 0),
+            Command::Track(TrackMenuAction::MoveUp),
         );
-        items.push(
-            ContextItem::action(text(language, Key::MoveDown), TrackMenuAction::MoveDown)
-                .icon(app_icons.get(Glyph::ArrowDown))
+        push(
+            item(Key::MoveDown, Glyph::ArrowDown)
                 .disabled(row + 1 >= app.selected_playlist_tracks().len()),
+            Command::Track(TrackMenuAction::MoveDown),
         );
-        items.push(
-            ContextItem::action(
-                text(language, Key::RemoveFromPlaylist),
-                TrackMenuAction::RemoveFromPlaylist,
-            )
-            .icon(app_icons.get(Glyph::X)),
+        push(
+            item(Key::RemoveFromPlaylist, Glyph::X),
+            Command::Track(TrackMenuAction::RemoveFromPlaylist),
         );
     }
-    if items.is_empty() {
+    let roots = rows.len();
+    if let Some(branch) = branch {
+        let choices = app.playlist_choices(menu.track_id);
+        rows[branch].children = roots..roots + 1 + choices.len();
+        rows.push(item(Key::DefaultPlaylistName, Glyph::Plus));
+        commands.push(Command::Create);
+        for (list, checked) in choices {
+            let icon = if checked {
+                Glyph::Check
+            } else {
+                Glyph::Playlist
+            };
+            rows.push(
+                MenuItem::new(list.name.as_str())
+                    .icon(app_icons.get(icon))
+                    .checked(checked)
+                    .keep_open(true),
+            );
+            commands.push(Command::Toggle(list.id));
+        }
+    }
+    if rows.is_empty() {
         frame.place_close(TRACK_MENU_ID);
         kit::mark_animation_pending();
         app.close_track_menu();
-        return;
+        return None;
     }
-
-    let anchor = Rect {
-        x: menu.anchor.0,
-        y: menu.anchor.1,
-        w: menu.anchor.2,
-        h: menu.anchor.3,
-    };
-    if let Some(action) = context_menu(frame, TRACK_MENU_ID, anchor, &items) {
-        app.apply_track_menu_action(action);
-        kit::mark_animation_pending();
-        if action == TrackMenuAction::AddToPlaylist && app.playlist_picker().is_some() {
-            frame.place_open(PLAYLIST_PICKER_ID);
+    let (x, y, w, h) = menu.anchor;
+    let chosen = compose::popup_menu(frame, TRACK_MENU_ID, Rect { x, y, w, h }, &rows, roots)?;
+    kit::mark_animation_pending();
+    match commands[chosen] {
+        Command::Track(action) => app.apply_track_menu_action(action),
+        Command::Toggle(id) => {
+            app.toggle_track_in_playlist(id, menu.track_id);
         }
+        Command::Create => {
+            app.close_track_menu();
+            return Some(menu.track_id);
+        }
+        Command::Playlists => unreachable!("Optics only activates leaves"),
     }
+    None
 }
 
-/// Draws the track-row "add to playlist" picker when open.
-pub(super) fn track_playlist_picker(
-    app: &mut App,
-    frame: &mut Frame,
-    app_icons: &Icons,
-    language: Language,
-) {
-    if !frame.place_is_open(PLAYLIST_PICKER_ID) {
-        if app.playlist_picker().is_some() {
-            kit::mark_animation_pending();
-        }
-        app.close_playlist_picker();
-        return;
-    }
-    let Some(picker) = app.playlist_picker() else {
-        frame.place_close(PLAYLIST_PICKER_ID);
-        return;
-    };
-    let anchor = Rect {
-        x: picker.anchor.0,
-        y: picker.anchor.1,
-        w: picker.anchor.2,
-        h: picker.anchor.3,
-    };
-    playlist_picker_popup(
-        app,
-        frame,
-        app_icons,
-        PLAYLIST_PICKER_ID,
-        anchor,
-        Align::Start,
-        picker.track_id,
-        language,
-    );
-}
-
-/// Shared scrollable playlist-selection popover used by both the player bar
-/// and track row context menus.
+/// Scrollable playlist-selection popover for the player bar.
 ///
 /// Stays open across clicks so the user can continuously add/remove a track
 /// across multiple playlists; closes on outside click, Escape, or trigger toggle.
@@ -172,14 +169,9 @@ pub(super) fn playlist_picker_popup(
 
     let p = palette();
     let title = text(language, Key::AddToPlaylist);
-    let memberships = app.playlists_containing_track(track_id).clone();
-    let playlists: Vec<(PlaylistId, String, bool)> = app
-        .playlists()
-        .iter()
-        .map(|playlist| {
-            let included = memberships.contains(&playlist.id);
-            (playlist.id, playlist.name.clone(), included)
-        })
+    let playlists: Vec<_> = app
+        .playlist_choices(track_id)
+        .map(|(list, included)| (list.id, list.name.as_str(), included))
         .collect();
 
     let count = playlists.len();
@@ -276,13 +268,13 @@ pub(super) fn playlist_picker_popup(
                             .gap(ROW_GAP)
                             .cross(Align::Stretch)
                             .show(|frame| {
-                                for (playlist_id, name, included) in &playlists {
+                                for &(playlist_id, name, included) in &playlists {
                                     let row_id = format!("{overlay_id}-item-{playlist_id}");
                                     let motion = frame.motion(&row_id);
                                     let bg = Color::TRANSPARENT
                                         .lerp(p.hover, motion.hover_t)
                                         .lerp(p.pressed, motion.active_t);
-                                    let icon_color = if *included {
+                                    let icon_color = if included {
                                         p.accent_ink
                                     } else {
                                         p.text_secondary.lerp(p.text, motion.hover_t)
@@ -313,7 +305,7 @@ pub(super) fn playlist_picker_popup(
                                                     .ellipsis()
                                                     .show();
                                             });
-                                            if *included {
+                                            if included {
                                                 kit::glyph(
                                                     frame,
                                                     check_icon,
@@ -325,7 +317,7 @@ pub(super) fn playlist_picker_popup(
                                             }
                                         });
                                     if response.clicked {
-                                        toggled = Some(*playlist_id);
+                                        toggled = Some(playlist_id);
                                     }
                                 }
                             });

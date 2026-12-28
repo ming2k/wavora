@@ -1308,8 +1308,8 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "optics-app"
-version = "0.0.132"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.132#efad4fe47d78116f10c5eb5a209950cc79e96454"
+version = "0.0.134"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
 dependencies = [
  "optics-app-sys",
  "optics-build",
@@ -1320,8 +1320,8 @@ dependencies = [
 
 [[package]]
 name = "optics-app-sys"
-version = "0.0.132"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.132#efad4fe47d78116f10c5eb5a209950cc79e96454"
+version = "0.0.134"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -1331,8 +1331,8 @@ dependencies = [
 
 [[package]]
 name = "optics-build"
-version = "0.0.132"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.132#efad4fe47d78116f10c5eb5a209950cc79e96454"
+version = "0.0.134"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
 dependencies = [
  "bindgen",
  "pkg-config",
@@ -1340,8 +1340,8 @@ dependencies = [
 
 [[package]]
 name = "optics-gfx"
-version = "0.0.132"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.132#efad4fe47d78116f10c5eb5a209950cc79e96454"
+version = "0.0.134"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -1349,16 +1349,16 @@ dependencies = [
 
 [[package]]
 name = "optics-gfx-sys"
-version = "0.0.132"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.132#efad4fe47d78116f10c5eb5a209950cc79e96454"
+version = "0.0.134"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
 dependencies = [
  "optics-build",
 ]
 
 [[package]]
 name = "optics-ui"
-version = "0.0.132"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.132#efad4fe47d78116f10c5eb5a209950cc79e96454"
+version = "0.0.134"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
 dependencies = [
  "optics-build",
  "optics-gfx",
@@ -1367,8 +1367,8 @@ dependencies = [
 
 [[package]]
 name = "optics-ui-sys"
-version = "0.0.132"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.132#efad4fe47d78116f10c5eb5a209950cc79e96454"
+version = "0.0.134"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -1376,8 +1376,8 @@ dependencies = [
 
 [[package]]
 name = "optics-window"
-version = "0.0.132"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.132#efad4fe47d78116f10c5eb5a209950cc79e96454"
+version = "0.0.134"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
 dependencies = [
  "optics-build",
  "optics-window-sys",
@@ -1385,8 +1385,8 @@ dependencies = [
 
 [[package]]
 name = "optics-window-sys"
-version = "0.0.132"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.132#efad4fe47d78116f10c5eb5a209950cc79e96454"
+version = "0.0.134"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -2463,7 +2463,7 @@ dependencies = [
 
 [[package]]
 name = "wavora"
-version = "0.0.28"
+version = "0.0.29"
 dependencies = [
  "optics-app",
  "optics-build",
@@ -2480,9 +2480,10 @@ dependencies = [
 
 [[package]]
 name = "wavora-app"
-version = "0.0.28"
+version = "0.0.29"
 dependencies = [
  "directories",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -2497,11 +2498,11 @@ dependencies = [
 
 [[package]]
 name = "wavora-audio-analysis"
-version = "0.0.28"
+version = "0.0.29"
 
 [[package]]
 name = "wavora-domain"
-version = "0.0.28"
+version = "0.0.29"
 dependencies = [
  "serde",
  "uuid",
@@ -2509,7 +2510,7 @@ dependencies = [
 
 [[package]]
 name = "wavora-fonts"
-version = "0.0.28"
+version = "0.0.29"
 dependencies = [
  "blake3",
  "fontdb",
@@ -2520,16 +2521,17 @@ dependencies = [
 
 [[package]]
 name = "wavora-i18n"
-version = "0.0.28"
+version = "0.0.29"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "wavora-library"
-version = "0.0.28"
+version = "0.0.29"
 dependencies = [
  "rusqlite",
+ "serde_json",
  "tempfile",
  "thiserror",
  "uuid",
@@ -2539,7 +2541,7 @@ dependencies = [
 
 [[package]]
 name = "wavora-media"
-version = "0.0.28"
+version = "0.0.29"
 dependencies = [
  "blake3",
  "crossbeam-channel",
@@ -2552,6 +2554,7 @@ dependencies = [
  "quick-xml",
  "realfft",
  "rusty-chromaprint",
+ "serde",
  "serde_json",
  "symphonia",
  "symphonia-adapter-libopus",
@@ -2564,7 +2567,7 @@ dependencies = [
 
 [[package]]
 name = "wavora-ui"
-version = "0.0.28"
+version = "0.0.29"
 dependencies = [
  "async-channel",
  "crossbeam-channel",
@@ -2592,7 +2595,7 @@ dependencies = [
 
 [[package]]
 name = "wavora-visuals"
-version = "0.0.28"
+version = "0.0.29"
 dependencies = [
  "blake3",
  "cosmic-text",

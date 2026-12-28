@@ -25,7 +25,7 @@ Run `uname -m` and choose the matching Linux archive (`x86_64` or `aarch64`) fro
 ./bin/wavora ~/Music
 ```
 
-Wavora includes Noto Sans SC and Cormorant Garamond. In Settings → System →
+Wavora includes Noto Sans SC and Cormorant Garamond. In Settings → Interface →
 Typography, choose installed fonts or import a TTF, OTF or TTC file. Other
 scripts and emoji may require system fonts.
 See the [runtime requirements](docs/how-to/build-and-run.md#install-a-release-tarball).

@@ -441,6 +441,16 @@ impl PlaybackQueue {
         queue
     }
 
+    /// Include every occurrence in the first draw, even the first row.
+    #[must_use]
+    pub fn shuffled_playlist(items: Vec<(i64, TrackId)>) -> Self {
+        let mut queue = Self::from_playlist(items, 0);
+        queue.cursor = None;
+        queue.reset_shuffle_cycle();
+        queue.next(PlaybackMode::Shuffle);
+        queue
+    }
+
     /// Reconciles a playlist edit by occurrence, including the shuffle history.
     pub fn replace_playlist(&mut self, items: Vec<(i64, TrackId)>) -> bool {
         let (ids, tracks): (Vec<_>, Vec<_>) = items.into_iter().unzip();
@@ -743,7 +753,7 @@ impl PlaybackQueue {
 }
 
 /// Untimed lyrics never enter the playback timeline.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum LyricsContent {
     Plain(String),
     Timed(Box<LyricsDocument>),
@@ -1021,7 +1031,143 @@ impl std::fmt::Display for LyricsValidationError {
 
 impl std::error::Error for LyricsValidationError {}
 
+/// Offset-adjusted animation span and exclusive active interval for one cue.
+#[derive(Debug, Clone, Copy)]
+pub struct LyricTiming {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub active_until_ms: u64,
+}
+
+/// Immutable lookup tables for repeated queries, including backward seeks.
+/// Tracks remain independent so a backing vocal can end before a lead line.
+#[derive(Default)]
+pub struct LyricIndex {
+    timings: Vec<LyricTiming>,
+    ends: Vec<(u64, usize)>,
+    tracks: Vec<(bool, Vec<usize>)>,
+}
+
+impl LyricIndex {
+    #[must_use]
+    pub fn new(doc: &LyricsDocument) -> Self {
+        let timings = doc.cue_timings();
+        let mut ends: Vec<_> = timings
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.end_ms, i))
+            .collect();
+        ends.sort_unstable();
+        let mut by_track = HashMap::<&str, Vec<usize>>::new();
+        for (i, cue) in doc.cues.iter().enumerate() {
+            by_track.entry(&cue.track_id).or_default().push(i);
+        }
+        let tracks = by_track
+            .into_iter()
+            .map(|(id, indices)| {
+                let main = doc
+                    .tracks
+                    .iter()
+                    .any(|track| track.id == id && track.role == "main");
+                (main, indices)
+            })
+            .collect();
+        Self {
+            timings,
+            ends,
+            tracks,
+        }
+    }
+
+    #[must_use]
+    pub fn timings(&self) -> &[LyricTiming] {
+        &self.timings
+    }
+
+    // The tuple sorts lead vocals first, then by document order.
+    fn active(&self, pos: u64) -> impl Iterator<Item = (bool, usize)> + '_ {
+        self.tracks.iter().filter_map(move |(main, indices)| {
+            let cutoff = indices.partition_point(|&i| self.timings[i].start_ms <= pos);
+            let i = indices[cutoff.checked_sub(1)?];
+            (pos < self.timings[i].active_until_ms).then_some((!*main, i))
+        })
+    }
+
+    #[must_use]
+    pub fn active_cue_indices(&self, pos: u64) -> Vec<usize> {
+        let mut active: Vec<_> = self.active(pos).map(|(_, i)| i).collect();
+        active.sort_unstable();
+        active
+    }
+
+    // An end cannot precede its start. Sorting (end, index) also resolves
+    // simultaneous endings in favor of the later document index.
+    fn last_end(&self, pos: u64) -> Option<(u64, usize)> {
+        let count = self.ends.partition_point(|&(end, _)| end <= pos);
+        Some(self.ends[count.checked_sub(1)?])
+    }
+
+    #[must_use]
+    pub fn transitioning(&self, pos: u64, attack: u64, release: u64) -> bool {
+        let started = self.timings.partition_point(|span| span.start_ms <= pos);
+        (started > 0 && pos - self.timings[started - 1].start_ms < attack)
+            || self
+                .last_end(pos)
+                .is_some_and(|(end, _)| pos - end < release)
+    }
+
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn window(&self, pos: u64) -> Option<LyricWindow> {
+        if self.timings.is_empty() {
+            return None;
+        }
+        let current = self.active(pos).min().map(|(_, i)| i);
+        let prev = self.last_end(pos).map(|(_, i)| i);
+        let cutoff = self.timings.partition_point(|span| span.start_ms <= pos);
+        let next = (cutoff < self.timings.len()).then_some(cutoff);
+        let (current_progress, current_age_sec) = current.map_or((0., 0.), |i| {
+            let span = self.timings[i];
+            let elapsed = (pos - span.start_ms) as f32;
+            (
+                elapsed / (span.end_ms - span.start_ms) as f32,
+                elapsed * 0.001,
+            )
+        });
+        Some(LyricWindow {
+            prev,
+            current,
+            next,
+            current_progress,
+            current_age_sec,
+            prev_age_sec: prev.map_or(0., |i| (pos - self.timings[i].end_ms) as f32 * 0.001),
+            next_eta_sec: next.map_or(0., |i| (self.timings[i].start_ms - pos) as f32 * 0.001),
+        })
+    }
+}
+
 impl LyricsDocument {
+    /// Resolve all spans in one reverse pass, even for interleaved tracks.
+    #[must_use]
+    pub fn cue_timings(&self) -> Vec<LyricTiming> {
+        let mut next = HashMap::new();
+        let mut spans = Vec::with_capacity(self.cues.len());
+        for cue in self.cues.iter().rev() {
+            let start_ms = cue.start_ms.saturating_add_signed(self.offset_ms);
+            let following = next.insert(cue.track_id.as_str(), start_ms);
+            let end_ms = self.resolve_end(cue, start_ms, following);
+            // Explicit ends may overlap, but only the latest cue on a track is active.
+            let active_until_ms = following.map_or(end_ms, |time| time.min(end_ms));
+            spans.push(LyricTiming {
+                start_ms,
+                end_ms,
+                active_until_ms,
+            });
+        }
+        spans.reverse();
+        spans
+    }
+
     /// Validates the v1 format, identifiers, feature negotiation, and timelines.
     ///
     /// # Errors
@@ -1116,6 +1262,10 @@ impl LyricsDocument {
         let next_same_track_start = (index + 1..self.cues.len())
             .find(|&next| self.cues[next].track_id == cue.track_id)
             .and_then(|next| self.effective_cue_start_ms(next));
+        Some(self.resolve_end(cue, start, next_same_track_start))
+    }
+
+    fn resolve_end(&self, cue: &LyricCue, start: u64, next_same_track_start: Option<u64>) -> u64 {
         let end = cue
             .end_ms
             .map(|end| end.saturating_add_signed(self.offset_ms))
@@ -1130,7 +1280,7 @@ impl LyricsDocument {
             })
             .or(next_same_track_start)
             .unwrap_or_else(|| start.saturating_add(Self::DEFAULT_CUE_FALLBACK_DURATION_MS));
-        Some(end.max(start))
+        end.max(start)
     }
 
     /// Returns one active cue per track in stable document order.
@@ -1159,75 +1309,11 @@ impl LyricsDocument {
         active
     }
 
-    /// Resolves the authoritative 3-slot lyric window (`prev`, `current`, `next`)
-    /// and offset-aligned progress/age timings at `position_ms` (ADR-0013 `INV-SYNC-01`).
+    /// Resolve a single offset-adjusted three-slot window (ADR-0013).
+    /// Repeated queries should retain a [`LyricIndex`] per document generation.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)]
     pub fn resolve_lyric_window(&self, position_ms: u64) -> Option<LyricWindow> {
-        if self.cues.is_empty() {
-            return None;
-        }
-        let active = self.active_cue_indices(position_ms);
-        let current = active
-            .iter()
-            .copied()
-            .find(|&idx| {
-                let track_id = self.cues[idx].track_id.as_str();
-                self.tracks
-                    .iter()
-                    .find(|t| t.id == track_id)
-                    .is_some_and(|t| t.role == "main")
-            })
-            .or_else(|| active.first().copied());
-        let cutoff = self.cues.partition_point(|cue| {
-            cue.start_ms.saturating_add_signed(self.offset_ms) <= position_ms
-        });
-        // `prev` is the most recently *ended* cue at or before `position_ms`
-        // (excluding `current`), breaking ties by latest effective end time
-        // and then document index. This guarantees overlapping multi-track cues
-        // (e.g. a short backing vocal finishing inside a longer lead line)
-        // never hijack `prev` once the lead line finishes.
-        let prev = (0..cutoff)
-            .filter(|&i| Some(i) != current)
-            .filter_map(|i| {
-                let end = self.effective_cue_end_ms(i)?;
-                (end <= position_ms).then_some((end, i))
-            })
-            .max()
-            .map(|(_, i)| i);
-        // `next` is strictly the first upcoming cue whose effective start is
-        // after `position_ms` (never an already-ended or already-active cue).
-        let next = (cutoff < self.cues.len()).then_some(cutoff);
-
-        let (current_progress, current_age_sec) = if let Some(ci) = current {
-            let start = self.effective_cue_start_ms(ci).unwrap_or(0);
-            let end = self.effective_cue_end_ms(ci).unwrap_or(start);
-            let span = end.saturating_sub(start).max(1) as f32;
-            let elapsed = position_ms.saturating_sub(start) as f32;
-            ((elapsed / span).clamp(0.0, 1.0), elapsed * 0.001)
-        } else {
-            (0.0, 0.0)
-        };
-
-        let prev_age_sec = prev.map_or(0.0, |pi| {
-            let end = self.effective_cue_end_ms(pi).unwrap_or(0);
-            (position_ms.saturating_sub(end) as f32) * 0.001
-        });
-
-        let next_eta_sec = next.map_or(0.0, |ni| {
-            let start = self.effective_cue_start_ms(ni).unwrap_or(position_ms);
-            (start.saturating_sub(position_ms) as f32) * 0.001
-        });
-
-        Some(LyricWindow {
-            prev,
-            current,
-            next,
-            current_progress,
-            current_age_sec,
-            prev_age_sec,
-            next_eta_sec,
-        })
+        LyricIndex::new(self).window(position_ms)
     }
 }
 
@@ -1861,6 +1947,20 @@ mod tests {
     }
 
     #[test]
+    fn shuffled_playlist_visits_every_occurrence_before_repeating() {
+        let track = TrackId::new();
+        let mut queue = PlaybackQueue::shuffled_playlist(vec![(1, track), (2, track), (3, track)]);
+        let mut seen = vec![queue.current_playlist_entry().unwrap()];
+        for _ in 0..2 {
+            assert_eq!(queue.next(PlaybackMode::Shuffle), Some(track));
+            seen.push(queue.current_playlist_entry().unwrap());
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, [1, 2, 3]);
+        assert_eq!(PlaybackQueue::shuffled_playlist(vec![]).current(), None);
+    }
+
+    #[test]
     fn playlist_reorder_preserves_shuffle_history_for_identical_songs() {
         let track = TrackId::new();
         let mut queue = PlaybackQueue::from_playlist(vec![(1, track), (2, track)], 0);
@@ -2055,6 +2155,43 @@ mod tests {
         let mut same_track_overlap = lyrics.clone();
         same_track_overlap.cues[1].track_id = "main".to_owned();
         assert!(same_track_overlap.validate().is_err());
+
+        for doc in [&lyrics, &same_track_overlap] {
+            let index_table = LyricIndex::new(doc);
+            let timings = doc.cue_timings();
+            for (index, span) in timings.iter().enumerate() {
+                assert_eq!(Some(span.end_ms), doc.effective_cue_end_ms(index));
+                for pos in [
+                    span.start_ms - 1,
+                    span.start_ms,
+                    span.end_ms - 1,
+                    span.end_ms,
+                ] {
+                    let active: Vec<_> = timings
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, t)| {
+                            (t.start_ms..t.active_until_ms).contains(&pos).then_some(i)
+                        })
+                        .collect();
+                    assert_eq!(active, doc.active_cue_indices(pos));
+                    assert_eq!(index_table.active_cue_indices(pos), active);
+                    let window = index_table.window(pos).unwrap();
+                    let prev = (0..doc.cues.len())
+                        .filter_map(|i| {
+                            let end = doc.effective_cue_end_ms(i)?;
+                            (end <= pos).then_some((end, i))
+                        })
+                        .max()
+                        .map(|(_, i)| i);
+                    assert_eq!(window.prev, prev);
+                    assert_eq!(
+                        window.next,
+                        (0..doc.cues.len()).find(|&i| doc.effective_cue_start_ms(i).unwrap() > pos)
+                    );
+                }
+            }
+        }
 
         let mut fingerprint_bound = lyrics;
         fingerprint_bound

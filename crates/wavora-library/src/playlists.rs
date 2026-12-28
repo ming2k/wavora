@@ -96,7 +96,20 @@ impl Catalog {
         name: &str,
         description: &str,
     ) -> Result<Playlist, CatalogError> {
-        self.insert_playlist(PlaylistId::new(), name, &[], description.trim())
+        self.create_described_playlist_with_tracks(name, description, &[])
+    }
+
+    /// Creates a manual playlist, description and initial entries in one transaction.
+    ///
+    /// # Errors
+    /// Rejects blank names, unavailable tracks and database failures.
+    pub fn create_described_playlist_with_tracks(
+        &mut self,
+        name: &str,
+        description: &str,
+        tracks: &[TrackId],
+    ) -> Result<Playlist, CatalogError> {
+        self.insert_playlist(PlaylistId::new(), name, tracks, description.trim())
     }
 
     fn insert_playlist(

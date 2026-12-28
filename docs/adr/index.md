@@ -30,3 +30,5 @@ authoring and lifecycle management follow the
 | **[0017](0017-playback-pipeline.md)** | Playback, queue transitions and presentation timing | Accepted | media, app, catalog, UI | Queue owns selection. Output owns timing. Background work cannot block PCM delivery. | 2026-12-24 |
 | **[0018](0018-typography.md)** | Offline typography and user font selection | Accepted | fonts, app, UI, visuals | Share face identity and role resolution across native and shader text. Keep renderer handles local. | 2026-12-28 |
 | **[0019](0019-mpris.md)** | Linux desktop playback control over MPRIS | Accepted | domain, media, app, UI | The GUI owns the session bus service. App owns playback and the queue. | 2026-12-28 |
+| **[0020](0020-versioned-indexes.md)** | Per-track index versions and rebuildable lyrics | Accepted | catalog, media, app | Refresh stale projections independently and store validated lyrics outside the durable catalog. | 2026-12-28 |
+| **[0021](0021-track-menu-playlists.md)** | Playlist membership in the track menu | Proposed | UI, app, catalog | Keep one track target across membership edits and create a seeded playlist atomically. | 2026-12-28 |

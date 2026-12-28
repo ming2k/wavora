@@ -13,6 +13,7 @@ description = "Media discovery, decoding, playback, and PCM analysis for Wavora"
 test-audio = []
 
 [dependencies]
+serde.workspace = true
 blake3.workspace = true
 crossbeam-channel.workspace = true
 gstreamer = "0.25.2"

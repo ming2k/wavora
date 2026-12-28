@@ -25,7 +25,7 @@ Wavora 是一款面向 **Linux** 的纯本地音乐播放器，原生支持 **Wa
 ./bin/wavora ~/Music
 ```
 
-Wavora 内置 Noto Sans SC 和 Cormorant Garamond。在「设置 → 系统 → 字体与排版」中，可选择系统字体或导入 TTF、OTF、TTC 文件。部分文字和表情符号仍需系统字体支持。
+Wavora 内置 Noto Sans SC 和 Cormorant Garamond。在「设置 → 界面 → 字体与排版」中，可选择系统字体或导入 TTF、OTF、TTC 文件。部分文字和表情符号仍需系统字体支持。
 其他依赖见[运行环境要求](docs/how-to/build-and-run.md#install-a-release-tarball)。
 
 [使用文档](docs/index.md) · [项目治理](docs/governance.md)

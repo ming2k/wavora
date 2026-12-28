@@ -48,10 +48,10 @@ pub enum SoundKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsCategory {
     #[default]
-    Vfx,
-    Sfx,
+    Interface,
     Library,
-    System,
+    Sfx,
+    Vfx,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -221,11 +221,12 @@ pub struct App {
     persistence_store: PersistenceStore,
     catalog: Catalog,
     playlists: Vec<Playlist>,
-    playlist_previews: HashMap<PlaylistId, Vec<String>>,
+    playlist_previews: HashMap<PlaylistId, PlaylistPreview>,
     playlist_detail: Option<playlists::PlaylistDetail>,
     scanner: LibraryScanner,
     audio: AudioController,
     playback_io: playback_io::PlaybackIo,
+    lyrics_index: lyrics_index::LyricsIndex,
     diagnostics: Option<wavora_media::PlaybackDiagnostics>,
     continuation: Option<(u64, TrackId)>,
     persistence_saver: crate::persistence::PersistenceSaver,
@@ -276,7 +277,7 @@ pub struct App {
     derived: DerivedCaches,
     daily_mix: DailyMixCache,
     albums: albums::AlbumShelf,
-    selected_album: Option<String>,
+    selected_album: Option<(String, View)>,
     loaded_uri: Option<String>,
     autoplay_uri: Option<String>,
     dirty_persistence: bool,
@@ -325,8 +326,6 @@ pub struct App {
     track_menu: Option<TrackMenuTarget>,
     track_menu_requested: bool,
     table_press: menu::TablePress,
-    /// The track whose "add to playlist" picker popover is open, or `None`.
-    playlist_picker: Option<TrackMenuTarget>,
     /// Cached user-playlist memberships for the last inspected track so the
     /// playlist picker renders checkmarks without querying SQLite every frame.
     playlist_memberships: Option<(TrackId, HashSet<PlaylistId>)>,
@@ -340,6 +339,28 @@ pub struct App {
 }
 
 impl App {
+    #[must_use]
+    pub fn back_target(&self) -> Option<View> {
+        match self.view {
+            View::Recent => Some(View::Home),
+            View::Albums => self.selected_album.as_ref().map(|(_, origin)| *origin),
+            View::Playlists if self.playlist_detail_open() => Some(View::Playlists),
+            _ => None,
+        }
+    }
+
+    pub fn go_back(&mut self) {
+        let Some(target) = self.back_target() else {
+            return;
+        };
+        match self.view {
+            View::Albums => self.close_album(),
+            View::Playlists => self.close_playlist_detail(),
+            _ => {}
+        }
+        self.view = target;
+    }
+
     pub fn set_animation_callback(&mut self, callback: fn()) {
         self.animation_callback = Some(callback);
     }
@@ -716,6 +737,10 @@ mod page;
 mod persist;
 mod playback;
 pub use playback::TransportClock;
+mod lyrics_index;
+#[cfg(test)]
+mod lyrics_upgrade_tests;
+pub use lyrics_index::LyricsRebuild;
 mod playback_io;
 mod playlists;
 mod queue;

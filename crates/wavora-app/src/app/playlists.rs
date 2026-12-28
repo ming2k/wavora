@@ -11,6 +11,7 @@ pub(super) struct PlaylistDetail {
     description: String,
     entries: Vec<PlaylistEntry>,
     tracks: Vec<Track>,
+    duration_ms: u64,
     selected_row: Option<usize>,
 }
 
@@ -31,6 +32,9 @@ impl PlaylistDetail {
             id,
             description,
             entries,
+            duration_ms: tracks
+                .iter()
+                .fold(0_u64, |sum, track| sum.saturating_add(track.duration_ms)),
             tracks,
             selected_row,
         })
@@ -49,7 +53,16 @@ impl App {
 
     #[must_use]
     pub fn playlist_cover_candidates(&self, id: PlaylistId) -> &[String] {
-        self.playlist_previews.get(&id).map_or(&[], Vec::as_slice)
+        self.playlist_previews
+            .get(&id)
+            .map_or(&[], |preview| preview.covers.as_slice())
+    }
+
+    #[must_use]
+    pub fn playlist_has_available_tracks(&self, id: PlaylistId) -> bool {
+        self.playlist_previews
+            .get(&id)
+            .is_some_and(|preview| preview.has_available_tracks)
     }
 
     // Sample the version before reading so a concurrent commit is retried
@@ -104,6 +117,13 @@ impl App {
     }
 
     #[must_use]
+    pub fn selected_playlist_duration_ms(&self) -> u64 {
+        self.playlist_detail
+            .as_ref()
+            .map_or(0, |detail| detail.duration_ms)
+    }
+
+    #[must_use]
     pub fn selected_playlist_tracks(&self) -> &[Track] {
         self.playlist_detail
             .as_ref()
@@ -130,16 +150,56 @@ impl App {
     }
 
     pub fn create_described_playlist(&mut self, name: &str, description: &str) -> bool {
-        match self.catalog.create_described_playlist(name, description) {
+        self.create_manual_playlist(name, description, None)
+    }
+
+    /// Seed a new playlist without navigating away from the source row.
+    pub fn create_playlist_for_track(
+        &mut self,
+        name: &str,
+        description: &str,
+        track: TrackId,
+    ) -> bool {
+        self.create_manual_playlist(name, description, Some(track))
+    }
+
+    fn create_manual_playlist(
+        &mut self,
+        name: &str,
+        description: &str,
+        track: Option<TrackId>,
+    ) -> bool {
+        match self.catalog.create_described_playlist_with_tracks(
+            name,
+            description,
+            track.as_slice(),
+        ) {
             Ok(playlist) => {
-                self.playlist_detail = Some(PlaylistDetail {
-                    id: playlist.id,
-                    description: description.trim().to_owned(),
-                    entries: Vec::new(),
-                    tracks: Vec::new(),
-                    selected_row: None,
-                });
+                let id = playlist.id;
+                if track.is_none() {
+                    self.playlist_detail = Some(PlaylistDetail {
+                        id: playlist.id,
+                        description: description.trim().to_owned(),
+                        entries: Vec::new(),
+                        tracks: Vec::new(),
+                        duration_ms: 0,
+                        selected_row: None,
+                    });
+                } else {
+                    self.playlist_memberships = None;
+                    self.set_toast(
+                        format!(
+                            "{} · {}",
+                            text(self.language, Key::AddedToPlaylist),
+                            playlist.name
+                        ),
+                        false,
+                    );
+                }
                 self.playlists.push(playlist);
+                if track.is_some() {
+                    self.refresh_playlist_preview(id);
+                }
                 self.playlists
                     .sort_by_key(|playlist| playlist.name.to_lowercase());
                 true
@@ -296,6 +356,23 @@ impl App {
             .1
     }
 
+    /// Borrow names and checked states together without copying the membership set.
+    pub fn playlist_choices(
+        &mut self,
+        track: TrackId,
+    ) -> impl ExactSizeIterator<Item = (&Playlist, bool)> {
+        self.playlists_containing_track(track);
+        let memberships = &self.playlist_memberships;
+        self.playlists.iter().map(move |list| {
+            (
+                list,
+                memberships
+                    .as_ref()
+                    .is_some_and(|(_, ids)| ids.contains(&list.id)),
+            )
+        })
+    }
+
     /// Removes `track_id` from `playlist_id`.
     ///
     /// Returns `true` when at least one entry was removed.
@@ -430,7 +507,12 @@ impl App {
     #[must_use]
     pub fn selected_playlist_is_current(&self) -> bool {
         self.selected_playlist_id()
-            .is_some_and(|id| self.queue_source == QueueSource::Playlist(id))
+            .is_some_and(|id| self.playlist_is_current(id))
+    }
+
+    #[must_use]
+    pub fn playlist_is_current(&self, id: PlaylistId) -> bool {
+        self.queue_source == QueueSource::Playlist(id)
             && self
                 .current_track()
                 .is_some_and(|track| self.playback_queue.current() == Some(track.id))
@@ -444,21 +526,64 @@ impl App {
                 .is_some_and(|entry| Some(entry.id) == self.playback_queue.current_playlist_entry())
     }
 
-    pub fn toggle_selected_playlist(&mut self) {
-        if self.selected_playlist_is_current() {
+    /// The gallery and detail share transport. Only select a row if the
+    /// requested playlist is already open.
+    pub fn toggle_playlist(&mut self, id: PlaylistId) {
+        if self.playlist_is_current(id) {
             self.toggle_playback();
-        } else if let Some(row) = self
-            .selected_playlist_tracks()
-            .iter()
-            .position(|track| track.available && self.track_index.contains_key(&track.id))
-        {
-            self.play_selected_playlist_row(row);
-        } else {
+            return;
+        }
+        let queue = match self.playlist_queue_items(id) {
+            Ok(queue) => queue,
+            Err(error) => {
+                self.set_toast(
+                    format!("{}: {error}", text(self.language, Key::ReadPlaylistFailed)),
+                    true,
+                );
+                return;
+            }
+        };
+        let Some(&(entry, _)) = queue.first() else {
             self.set_toast(
                 text(self.language, Key::PlaylistItemMissing).to_owned(),
                 true,
             );
+            return;
+        };
+        if let Some(detail) = self
+            .playlist_detail
+            .as_mut()
+            .filter(|detail| detail.id == id)
+        {
+            detail.selected_row = detail.entries.iter().position(|item| item.id == entry);
         }
+        self.start_playlist_queue(id, queue, 0);
+    }
+
+    pub fn shuffle_selected_playlist(&mut self) {
+        let Some(detail) = &mut self.playlist_detail else {
+            return;
+        };
+        let items = Self::playable_items(&self.track_index, &detail.entries, &detail.tracks);
+        let queue = PlaybackQueue::shuffled_playlist(items);
+        let Some(track) = queue.current() else {
+            self.set_toast(
+                text(self.language, Key::PlaylistItemMissing).to_owned(),
+                true,
+            );
+            return;
+        };
+        detail.selected_row = detail
+            .entries
+            .iter()
+            .position(|entry| Some(entry.id) == queue.current_playlist_entry());
+        self.queue_source = QueueSource::Playlist(detail.id);
+        self.playback_queue = queue;
+        self.playback_mode = PlaybackMode::Shuffle;
+        self.config.playback_mode = PlaybackMode::Shuffle;
+        self.mark_persistence_dirty();
+        self.derived.invalidate_queue();
+        self.play_track(track);
     }
 
     pub fn play_selected_playlist_row(&mut self, row: usize) {
@@ -476,13 +601,22 @@ impl App {
             );
             return;
         }
-        let track_id = track.id;
         let playlist_id = detail.id;
         let entry_id = detail.entries[row].id;
         let queue = Self::playable_items(&self.track_index, &detail.entries, &detail.tracks);
         let Some(position) = queue.iter().position(|(id, _)| *id == entry_id) else {
             return;
         };
+        self.start_playlist_queue(playlist_id, queue, position);
+    }
+
+    fn start_playlist_queue(
+        &mut self,
+        playlist_id: PlaylistId,
+        queue: Vec<(i64, TrackId)>,
+        position: usize,
+    ) {
+        let track_id = queue[position].1;
         self.queue_source = QueueSource::Playlist(playlist_id);
         self.playback_queue = PlaybackQueue::from_playlist(queue, position);
         self.derived.invalidate_queue();
@@ -586,17 +720,30 @@ impl App {
             .collect()
     }
 
+    fn playlist_queue_items(
+        &mut self,
+        id: PlaylistId,
+    ) -> Result<Vec<(i64, TrackId)>, CatalogError> {
+        if let Some(detail) = self
+            .playlist_detail
+            .as_ref()
+            .filter(|detail| detail.id == id)
+        {
+            return Ok(Self::playable_items(
+                &self.track_index,
+                &detail.entries,
+                &detail.tracks,
+            ));
+        }
+        let (entries, tracks) = self.catalog.playlist_detail(id)?;
+        Ok(Self::playable_items(&self.track_index, &entries, &tracks))
+    }
+
     pub(crate) fn sync_active_playlist_queue(&mut self, playlist_id: PlaylistId) {
         if self.queue_source != QueueSource::Playlist(playlist_id) {
             return;
         }
-        let items = if let Some(detail) = &self.playlist_detail
-            && detail.id == playlist_id
-        {
-            Self::playable_items(&self.track_index, &detail.entries, &detail.tracks)
-        } else if let Ok((entries, tracks)) = self.catalog.playlist_detail(playlist_id) {
-            Self::playable_items(&self.track_index, &entries, &tracks)
-        } else {
+        let Ok(items) = self.playlist_queue_items(playlist_id) else {
             return;
         };
         if self.playback_queue.replace_playlist(items) {

@@ -4,10 +4,21 @@ mod typography;
 use super::equalizer::{self, EffectsMutation};
 use super::kit::{self, Tone};
 use super::*;
-use wavora_app::{AppearancePreference, SoundKind};
+use wavora_app::{AppearancePreference, LyricsRebuild, SoundKind};
 
 pub(super) const PAGE_PAD: f32 = space::XL;
 const _: () = assert!(PAGE_PAD >= crate::ui_widgets::SCROLLBAR_RESERVE);
+
+pub(super) const CATEGORIES: [(SettingsCategory, Key, Glyph); 4] = [
+    (SettingsCategory::Interface, Key::Interface, Glyph::Palette),
+    (
+        SettingsCategory::Library,
+        Key::SettingsLibrary,
+        Glyph::Folder,
+    ),
+    (SettingsCategory::Sfx, Key::SettingsSfx, Glyph::Sliders),
+    (SettingsCategory::Vfx, Key::SettingsVfx, Glyph::Stage),
+];
 
 /// Renders the settings page.
 pub(super) fn settings(
@@ -25,68 +36,56 @@ pub(super) fn settings(
         &SharedVisualState,
     )>,
 ) {
-    let category_items = [
+    let compact = width < COMPACT_SETTINGS_WIDTH;
+    let category_items = CATEGORIES.map(|(_, key, glyph)| {
         (
-            text(language, Key::SettingsVfx),
-            Some(app_icons.get(Glyph::Stage)),
-        ),
-        (
-            text(language, Key::SettingsSfx),
-            Some(app_icons.get(Glyph::Sliders)),
-        ),
-        (
-            text(language, Key::SettingsLibrary),
-            Some(app_icons.get(Glyph::Folder)),
-        ),
-        (
-            text(language, Key::SettingsSystem),
-            Some(app_icons.get(Glyph::Drive)),
-        ),
-    ];
-    let mut category = match app.settings_category {
-        SettingsCategory::Vfx => 0,
-        SettingsCategory::Sfx => 1,
-        SettingsCategory::Library => 2,
-        SettingsCategory::System => 3,
-    };
+            text(language, key),
+            (!compact).then(|| app_icons.get(glyph)),
+        )
+    });
+    let mut category = CATEGORIES
+        .iter()
+        .position(|item| item.0 == app.settings_category)
+        .unwrap_or_default();
     if kit::segmented_tabs(
         frame,
         "settings-category-rail",
         &mut category,
         &category_items,
+        compact,
     ) {
-        app.set_settings_category(match category {
-            1 => SettingsCategory::Sfx,
-            2 => SettingsCategory::Library,
-            3 => SettingsCategory::System,
-            _ => SettingsCategory::Vfx,
-        });
+        app.set_settings_category(CATEGORIES[category].0);
     }
 
     let inner_width = (width - PAGE_PAD).max(1.0);
 
     // Dedicated VFX tab: embed the live VFX Port + always-on Controls
     // across the full available height (no extra window, no nested scroll).
-    if app.settings_category == SettingsCategory::Vfx {
-        let tab_overhead = control::TAB_BAR + space::LG;
-        let studio_h = (height - tab_overhead).max(1.0);
-        visuals::vfx_studio(
-            app,
-            frame,
-            app_icons,
-            inner_width,
-            studio_h,
-            language,
-            artwork,
-            stage_host,
-        );
-        return;
-    }
+    let scroll_id = match app.settings_category {
+        SettingsCategory::Interface => "settings-interface-scroll",
+        SettingsCategory::Library => "settings-library-scroll",
+        SettingsCategory::Sfx => "settings-sfx-scroll",
+        SettingsCategory::Vfx => {
+            let tab_overhead = control::TAB_BAR + space::LG;
+            let studio_h = (height - tab_overhead).max(1.0);
+            visuals::vfx_studio(
+                app,
+                frame,
+                app_icons,
+                inner_width,
+                studio_h,
+                language,
+                artwork,
+                stage_host,
+            );
+            return;
+        }
+    };
 
     #[cfg(test)]
-    super::tests::record_settings_bounds(frame, "settings-scroll");
+    super::tests::record_settings_bounds(frame, scroll_id);
     frame
-        .scroll_area("settings-scroll")
+        .scroll_area(scroll_id)
         .width(width)
         .flex(1.0)
         .padding_insets(Insets {
@@ -109,36 +108,16 @@ pub(super) fn settings(
                     SettingsCategory::Library => {
                         library_settings(app, frame, app_icons, inner_width, language);
                     }
-                    SettingsCategory::System => {
+                    SettingsCategory::Interface => {
                         section(
                             frame,
-                            text(language, Key::Interface),
+                            text(language, Key::General),
                             text(language, Key::InterfaceDesc),
                             |frame| {
                                 interface_settings(app, frame, inner_width, language);
                             },
                         );
-                        section(
-                            frame,
-                            text(language, Key::Typography),
-                            text(language, Key::TypographyDesc),
-                            |frame| {
-                                typography::show(
-                                    fonts,
-                                    app,
-                                    frame,
-                                    app_icons,
-                                    inner_width,
-                                    language,
-                                );
-                            },
-                        );
-                        section(
-                            frame,
-                            text(language, Key::SettingsSystem),
-                            text(language, Key::SystemSectionDesc),
-                            |frame| system_settings(app, frame, app_icons, inner_width, language),
-                        );
+                        typography::show(fonts, app, frame, app_icons, inner_width, language);
                     }
                 });
         });
@@ -185,7 +164,9 @@ fn row(
     let p = palette();
     let copy = |frame: &mut Frame| {
         kit::text_strong(frame, title, type_scale::LABEL, p.text);
-        kit::text_clip(frame, description, type_scale::CAPTION, p.text_secondary);
+        if !description.is_empty() {
+            kit::text_clip(frame, description, type_scale::CAPTION, p.text_secondary);
+        }
     };
     if compact {
         frame
@@ -308,7 +289,7 @@ fn sfx_settings(
             });
     });
     mutations.apply(app);
-    playback_controls(app, frame, content_width, language);
+    playback_controls(app, frame, app_icons, content_width, compact, language);
     kit::card(frame, |frame| {
         kit::text_strong(
             frame,
@@ -403,7 +384,14 @@ fn choices(frame: &mut Frame, id: &str, index: &mut usize, labels: &[&str], widt
 }
 
 /// Speed and pitch processing remain available even when effects are bypassed.
-fn playback_controls(app: &mut App, frame: &mut Frame, width: f32, language: Language) {
+fn playback_controls(
+    app: &mut App,
+    frame: &mut Frame,
+    app_icons: &Icons,
+    width: f32,
+    compact: bool,
+    language: Language,
+) {
     let gap = space::XXL;
     let (speed_width, mode_width) = if width >= control::SPEED_MIN + gap + control::MODE_MIN {
         let extra = width - gap - control::SPEED_MIN - control::MODE_MIN;
@@ -440,6 +428,26 @@ fn playback_controls(app: &mut App, frame: &mut Frame, width: f32, language: Lan
                     processing_mode(app, frame, mode_width, language);
                 });
         });
+        row(
+            frame,
+            text(language, Key::ResetPlayback),
+            text(language, Key::ResetPlaybackDesc),
+            compact,
+            |frame| {
+                if kit::button_sm(
+                    frame,
+                    "btn-reset-playback",
+                    text(language, Key::Reset),
+                    Some(app_icons.get(Glyph::RotateCcw)),
+                    Tone::Filled,
+                )
+                .clicked
+                {
+                    app.reset_playback_and_effects();
+                    app.set_toast(text(language, Key::PlaybackRestored).to_string(), false);
+                }
+            },
+        );
     });
 }
 
@@ -503,6 +511,32 @@ fn interface_settings(app: &mut App, frame: &mut Frame, inner_width: f32, langua
     let compact = inner_width < COMPACT_SETTINGS_WIDTH;
     row(
         frame,
+        text(language, Key::Language),
+        text(language, Key::LanguageDesc),
+        compact,
+        |frame| {
+            let labels = [
+                text(language, Key::FollowSystem),
+                text(language, Key::English),
+                text(language, Key::SimplifiedChinese),
+            ];
+            let mut index = match app.language_preference() {
+                LanguagePreference::System => 0,
+                LanguagePreference::English => 1,
+                LanguagePreference::SimplifiedChinese => 2,
+            };
+            if kit::segmented(frame, "settings-language", &mut index, &labels) {
+                app.set_language_preference(match index {
+                    1 => LanguagePreference::English,
+                    2 => LanguagePreference::SimplifiedChinese,
+                    _ => LanguagePreference::System,
+                });
+            }
+        },
+    );
+
+    row(
+        frame,
         text(language, Key::Appearance),
         text(language, Key::AppearanceDesc),
         compact,
@@ -529,26 +563,24 @@ fn interface_settings(app: &mut App, frame: &mut Frame, inner_width: f32, langua
 
     row(
         frame,
-        text(language, Key::Language),
-        text(language, Key::LanguageDesc),
+        text(language, Key::StageTextEdge),
+        text(language, Key::StageTextEdgeDesc),
         compact,
         |frame| {
-            let labels = [
-                text(language, Key::FollowSystem),
-                text(language, Key::English),
-                text(language, Key::SimplifiedChinese),
+            use wavora_app::StageTextEdge;
+            let options = [
+                (StageTextEdge::None, Key::EdgeNone),
+                (StageTextEdge::SoftHalo, Key::EdgeHalo),
+                (StageTextEdge::ThinOutline, Key::EdgeThin),
+                (StageTextEdge::HighContrast, Key::EdgeContrast),
             ];
-            let mut index = match app.language_preference() {
-                LanguagePreference::System => 0,
-                LanguagePreference::English => 1,
-                LanguagePreference::SimplifiedChinese => 2,
-            };
-            if kit::segmented(frame, "settings-language", &mut index, &labels) {
-                app.set_language_preference(match index {
-                    1 => LanguagePreference::English,
-                    2 => LanguagePreference::SimplifiedChinese,
-                    _ => LanguagePreference::System,
-                });
+            let labels = options.map(|(_, key)| text(language, key));
+            let mut index = options
+                .iter()
+                .position(|(edge, _)| *edge == app.stage_text_edge())
+                .unwrap_or_default();
+            if kit::segmented(frame, "settings-stage-text-edge", &mut index, &labels) {
+                app.set_stage_text_edge(options[index].0);
             }
         },
     );
@@ -595,8 +627,89 @@ fn library_settings(
     let compact = inner_width < COMPACT_SETTINGS_WIDTH;
     library_folders_card(app, frame, app_icons, compact, language);
     library_scanning_card(app, frame, app_icons, compact, language);
+    library_lyrics_card(app, frame, app_icons, compact, language);
+    section(
+        frame,
+        text(language, Key::LocalStorage),
+        text(language, Key::LocalStorageDesc),
+        |frame| storage_paths(app, frame, app_icons, language),
+    );
     kit::card(frame, |frame| {
         folders::format_gallery(frame, app_icons, inner_width, language);
+    });
+}
+
+fn library_lyrics_card(
+    app: &mut App,
+    frame: &mut Frame,
+    icons: &Icons,
+    compact: bool,
+    language: Language,
+) {
+    let status = app.lyrics_rebuild_status();
+    let busy = status.busy();
+    kit::card(frame, |frame| {
+        row(
+            frame,
+            text(language, Key::LyricsIndex),
+            text(language, Key::LyricsSources),
+            compact,
+            |frame| {
+                if busy {
+                    kit::text_strong(
+                        frame,
+                        text(language, Key::LyricsRebuilding),
+                        type_scale::LABEL,
+                        palette().accent_ink,
+                    );
+                } else if kit::button_sm(
+                    frame,
+                    "settings-rebuild-lyrics",
+                    text(language, Key::LyricsRebuild),
+                    Some(icons.get(Glyph::Refresh)),
+                    Tone::Filled,
+                )
+                .clicked
+                {
+                    app.rebuild_lyrics_index();
+                }
+            },
+        );
+        kit::text(
+            frame,
+            text(language, Key::LyricsRebuildDesc),
+            type_scale::CAPTION,
+            palette().text_secondary,
+        );
+        let detail = match status {
+            LyricsRebuild::Idle | LyricsRebuild::Queued => return,
+            LyricsRebuild::Failed => text(language, Key::LyricsRebuildFailed).to_owned(),
+            LyricsRebuild::Running { checked } => {
+                let count = format_count(checked);
+                match language {
+                    Language::English => format!("Tracks checked · {count}"),
+                    Language::SimplifiedChinese => format!("已检查 {count} 首"),
+                }
+            }
+            LyricsRebuild::Finished { checked, skipped } => {
+                let indexed = format_count(checked - skipped);
+                let skipped = format_count(skipped);
+                match language {
+                    Language::English => {
+                        format!("Rebuild complete · Indexed {indexed} · Skipped {skipped}")
+                    }
+                    Language::SimplifiedChinese => {
+                        format!("重建完成 · 已索引 {indexed} 首 · 跳过 {skipped} 首")
+                    }
+                }
+            }
+        };
+        kit::text(
+            frame,
+            &detail,
+            type_scale::CAPTION,
+            palette().text_secondary,
+        );
     });
 }
 
@@ -733,13 +846,7 @@ fn library_scanning_card(
     );
 }
 
-fn system_settings(
-    app: &mut App,
-    frame: &mut Frame,
-    app_icons: &Icons,
-    inner_width: f32,
-    language: Language,
-) {
+fn storage_paths(app: &mut App, frame: &mut Frame, app_icons: &Icons, language: Language) {
     let p = palette();
     let paths = [
         (Key::ConfigFile, app.config_path().to_path_buf()),
@@ -793,37 +900,6 @@ fn system_settings(
     if let Some(path) = copied {
         frame.copy(&path);
         app.set_toast(text(language, Key::PathCopied).to_string(), false);
-    }
-
-    let compact = inner_width < COMPACT_SETTINGS_WIDTH;
-    let mut reset_defaults = false;
-    row(
-        frame,
-        text(language, Key::ResetDefaults),
-        text(language, Key::ResetDefaultsDesc),
-        compact,
-        |frame| {
-            if kit::button_sm(
-                frame,
-                "btn-reset-defaults",
-                text(language, Key::ResetDefaults),
-                Some(app_icons.get(Glyph::RotateCcw)),
-                Tone::Filled,
-            )
-            .clicked
-            {
-                reset_defaults = true;
-            }
-        },
-    );
-    if reset_defaults {
-        app.volume = 0.72;
-        app.apply_volume();
-        app.set_playback_mode(PlaybackMode::Sequential);
-        app.set_playback_speed(PlaybackSpeed::NORMAL);
-        app.set_time_stretch_mode(TimeStretchMode::Music);
-        app.reset_audio_effects();
-        app.set_toast(text(language, Key::DefaultsRestored).to_string(), false);
     }
 }
 

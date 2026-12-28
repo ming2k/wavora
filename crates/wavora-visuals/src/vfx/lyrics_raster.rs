@@ -731,10 +731,15 @@ impl AsyncLyricRasterizer {
     /// while paused).
     #[must_use]
     pub fn has_pending(&self) -> bool {
-        !self.in_flight.is_empty()
-            || !self.ready.is_empty()
-            || self.track_in_flight.is_some()
-            || self.track_ready.is_some()
+        self.has_pending_lyrics() || self.has_pending_track_info()
+    }
+
+    pub(super) fn has_pending_lyrics(&self) -> bool {
+        !self.in_flight.is_empty() || !self.ready.is_empty()
+    }
+
+    pub(super) fn has_pending_track_info(&self) -> bool {
+        self.track_in_flight.is_some() || self.track_ready.is_some()
     }
 
     /// Drops staged rasters outside the active `{prev, curr, next}` window so

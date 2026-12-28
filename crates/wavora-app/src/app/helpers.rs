@@ -3,10 +3,31 @@ use std::path::PathBuf;
 
 const STAGE_TARGET_HZ: f32 = 60.0;
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StageRate {
+    #[default]
+    Native,
+    Limited(u8),
+    Still,
+}
+
+impl StageRate {
+    pub(super) fn for_motion(mode: crate::VfxMotion, playing: bool) -> Self {
+        match (mode, playing) {
+            (crate::VfxMotion::Balanced, false) => Self::Limited(15),
+            (crate::VfxMotion::Eco, true) => Self::Limited(30),
+            (crate::VfxMotion::Eco, false) => Self::Still,
+            _ => Self::Native,
+        }
+    }
+}
+
 /// Use a whole number of host frames per stage update. Estimate the host
 /// cadence over a short window so a single late frame does not change stride.
 #[derive(Default)]
 pub(super) struct StageClock {
+    rate: StageRate,
+    budget: f32,
     samples: u8,
     interval_sum: f32,
     stride: u8,
@@ -15,7 +36,42 @@ pub(super) struct StageClock {
 }
 
 impl StageClock {
-    pub(super) fn advance(&mut self, dt: f32) -> Option<f32> {
+    pub(super) fn next_wake(&self) -> Option<std::time::Duration> {
+        let StageRate::Limited(hz) = self.rate else {
+            return None;
+        };
+        Some(std::time::Duration::from_secs_f32(
+            (1. / f32::from(hz) - self.budget).max(0.),
+        ))
+    }
+
+    pub(super) fn advance_at(&mut self, dt: f32, rate: StageRate) -> Option<f32> {
+        if rate != self.rate {
+            *self = Self {
+                rate,
+                ..Self::default()
+            };
+            // Immediately show the new playback state, including the final paused frame.
+            return Some(dt);
+        }
+        match rate {
+            StageRate::Native => self.advance(dt),
+            StageRate::Still => None,
+            StageRate::Limited(hz) => {
+                let interval = 1. / f32::from(hz);
+                self.elapsed += dt;
+                self.budget += dt;
+                if self.budget + 1e-6 < interval {
+                    return None;
+                }
+                // Carry fractional display intervals across ticks. Never replay missed frames.
+                self.budget = (self.budget - interval).max(0.) % interval;
+                Some(std::mem::take(&mut self.elapsed))
+            }
+        }
+    }
+
+    fn advance(&mut self, dt: f32) -> Option<f32> {
         if !dt.is_finite() || dt <= 0.0 {
             return None;
         }
@@ -165,23 +221,32 @@ pub(super) fn playlist_cover_path(catalog: &Catalog, id: PlaylistId) -> PathBuf 
         .join(format!("{id}.png"))
 }
 
+pub(super) struct PlaylistPreview {
+    pub covers: Vec<String>,
+    pub has_available_tracks: bool,
+}
+
 /// Dedicated covers have priority. Keep the track URIs as decode fallbacks.
 pub(super) fn with_local_cover(
     catalog: &Catalog,
     id: PlaylistId,
     mut candidates: Vec<String>,
-) -> Vec<String> {
+) -> PlaylistPreview {
+    let has_available_tracks = !candidates.is_empty();
     let path = playlist_cover_path(catalog, id);
     if path.is_file() {
         candidates.insert(0, path_to_file_uri(&path));
     }
-    candidates
+    PlaylistPreview {
+        covers: candidates,
+        has_available_tracks,
+    }
 }
 
 pub(super) fn load_playlist_previews(
     catalog: &Catalog,
     playlists: &[Playlist],
-) -> Result<HashMap<PlaylistId, Vec<String>>, CatalogError> {
+) -> Result<HashMap<PlaylistId, PlaylistPreview>, CatalogError> {
     playlists
         .iter()
         .map(|playlist| {
@@ -273,6 +338,31 @@ pub(crate) fn smoothstep(value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage_limits_preserve_elapsed_time_and_stop_when_idle() {
+        use crate::VfxMotion;
+        for hz in [60_u16, 90, 120, 144, 165, 240] {
+            for (mode, playing, expected) in
+                [(VfxMotion::Balanced, false, 15), (VfxMotion::Eco, true, 30)]
+            {
+                let mut clock = StageClock::default();
+                let rate = StageRate::for_motion(mode, playing);
+                assert!(clock.advance_at(0., rate).is_some());
+                let ticks: Vec<_> = (0..hz)
+                    .filter_map(|_| clock.advance_at(1. / f32::from(hz), rate))
+                    .collect();
+                assert_eq!(ticks.len(), expected);
+                assert!((ticks.iter().sum::<f32>() - 1.).abs() < 0.001);
+                assert!(clock.next_wake().is_some());
+                let still = StageRate::for_motion(VfxMotion::Eco, false);
+                assert!(clock.advance_at(0.01, still).is_some());
+                assert!(clock.advance_at(0.1, still).is_none());
+                assert!(clock.next_wake().is_none());
+                assert!(clock.advance_at(0.01, StageRate::Native).is_some());
+            }
+        }
+    }
 
     #[test]
     fn visual_stage_gate_preserves_elapsed_time_at_different_refresh_rates() {

@@ -99,7 +99,11 @@ impl App {
         } else {
             View::Library
         };
-        let playback_io = playback_io::PlaybackIo::new(Catalog::open(catalog.path())?)?;
+        let cache_dir = persistence_store.cache_dir();
+        let lyrics_index =
+            lyrics_index::LyricsIndex::spawn(catalog.reader()?, cache_dir.to_owned())?;
+        let playback_io =
+            playback_io::PlaybackIo::new(Catalog::open(catalog.path())?, cache_dir.to_owned())?;
         let audio = AudioController::spawn(volume)?;
         if !config.playback_speed.is_normal() {
             audio.set_speed(config.playback_speed.as_f32());
@@ -152,6 +156,7 @@ impl App {
             audio,
             diagnostics: None,
             playback_io,
+            lyrics_index,
             continuation: None,
             persistence_saver,
             playback_queue,
@@ -217,7 +222,6 @@ impl App {
             track_menu: None,
             track_menu_requested: false,
             table_press: menu::TablePress::Idle,
-            playlist_picker: None,
             playlist_memberships: None,
             catalog_version,
             catalog_checked: Instant::now(),
@@ -244,6 +248,7 @@ impl App {
         F: Fn() + Send + Sync + Clone + 'static,
     {
         self.playback_io.wake_with(callback.clone());
+        self.lyrics_index.wake_with(callback.clone());
         self.audio.set_wakeup_callback(callback.clone());
         self.scanner.set_wakeup_callback(callback);
     }

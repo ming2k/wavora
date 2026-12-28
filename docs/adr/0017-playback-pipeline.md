@@ -8,6 +8,8 @@ and position reports.
 
 Extended by: [ADR-0019](0019-mpris.md) for desktop playback control.
 
+Extended by: [ADR-0020](0020-versioned-indexes.md) for persistent lyric lookups.
+
 ## Decisions
 
 | Problem | Responsibility and decision | Limit or trade-off |

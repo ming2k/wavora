@@ -5,12 +5,27 @@ use super::style::palette;
 use crate::ui_widgets::tokens::{collection, radius, space, track_table, type_scale};
 use optics_ui::patterns::{MenuItem, PopupMenu};
 use optics_ui::sys;
-use optics_ui::{Frame, IconId, Rect, Theme};
+use optics_ui::{Frame, Rect, Theme};
 
 /// Stable id of the track row context menu.
 pub(crate) const TRACK_MENU_ID: &str = "track-row-menu";
-/// Stable id of the track row "add to playlist" picker popup.
-pub(crate) const PLAYLIST_PICKER_ID: &str = "track-playlist-picker";
+
+/// Scope the menu row colors to the full cascade, including keyboard focus.
+pub(super) fn popup_menu(
+    frame: &mut Frame,
+    id: &str,
+    anchor: Rect,
+    rows: &[MenuItem<'_>],
+    roots: usize,
+) -> Option<usize> {
+    frame.push_style(palette().menu_style());
+    let choice = PopupMenu::new(id)
+        .width(track_table::MENU_WIDTH)
+        .root_count(roots)
+        .show(frame, anchor, rows);
+    frame.pop_style();
+    choice
+}
 
 /// Temporarily apply a theme for the duration of a closure, restoring the previous
 /// theme afterwards so changes cannot leak into subsequent widgets or frames.
@@ -33,6 +48,7 @@ pub struct TableColumn<'a> {
 /// Options for [`table`].
 #[derive(Clone, Copy, Debug)]
 pub struct TableOpts {
+    pub initial_scroll: f32,
     pub right_pressed: bool,
     pub show_header: bool,
     pub title_column: usize,
@@ -43,6 +59,7 @@ pub struct TableOpts {
 impl Default for TableOpts {
     fn default() -> Self {
         Self {
+            initial_scroll: 0.0,
             right_pressed: false,
             show_header: true,
             title_column: 0,
@@ -195,7 +212,15 @@ where
                         });
                     });
             }
-            let scroll_y = frame.scroll_offset(id).map_or(0.0, |(_, y)| y).max(0.0);
+            let scroll_y = frame
+                .scroll_offset(id)
+                .map_or(opts.initial_scroll, |(_, y)| y)
+                .clamp(
+                    0.0,
+                    (row_count as f32 * row_step - gap + kit::COLLECTION_SCROLL_INSETS.bottom
+                        - body_height)
+                        .max(0.0),
+                );
             let first_visible = (scroll_y / row_step).floor() as usize;
             let visible_rows = (body_height / row_step).ceil() as usize;
             let overscan = 3;
@@ -303,79 +328,6 @@ pub fn adjust_float_on_scroll(
     let before = *value;
     *value = (*value + input_scroll_y * step).clamp(min, max);
     (*value - before).abs() > f32::EPSILON
-}
-
-/// One item of a [`context_menu`] popup.
-#[derive(Clone, Debug)]
-pub struct ContextItem<T: Copy> {
-    pub label: String,
-    pub icon: Option<IconId>,
-    pub shortcut: Option<String>,
-    pub disabled: bool,
-    pub data: T,
-}
-
-impl<T: Copy> ContextItem<T> {
-    /// An actionable item.
-    pub fn action(label: impl Into<String>, data: T) -> Self {
-        Self {
-            label: label.into(),
-            icon: None,
-            shortcut: None,
-            disabled: false,
-            data,
-        }
-    }
-
-    #[must_use]
-    pub fn icon(mut self, icon: IconId) -> Self {
-        self.icon = Some(icon);
-        self
-    }
-
-    #[must_use]
-    pub fn shortcut(mut self, shortcut: impl Into<String>) -> Self {
-        self.shortcut = Some(shortcut.into());
-        self
-    }
-
-    #[must_use]
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-}
-
-/// A transient popup that returns the payload of the item the user chose.
-pub fn context_menu<T: Copy>(
-    frame: &mut Frame,
-    id: &str,
-    anchor: Rect,
-    items: &[ContextItem<T>],
-) -> Option<T> {
-    if items.is_empty() {
-        return None;
-    }
-
-    let menu_items: Vec<MenuItem> = items
-        .iter()
-        .map(|item| {
-            let mut entry = MenuItem::new(item.label.clone());
-            if let Some(icon) = item.icon {
-                entry = entry.icon(icon);
-            }
-            if let Some(shortcut) = item.shortcut.as_ref() {
-                entry = entry.shortcut(shortcut.clone());
-            }
-            entry.disabled(item.disabled)
-        })
-        .collect();
-
-    let chosen =
-        PopupMenu::new(id)
-            .width(track_table::MENU_WIDTH)
-            .show(frame, anchor, &menu_items)?;
-    items.get(chosen).map(|item| item.data)
 }
 
 #[cfg(test)]

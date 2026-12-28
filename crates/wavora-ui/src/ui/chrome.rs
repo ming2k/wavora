@@ -28,7 +28,7 @@ pub(super) fn view_label(language: Language, view: View) -> &'static str {
         language,
         match view {
             View::Home => Key::Home,
-            View::Recent => Key::Recent,
+            View::Recent => Key::RecentlyPlayed,
             View::Library => Key::Songs,
             View::Albums => Key::AlbumsTitle,
             View::Favorites => Key::Favorites,
@@ -333,9 +333,7 @@ pub(super) fn main_content(
     playlist_dialog: &mut PlaylistDialog,
 ) {
     let p = palette();
-    let has_toolbar = matches!(app.view, View::Library | View::Favorites | View::Recent)
-        || (app.view == View::Albums && app.selected_album().is_none())
-        || (app.view == View::Playlists && !app.playlist_detail_open());
+    let has_toolbar = !matches!(app.view, View::Home | View::Settings);
     let panel_insets = match app.view {
         View::Home => Insets::ZERO,
         View::Settings => Insets {
@@ -346,11 +344,7 @@ pub(super) fn main_content(
         },
         // Collections scroll to the panel edge, including the final inset.
         _ => Insets {
-            top: if has_toolbar {
-                collection::TOP
-            } else {
-                CONTENT_PAD
-            },
+            top: collection::TOP,
             left: CONTENT_PAD,
             ..Insets::ZERO
         },
@@ -370,61 +364,16 @@ pub(super) fn main_content(
         .cross(Align::Stretch)
         .bg(p.surface)
         .corner_radii(radius::XL)
-        .show(|frame| match app.view {
-            View::Home => home::home(
-                app,
-                frame,
-                app_icons,
-                inner_width,
-                inner_height,
-                language,
-                galleries,
-            ),
-            View::Recent => recent(
-                app,
-                frame,
-                app_icons,
-                inner_width,
-                inner_height,
-                language,
-                galleries,
-            ),
-            View::Library => {
-                library(
-                    app,
-                    frame,
-                    app_icons,
-                    false,
-                    inner_width,
-                    inner_height,
-                    language,
-                    &mut search_buf.tracks,
-                );
+        .show(|frame| {
+            let mut inner_height = inner_height;
+            let mut back_clicked = false;
+            if let Some(target) = app.back_target() {
+                let label = view_label(language, target);
+                back_clicked = kit::back_navigation(frame, app_icons, label).clicked;
+                inner_height -= control::SM + collection::TOOLBAR_GAP;
             }
-            View::Albums => albums::albums(
-                app,
-                frame,
-                app_icons,
-                inner_width,
-                inner_height,
-                language,
-                galleries,
-                &mut search_buf.albums,
-            ),
-            View::Favorites => {
-                library(
-                    app,
-                    frame,
-                    app_icons,
-                    true,
-                    inner_width,
-                    inner_height,
-                    language,
-                    &mut search_buf.tracks,
-                );
-            }
-            View::Playlists => {
-                playlists_page(
+            match app.view {
+                View::Home => home::home(
                     app,
                     frame,
                     app_icons,
@@ -432,19 +381,82 @@ pub(super) fn main_content(
                     inner_height,
                     language,
                     galleries,
-                    playlist_dialog,
-                );
+                    &mut search_buf.scroll.home,
+                ),
+                View::Recent => recent(
+                    app,
+                    frame,
+                    app_icons,
+                    inner_width,
+                    inner_height,
+                    language,
+                    galleries,
+                    &mut search_buf.scroll.recent,
+                ),
+                View::Library => {
+                    library(
+                        app,
+                        frame,
+                        app_icons,
+                        false,
+                        inner_width,
+                        inner_height,
+                        language,
+                        &mut search_buf.tracks,
+                    );
+                }
+                View::Albums => albums::albums(
+                    app,
+                    frame,
+                    app_icons,
+                    inner_width,
+                    inner_height,
+                    language,
+                    galleries,
+                    &mut search_buf.scroll,
+                    &mut search_buf.albums,
+                ),
+                View::Favorites => {
+                    library(
+                        app,
+                        frame,
+                        app_icons,
+                        true,
+                        inner_width,
+                        inner_height,
+                        language,
+                        &mut search_buf.tracks,
+                    );
+                }
+                View::Playlists => {
+                    playlists_page(
+                        app,
+                        frame,
+                        app_icons,
+                        inner_width,
+                        inner_height,
+                        language,
+                        galleries,
+                        &mut search_buf.scroll.playlists,
+                        playlist_dialog,
+                    );
+                }
+                View::Settings => settings(
+                    &mut search_buf.fonts,
+                    app,
+                    frame,
+                    app_icons,
+                    inner_width,
+                    inner_height,
+                    language,
+                    galleries.current,
+                    stage_host,
+                ),
             }
-            View::Settings => settings(
-                &mut search_buf.fonts,
-                app,
-                frame,
-                app_icons,
-                inner_width,
-                inner_height,
-                language,
-                galleries.current,
-                stage_host,
-            ),
+            // Finish the current page before switching so the release frame stays populated.
+            if back_clicked {
+                app.go_back();
+                app.request_animation_frame();
+            }
         });
 }

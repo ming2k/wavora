@@ -15,6 +15,8 @@ negative_knowledge: true
 - Deciders: Wavora Maintainers
 - Extended by: [ADR-0006](0006-catalog-commit-boundaries.md) — canonical `ScanScope` sets and bounded per-frame `LibraryPage` commits
 
+- Amended by: [ADR-0020](0020-versioned-indexes.md) for schema migration and per-track index versions
+
 ## Context
 
 Wavora's catalog architecture maintains a dual-storage model: local files on

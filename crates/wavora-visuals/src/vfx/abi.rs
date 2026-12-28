@@ -347,9 +347,9 @@ pub struct VfxLyricCue {
 /// Complete lyric state passed from the host to the VFX stage each frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct VfxLyricFrame {
-    pub prev: Option<VfxLyricCue>,
-    pub current: Option<VfxLyricCue>,
-    pub next: Option<VfxLyricCue>,
+    pub prev: Option<std::sync::Arc<VfxLyricCue>>,
+    pub current: Option<std::sync::Arc<VfxLyricCue>>,
+    pub next: Option<std::sync::Arc<VfxLyricCue>>,
     /// Active cue normalized progress (`0.0..=1.0`).
     pub current_progress: f32,
     /// Seconds elapsed since the active cue started.

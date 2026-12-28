@@ -297,7 +297,6 @@ pub fn shared_state() -> SharedVisualState {
 }
 
 /// Device-backed GPU VFX stage renderer cached by the application's paint loop.
-#[derive(Default)]
 pub struct VisualRenderer {
     vfx: vfx::VfxManager,
     cached_stage: Option<optics_gfx::DisplayList>,
@@ -305,13 +304,90 @@ pub struct VisualRenderer {
     cached_scene: Option<optics_gfx::DisplayList>,
     scene_revision: u64,
     last_stage_size: Option<(u32, u32)>,
+    stage_radii: [f32; 4],
     last_artwork_revision: Option<u64>,
     last_vfx_revision: u64,
+    stage_content: Option<(Option<u64>, bool)>,
     has_painted: bool,
     last_geometry: Option<(f32, f32)>,
 }
 
+impl Default for VisualRenderer {
+    fn default() -> Self {
+        Self::new(vfx::VfxPaths::discover())
+    }
+}
+
 impl VisualRenderer {
+    /// Construct a renderer with explicit pack, cache and state directories.
+    #[must_use]
+    pub fn new(paths: vfx::VfxPaths) -> Self {
+        Self {
+            vfx: vfx::VfxManager::new(paths),
+            cached_stage: None,
+            stage_revision: 0,
+            cached_scene: None,
+            scene_revision: 0,
+            last_stage_size: None,
+            stage_radii: [0.0; 4],
+            last_artwork_revision: None,
+            last_vfx_revision: 0,
+            stage_content: None,
+            has_painted: false,
+            last_geometry: None,
+        }
+    }
+
+    /// Clip the image itself. A rounded Optics viewport uses a separate
+    /// layer which can disappear when its bounds extend below the window.
+    pub fn set_stage_radii(&mut self, radii: [f32; 4]) {
+        if self.stage_radii.map(f32::to_bits) != radii.map(f32::to_bits) {
+            self.stage_radii = radii;
+            self.cached_stage = None;
+            self.cached_scene = None;
+        }
+    }
+
+    /// A document can be replaced without changing the track or playhead.
+    pub fn sync_stage_content(&mut self, generation: Option<u64>, playing: bool) {
+        let next = Some((generation, playing));
+        if self.stage_content != next {
+            self.stage_content = next;
+            self.cached_stage = None;
+            self.cached_scene = None;
+        }
+        self.vfx.poll_reload();
+    }
+
+    /// Revision of the final, presentable image, including async text uploads.
+    #[must_use]
+    pub const fn stage_revision(&self) -> u64 {
+        self.stage_revision
+    }
+
+    fn can_reuse(&self, size: (f32, f32), artwork: Option<u64>) -> bool {
+        self.cached_stage.is_some()
+            && self.last_vfx_revision == self.vfx.state_revision()
+            && self.vfx.load_failure().is_none()
+            && !self.vfx.has_pending_lyric_raster()
+            && !self.vfx.needs_interaction_redraw()
+            && self.last_stage_size == Some((size.0.to_bits(), size.1.to_bits()))
+            && self.last_artwork_revision == artwork
+    }
+
+    /// Only a completed, post-processed scene may replace native UI capture.
+    #[must_use]
+    pub fn can_reuse_overlay(&self, size: (f32, f32), artwork: Option<u64>) -> bool {
+        self.cached_scene.is_some() && self.can_reuse(size, artwork)
+    }
+
+    #[must_use]
+    pub fn cached_stage(&self) -> Option<(&optics_gfx::DisplayList, u64)> {
+        self.cached_stage
+            .as_ref()
+            .map(|list| (list, self.stage_revision))
+    }
+
     /// Immutable access to the GPU VFX pack manager (ADR-0010).
     #[must_use]
     pub fn vfx(&self) -> &vfx::VfxManager {
@@ -355,6 +431,9 @@ impl VisualRenderer {
 
     /// Clears any cached stage display list when leaving the Visual Stage.
     pub fn clear_stage(&mut self) {
+        if self.last_stage_size.is_some() {
+            self.vfx.release_targets();
+        }
         self.cached_stage = None;
         self.cached_scene = None;
         self.last_stage_size = None;
@@ -396,18 +475,11 @@ impl VisualRenderer {
 
         let size_key = (vw.to_bits(), vh.to_bits());
         let art_revision = artwork.map(|(_, revision)| revision);
-        let vfx_revision = self.vfx.state_revision();
-        let needs_dispatch = self.cached_stage.is_none()
-            || force_redraw
-            || self.last_vfx_revision != vfx_revision
-            || self.vfx.load_failure().is_some()
-            || self.vfx.has_pending_lyric_raster()
-            || self.vfx.needs_interaction_redraw()
-            || self.last_stage_size != Some(size_key)
-            || self.last_artwork_revision != art_revision;
-        if !needs_dispatch {
-            return self.cached_stage.as_ref().map(|l| (l, self.stage_revision));
+        self.vfx.poll_reload();
+        if !force_redraw && self.cached_scene.is_none() && self.can_reuse((vw, vh), art_revision) {
+            return self.cached_stage();
         }
+        self.cached_scene = None;
 
         let accent_srgb = self.vfx.active_accent().unwrap_or(DEFAULT_STAGE_ACCENT);
         let secondary_srgb = self
@@ -429,7 +501,7 @@ impl VisualRenderer {
             lyrics,
         ) && let Ok(encoder) = optics_gfx::Encoder::new()
         {
-            crate::target::draw_raw_image(&encoder, raw_img, 0.0, 0.0, vw, vh);
+            crate::target::draw_raw_image(&encoder, raw_img, vw, vh, self.stage_radii);
             if let Ok(list) = encoder.finish() {
                 self.cached_stage = Some(list);
                 self.stage_revision = self.stage_revision.wrapping_add(1).max(1);
@@ -484,6 +556,8 @@ impl VisualRenderer {
             .active_secondary()
             .unwrap_or(DEFAULT_STAGE_SECONDARY);
 
+        // Invalidate the old composite even if capture or the post pass fails.
+        self.cached_stage = None;
         if let Some(raw_img) = self.vfx.render_scene_pack(
             device,
             (vw, vh),
@@ -498,7 +572,7 @@ impl VisualRenderer {
             lyrics,
         ) && let Ok(encoder) = optics_gfx::Encoder::new()
         {
-            crate::target::draw_raw_image(&encoder, raw_img, 0.0, 0.0, vw, vh);
+            crate::target::draw_raw_image(&encoder, raw_img, vw, vh, self.stage_radii);
             if let Ok(list) = encoder.finish() {
                 self.cached_scene = Some(list);
                 self.scene_revision = self.scene_revision.wrapping_add(1).max(1);
@@ -548,9 +622,16 @@ impl VisualRenderer {
             artwork.map(|(ptr, _)| ptr),
         )?;
         let encoder = optics_gfx::Encoder::new().ok()?;
-        crate::target::draw_raw_image(&encoder, raw_img, 0.0, 0.0, logical_size.0, logical_size.1);
+        crate::target::draw_raw_image(
+            &encoder,
+            raw_img,
+            logical_size.0,
+            logical_size.1,
+            self.stage_radii,
+        );
         let list = encoder.finish().ok()?;
         self.cached_stage = Some(list);
+        self.last_vfx_revision = self.vfx.state_revision();
         self.stage_revision = self.stage_revision.wrapping_add(1).max(1);
         self.cached_stage.as_ref().map(|l| (l, self.stage_revision))
     }

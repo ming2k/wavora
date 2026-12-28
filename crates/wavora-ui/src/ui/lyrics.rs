@@ -4,10 +4,10 @@ use super::player::{
     stage_dock_playback_controls, stage_minimal_playback_controls,
 };
 use super::*;
-use crate::artwork::ArtworkEdgeGlow;
 use optics_ui::{CursorHint, Style};
-use std::cell::Cell;
-use std::time::Instant;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 use wavora_visuals::vfx::{
     AiryDeckConfig, AlignX, AlignY, DeckStyle, DockDeckConfig, LyricsStyle,
     PRESENTATION_DEFAULT_AIRY_WIDTH, PRESENTATION_DEFAULT_DETACHED_LYRICS_WIDTH,
@@ -56,138 +56,10 @@ pub(super) const LYRICS_FOCAL_RATIO: f32 = 0.50;
 const COVER_PAUSED_SCALE: f32 = 0.94;
 const COVER_PLAYING_SCALE: f32 = 1.0;
 const COVER_LIFT_RATE: f32 = 12.0;
-const COVER_GLOW_RATE: f32 = 8.0;
-const COVER_GLOW_EPSILON: f32 = 0.4;
-const EDGE_GLOW_DIRS: [(f32, f32); 4] = [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)];
 
-#[derive(Clone, Copy)]
-struct CoverGlowState {
-    edges: [[f32; 4]; 4],
-    last_frame: Instant,
-    initialized: bool,
-}
-
+#[cfg(test)]
 thread_local! {
-    static STAGE_COVER_GLOW: Cell<CoverGlowState> = Cell::new(CoverGlowState {
-        edges: [[0.0; 4]; 4],
-        last_frame: Instant::now(),
-        initialized: false,
-    });
-    #[cfg(test)]
     static LAST_OPTICS_SCROLL_Y: Cell<Option<f32>> = const { Cell::new(None) };
-}
-
-fn edge_to_f32(edge: [u8; 4]) -> [f32; 4] {
-    [
-        f32::from(edge[0]),
-        f32::from(edge[1]),
-        f32::from(edge[2]),
-        f32::from(edge[3]),
-    ]
-}
-
-fn edge_to_u8(edge: [f32; 4]) -> [u8; 4] {
-    [
-        edge[0].round().clamp(0.0, 255.0) as u8,
-        edge[1].round().clamp(0.0, 255.0) as u8,
-        edge[2].round().clamp(0.0, 255.0) as u8,
-        edge[3].round().clamp(0.0, 255.0) as u8,
-    ]
-}
-
-/// Smoothly interpolates one edge glow `[r, g, b, intensity]` toward `target`.
-/// When fading to or from an unlit dark edge (`intensity == 0`), hue is held
-/// cleanly so transitions never dip through muddy gray.
-pub(super) fn step_edge_glow(current: [f32; 4], target: [u8; 4], dt: f32) -> ([f32; 4], bool) {
-    let dt = dt.clamp(0.0, 0.1);
-    let alpha = 1.0 - (-dt * COVER_GLOW_RATE).exp();
-    let target_f = edge_to_f32(target);
-    let mut next = current;
-
-    if current[3] <= COVER_GLOW_EPSILON && target[3] > 0 {
-        // Waking from a dark edge: snap hue immediately and fade intensity in.
-        next[0] = target_f[0];
-        next[1] = target_f[1];
-        next[2] = target_f[2];
-    } else if target[3] > 0 {
-        for i in 0..3 {
-            next[i] = current[i] + (target_f[i] - current[i]) * alpha;
-        }
-    }
-    // Intensity always eases smoothly; fading to a dark edge preserves hue.
-    next[3] = current[3] + (target_f[3] - current[3]) * alpha;
-
-    let mut moving = false;
-    if (target_f[3] - next[3]).abs() <= COVER_GLOW_EPSILON {
-        next[3] = target_f[3];
-    } else {
-        moving = true;
-    }
-    if target[3] > 0 {
-        for i in 0..3 {
-            if (target_f[i] - next[i]).abs() <= COVER_GLOW_EPSILON {
-                next[i] = target_f[i];
-            } else {
-                moving = true;
-            }
-        }
-    }
-    (next, moving)
-}
-
-fn update_stage_cover_glow(target: ArtworkEdgeGlow, reduced_motion: bool) -> [[u8; 4]; 4] {
-    let target_edges = target.edges();
-    let now = Instant::now();
-    let (edges, animating) = STAGE_COVER_GLOW.with(|cell| {
-        let mut state = cell.get();
-        if !state.initialized || reduced_motion {
-            state.edges = target_edges.map(edge_to_f32);
-            state.last_frame = now;
-            state.initialized = true;
-            cell.set(state);
-            return (target_edges, false);
-        }
-        let dt = now
-            .saturating_duration_since(state.last_frame)
-            .as_secs_f32();
-        let mut moving = false;
-        let mut out = [[0_u8; 4]; 4];
-        for i in 0..4 {
-            let (next, edge_moving) = step_edge_glow(state.edges[i], target_edges[i], dt);
-            state.edges[i] = next;
-            out[i] = edge_to_u8(next);
-            moving |= edge_moving;
-        }
-        state.last_frame = now;
-        cell.set(state);
-        (out, moving)
-    });
-    if animating {
-        kit::mark_animation_pending();
-    }
-    edges
-}
-
-fn render_shadow_layers(
-    frame: &mut Frame,
-    size: f32,
-    radius: f32,
-    shadows: &[optics_ui::Shadow],
-    leaf: impl FnOnce(&mut Frame),
-) {
-    if let Some((first, rest)) = shadows.split_first() {
-        frame
-            .row()
-            .width(size)
-            .height(size)
-            .corner_radii(radius)
-            .shadow(*first)
-            .show(|frame| {
-                render_shadow_layers(frame, size, radius, rest, leaf);
-            });
-    } else {
-        leaf(frame);
-    }
 }
 
 #[cfg(test)]
@@ -262,7 +134,7 @@ pub(super) fn resolve_stage_wide_split_layout(
         WIDE_STAGE_MAX_WIDTH
     });
     // Guarantee comfortable symmetric outer breathing room (>= 8% each side)
-    // on desktop/fullscreen viewports so the cover and its subtle ambient rim
+    // on desktop/fullscreen viewports so the cover and lyrics
     // never hug or clip against the viewport bezel.
     let framed_cap = if inner_w >= 1000.0 {
         natural_stage_w.min(inner_w * 0.84)
@@ -942,7 +814,6 @@ pub(super) fn render_stage_floating_chrome(
         Glyph::Maximize
     };
 
-    frame.push_style(palette().stage_style(palette().text_tertiary));
     // 1. Centered floating collapse handle (exact 34×34 hit-box).
     frame.place(
         "lyrics-chrome-collapse",
@@ -1003,7 +874,6 @@ pub(super) fn render_stage_floating_chrome(
         );
     }
 
-    frame.pop_style();
     // 3. Floating stage deck (`Dock` in any layout, or `Airy` in `Overlay`/`Cinema`).
     let deck_collapse_opacity = dock_collapse_opacity(chrome_opacity, reduced_motion);
     if let Some(deck_rect) = geom.floating_deck_at(deck_collapse_opacity) {
@@ -1293,35 +1163,21 @@ fn render_stage_track_widget(
 }
 
 fn render_stage_cover_widget(
-    app: &App,
+    playing: bool,
     frame: &mut Frame,
     app_icons: &Icons,
     content_w: f32,
-    artwork: Option<ArtworkTexture>,
+    artwork: ArtworkTexture,
 ) {
     let p = palette();
-    let target_lift = if app.playback_state.is_active() {
+    let lift = if frame.reduced_motion() {
         1.0
     } else {
-        0.0
+        frame.approach("##stage-cover-lift", f32::from(playing), COVER_LIFT_RATE)
     };
-    let lift = frame.approach("##stage-cover-lift", target_lift, COVER_LIFT_RATE);
     let scale = stage_cover_scale(lift);
     let cover_size = (content_w * scale).round().max(1.0);
     let cover_radius = radius::LG * scale;
-    let target_glow = artwork.map_or(ArtworkEdgeGlow::NONE, |tex| tex.edge_glow);
-    let smooth_edges = update_stage_cover_glow(target_glow, frame.reduced_motion());
-    let mut shadows = [optics_ui::Shadow::NONE; 5];
-    let mut shadow_count = 0;
-    for (edge, dir) in smooth_edges.into_iter().zip(EDGE_GLOW_DIRS) {
-        let glow = p.stage_cover_edge_glow(edge, dir, lift);
-        if glow.color.a() > 0 {
-            shadows[shadow_count] = glow;
-            shadow_count += 1;
-        }
-    }
-    shadows[shadow_count] = p.elevation_stage_cover(lift);
-    shadow_count += 1;
     // Fixed outer square reserves `content_w × content_w` so play/pause
     // breathing never shifts surrounding metadata or transport.
     frame
@@ -1332,22 +1188,22 @@ fn render_stage_cover_widget(
         .cross(Align::Center)
         .show(|frame| {
             kit::fill(frame);
-            render_shadow_layers(
-                frame,
-                cover_size,
-                cover_radius,
-                &shadows[..shadow_count],
-                |frame| {
+            frame
+                .row()
+                .width(cover_size)
+                .height(cover_size)
+                .corner_radii(cover_radius)
+                .shadow(p.elevation_stage_cover(lift))
+                .show(|frame| {
                     kit::artwork(
                         frame,
                         app_icons,
-                        artwork,
+                        Some(artwork),
                         cover_size,
                         cover_radius,
                         Glyph::Album,
                     );
-                },
-            );
+                });
             kit::fill(frame);
         });
 }
@@ -1695,7 +1551,8 @@ fn render_airy_deck(
     cfg: AiryDeckConfig,
     centered_text: bool,
 ) {
-    let show_cover = cfg.cover && artwork.is_some();
+    let cover = artwork.filter(|_| cfg.cover);
+    let show_cover = cover.is_some();
     let has_controls = cfg.progress || cfg.controls;
     let meta_to_controls_gap = if show_cover { space::MD } else { space::LG };
     frame
@@ -1703,8 +1560,14 @@ fn render_airy_deck(
         .width(content_w)
         .cross(Align::Stretch)
         .show(|frame| {
-            if show_cover {
-                render_stage_cover_widget(app, frame, app_icons, content_w, artwork);
+            if let Some(artwork) = cover {
+                render_stage_cover_widget(
+                    app.playback_state.is_active(),
+                    frame,
+                    app_icons,
+                    content_w,
+                    artwork,
+                );
                 if cfg.track || has_controls {
                     frame.spacer(space::XL);
                 }
@@ -1834,14 +1697,9 @@ fn render_compact_lyrics_layout(
 
 /// Keep native wheel scrolling independent of the transport. Only materialize
 /// visible lines and overscan so long lyrics cannot exhaust the UI node arena.
-fn render_reader(
-    frame: &mut Frame,
-    id: &str,
-    text: &str,
-    rect: Rect,
-    text_width: f32,
-    compact: bool,
-) {
+fn render_reader(frame: &mut Frame, id: &str, text: &str, rect: Rect, key: LayoutKey) {
+    let text_width = key.width;
+    let compact = key.compact;
     let p = palette();
     let size = super::fonts::roles().scale
         * (if compact {
@@ -1849,6 +1707,21 @@ fn render_reader(
         } else {
             MAIN_IDLE_SIZE
         });
+    let layout = CueLayout::cached(key, || {
+        let measure = wrapped_height(frame, size, 1.14, text_width);
+        let mut start = 0;
+        let mut ranges = Vec::new();
+        let heights = text
+            .split('\n')
+            .map(|line| {
+                let end = start + line.len();
+                ranges.push(start..end);
+                start = end + 1;
+                measure(line) + CUE_ROW_PAD_Y
+            })
+            .collect();
+        (heights, ranges)
+    });
     let scroll_y = frame.scroll_offset(id).map_or(0.0, |(_, y)| y);
     #[cfg(test)]
     LAST_OPTICS_SCROLL_Y.with(|cell| cell.set(Some(scroll_y)));
@@ -1864,40 +1737,35 @@ fn render_reader(
                 .gap(0.0)
                 .cross(Align::Start)
                 .show(|frame| {
-                    let mut top = space::LG;
-                    let mut spacer = 0.0;
-                    for line in text.split('\n') {
-                        let h = measure_wrapped_text_height(frame, line, size, 1.14, text_width)
-                            + CUE_ROW_PAD_Y;
-                        if top + h < scroll_y - rect.h
-                            || top > scroll_y + rect.h * 2.0
-                            || line.trim().is_empty()
-                        {
-                            spacer += h;
-                        } else {
-                            if spacer > 0.0 {
-                                frame.spacer(spacer);
-                                spacer = 0.0;
-                            }
-                            frame
-                                .column()
-                                .width(text_width)
-                                .min_height(h)
-                                .show(|frame| {
-                                    frame
-                                        .text(line)
-                                        .size(size)
-                                        .weight(600.0)
-                                        .style(p.stage_style(p.stage_ink(u8::MAX)))
-                                        .wrap(true)
-                                        .max_width(text_width)
-                                        .show();
-                                });
+                    let mut cursor = 0.0;
+                    let top = scroll_y - space::LG;
+                    for i in layout.visible(top - rect.h, top + rect.h * 2.0) {
+                        let line = &text[layout.lines[i].clone()];
+                        if line.trim().is_empty() {
+                            continue;
                         }
-                        top += h;
+                        if layout.tops[i] > cursor {
+                            frame.spacer(layout.tops[i] - cursor);
+                        }
+                        let h = layout.heights[i];
+                        cursor = layout.tops[i] + h;
+                        frame
+                            .column()
+                            .width(text_width)
+                            .min_height(h)
+                            .show(|frame| {
+                                frame
+                                    .text(line)
+                                    .size(size)
+                                    .weight(600.0)
+                                    .style(p.stage_style(p.stage_ink(u8::MAX)))
+                                    .wrap(true)
+                                    .max_width(text_width)
+                                    .show();
+                            });
                     }
-                    if spacer > 0.0 {
-                        frame.spacer(spacer);
+                    if layout.total > cursor {
+                        frame.spacer(layout.total - cursor);
                     }
                 });
         });
@@ -1926,6 +1794,152 @@ fn render_lyrics_stream(
     frame.set_text_scale(f32::from(app.typography().interface_percent) / 100.);
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct LayoutKey {
+    generation: u64,
+    context: usize,
+    language: Language,
+    width: f32,
+    compact: bool,
+    family: optics_ui::FontFamily,
+    font_scale: f32,
+    display_scale: f32,
+}
+
+struct CueLayout {
+    key: LayoutKey,
+    // Content coordinates exclude viewport-dependent leading/trailing space.
+    tops: Vec<f32>,
+    centers: Vec<f32>,
+    heights: Vec<f32>,
+    // UTF-8 byte ranges for the untimed reader only.
+    lines: Vec<std::ops::Range<usize>>,
+    total: f32,
+}
+
+thread_local! {
+    // Only retain the last layout, never the document or any UI handles.
+    static CUE_LAYOUT: RefCell<Option<Rc<CueLayout>>> = const { RefCell::new(None) };
+}
+
+impl CueLayout {
+    fn cached(
+        key: LayoutKey,
+        measure: impl FnOnce() -> (Vec<f32>, Vec<std::ops::Range<usize>>),
+    ) -> Rc<Self> {
+        CUE_LAYOUT.with_borrow_mut(|slot| {
+            if let Some(layout) = slot
+                && layout.key == key
+            {
+                return Rc::clone(layout);
+            }
+            let (heights, lines) = measure();
+            let mut tops = Vec::with_capacity(heights.len());
+            let mut centers = Vec::with_capacity(heights.len());
+            let mut total = 0.0;
+            for &height in &heights {
+                tops.push(total);
+                centers.push(total + height * 0.5);
+                total += height;
+            }
+            let layout = Rc::new(Self {
+                key,
+                tops,
+                centers,
+                heights,
+                lines,
+                total,
+            });
+            *slot = Some(Rc::clone(&layout));
+            layout
+        })
+    }
+
+    fn visible(&self, top: f32, bottom: f32) -> std::ops::Range<usize> {
+        let start = self.tops.partition_point(|&y| y <= top).saturating_sub(1);
+        let end = self.tops.partition_point(|&y| y < bottom);
+        start..end
+    }
+
+    fn nearest(&self, y: f32) -> usize {
+        let i = self.centers.partition_point(|&center| center < y);
+        if i > 0 && (i == self.centers.len() || y - self.centers[i - 1] <= self.centers[i] - y) {
+            i - 1
+        } else {
+            i
+        }
+    }
+}
+
+// The transport owns the seek boundary. Only the native stream animates
+// emphasis, using real time even while audio is paused or buffering.
+#[derive(Clone, Copy)]
+struct CueRise {
+    generation: u64,
+    epoch: u64,
+    started: Instant,
+    from: f32,
+}
+
+impl CueRise {
+    const DURATION: Duration = Duration::from_millis(180);
+
+    fn weight(self, now: Instant) -> f32 {
+        let t = (now.saturating_duration_since(self.started).as_secs_f32()
+            / Self::DURATION.as_secs_f32())
+        .min(1.0);
+        // Quadratic ease-out gives immediate feedback and settles without overshoot.
+        1.0 - (1.0 - self.from) * (1.0 - t).powi(2)
+    }
+}
+
+thread_local! {
+    static CUE_RISE: Cell<Option<CueRise>> = const { Cell::new(None) };
+}
+
+fn stream_selection(
+    app: &mut App,
+    generation: u64,
+    selected: Option<usize>,
+    reduced_motion: bool,
+    now: Instant,
+) -> Option<(u64, f32)> {
+    let mut rise = CUE_RISE
+        .get()
+        .filter(|r| r.generation == generation && r.epoch == app.transport_epochs().1);
+    let previous = app.lyric_seek_start_ms();
+    if let Some(index) = selected {
+        let timing = app.lyric_timings()?.1.get(index)?;
+        let old = previous.map(|start| (start, rise.map_or(1.0, |r| r.weight(now))));
+        let from = stream_cue_weight(timing, app.smooth_position_ms(), old);
+        let continuing = previous == Some(timing.start_ms) && from < 1.0 && rise.is_some();
+        app.seek_to_lyric(index);
+        let epoch = app.transport_epochs().1;
+        rise = if continuing {
+            rise.map(|r| CueRise { epoch, ..r })
+        } else {
+            (from < 1.0).then_some(CueRise {
+                generation,
+                epoch,
+                started: now,
+                from,
+            })
+        };
+    }
+    let weight = if reduced_motion {
+        1.0
+    } else {
+        rise.map_or(1.0, |r| r.weight(now))
+    };
+    if weight < 1.0 {
+        kit::mark_animation_pending();
+    } else if rise.take().is_some() {
+        kit::mark_frame_dirty();
+    }
+    CUE_RISE.set(rise);
+    app.lyric_seek_start_ms().map(|start| (start, weight))
+}
+
 fn render_stream_content(
     app: &mut App,
     frame: &mut Frame,
@@ -1941,60 +1955,58 @@ fn render_stream_content(
         WIDE_MAX_LYRICS_WIDTH
     };
     let text_width = (width - space::MD * 2.0).clamp(180.0, max_text_width);
-    if let Some(text) = app.plain_lyrics() {
-        let id = format!("lyrics-reader-{:?}", app.current_track().map(|t| t.id));
-        render_reader(frame, &id, text, stream_rect, text_width, compact);
-        return;
-    }
-    let position_ms = app.smooth_position_ms();
-    let active = app.active_lyric_cues_at(position_ms);
-    let anchor_idx = app.anchor_lyric_cue_at(position_ms);
-    let row_width = width.max(180.0);
-
-    let Some((
-        cue_heights,
-        cue_tops,
-        cue_centers,
-        anchor_center_y,
-        top_padding,
-        bottom_padding,
-        total_scroll_height,
-    )) = (|| {
-        let document = app.lyrics()?;
-        if document.cues.is_empty() {
-            return None;
-        }
-
-        let heights: Vec<f32> = document
-            .cues
-            .iter()
-            .map(|cue| measure_cue_height(frame, cue, text_width, compact))
-            .collect();
-
-        // Always provide half-viewport top & bottom runway so every cue — from
-        // the first line to the last — can glide to exact vertical center (50%).
-        let first_h = heights.first().copied().unwrap_or(52.0);
-        let last_h = heights.last().copied().unwrap_or(52.0);
-        let top_pad = (height * LYRICS_FOCAL_RATIO - first_h * 0.5).max(0.0);
-        let bottom_pad = (height * (1.0 - LYRICS_FOCAL_RATIO) - last_h * 0.5).max(0.0);
-
-        let mut tops = Vec::with_capacity(heights.len());
-        let mut centers = Vec::with_capacity(heights.len());
-        let mut running = top_pad;
-        for &cue_h in &heights {
-            tops.push(running);
-            centers.push(running + cue_h * 0.5);
-            running += cue_h;
-        }
-        let total_h = running + bottom_pad;
-        let act_center = anchor_idx.and_then(|idx| centers.get(idx).copied());
-        Some((
-            heights, tops, centers, act_center, top_pad, bottom_pad, total_h,
-        ))
-    })()
-    else {
+    let Some((generation, _)) = app.lyric_timings() else {
         return;
     };
+    let key = LayoutKey {
+        generation,
+        context: frame.as_raw() as usize,
+        language: app.language(),
+        width: text_width,
+        compact,
+        family: frame.text_family(),
+        font_scale: super::fonts::roles().scale,
+        display_scale: frame.scale(),
+    };
+    if let Some(text) = app.plain_lyrics() {
+        let id = format!("lyrics-reader-{:?}", app.current_track().map(|t| t.id));
+        render_reader(frame, &id, text, stream_rect, key);
+        return;
+    }
+    let row_width = width.max(180.0);
+    let Some(document) = app.lyrics().filter(|doc| !doc.cues.is_empty()) else {
+        return;
+    };
+    let layout = CueLayout::cached(key, || {
+        let main_size = key.font_scale
+            * if compact {
+                MAIN_COMPACT_ACTIVE_SIZE
+            } else {
+                MAIN_ACTIVE_SIZE
+            };
+        let trans_size = key.font_scale
+            * if compact {
+                TRANS_COMPACT_ACTIVE_SIZE
+            } else {
+                TRANS_ACTIVE_SIZE
+            };
+        // Active bold text is wider than the regular face used by measure_text.
+        let main = wrapped_height(frame, main_size, 1.14, text_width);
+        let translation = wrapped_height(frame, trans_size, 1.06, text_width);
+        (
+            document
+                .cues
+                .iter()
+                .map(|cue| measure_cue_height(cue, &main, &translation))
+                .collect(),
+            Vec::new(),
+        )
+    });
+    let top_padding = (height * LYRICS_FOCAL_RATIO - layout.centers[0]).max(0.0);
+    let bottom_padding = (height * (1.0 - LYRICS_FOCAL_RATIO)
+        - layout.heights[layout.heights.len() - 1] * 0.5)
+        .max(0.0);
+    let total_scroll_height = top_padding + layout.total + bottom_padding;
 
     let max_scroll_y = (total_scroll_height - height).max(0.0);
 
@@ -2019,27 +2031,35 @@ fn render_stream_content(
         } else if app.end_lyrics_drag() {
             // A drag previews a position. Select the line nearest the focus.
             let focal = app.lyrics_scroll_current + height * LYRICS_FOCAL_RATIO;
-            selected = cue_centers
-                .iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| (*a - focal).abs().total_cmp(&(*b - focal).abs()))
-                .map(|(i, _)| i);
+            selected = Some(layout.nearest(focal - top_padding));
         } else if app.pointer_left_released() && pointer_in_stream {
             // A click must hit an actual row, excluding both end spacers.
-            let y = app.lyrics_scroll_current + py - stream_rect.y;
-            selected = cue_tops
+            let y = app.lyrics_scroll_current + py - stream_rect.y - top_padding;
+            selected = layout
+                .tops
                 .partition_point(|&top| top <= y)
                 .checked_sub(1)
-                .filter(|&i| y < cue_tops[i] + cue_heights[i]);
+                .filter(|&i| y < layout.tops[i] + layout.heights[i]);
         }
     }
-    let seek_target = selected.and_then(|i| app.lyrics()?.effective_cue_start_ms(i));
-    let snap_center_y = selected.map(|i| cue_centers[i]).or(anchor_center_y);
+    // Render the release frame on the same timeline as the scroll target.
+    let selection = stream_selection(
+        app,
+        generation,
+        selected,
+        frame.reduced_motion(),
+        Instant::now(),
+    );
+    let position_ms = app.smooth_position_ms();
+    let anchor_idx = app.anchor_lyric_cue_at(position_ms);
+    let snap_center_y = selected
+        .or(anchor_idx)
+        .map(|i| top_padding + layout.centers[i]);
     app.update_lyrics_scroll(snap_center_y, height, max_scroll_y, LYRICS_FOCAL_RATIO);
     let scroll_y = app.lyrics_scroll_current;
     let focal_content_y = scroll_y + height * LYRICS_FOCAL_RATIO;
 
-    let Some(document) = app.lyrics() else {
+    let (Some(document), Some((_, timings))) = (app.lyrics(), app.lyric_timings()) else {
         return;
     };
 
@@ -2060,40 +2080,29 @@ fn render_stream_content(
             .width(width)
             .height(height)
             .show(|frame| {
-                let window_top = scroll_y - height * 0.6;
-                let window_bottom = scroll_y + height * 1.6;
-                let mut pending_spacer = top_padding;
+                let viewport_top = scroll_y - top_padding;
+                let visible = layout.visible(viewport_top, viewport_top + height);
+                let mut cursor = 0.0;
                 let current_anchor = anchor_idx.unwrap_or(0);
 
-                for (index, cue) in document.cues.iter().enumerate() {
-                    let is_active = active.contains(&index);
-                    let line_height = cue_heights.get(index).copied().unwrap_or(52.0);
-                    let cue_top = cue_tops.get(index).copied().unwrap_or(0.0);
-                    let cue_center = cue_centers.get(index).copied().unwrap_or(cue_top);
-                    let in_window = cue_top + line_height >= window_top && cue_top <= window_bottom;
-
+                for index in visible {
+                    let cue = &document.cues[index];
+                    let line_height = layout.heights[index];
+                    let cue_top = top_padding + layout.tops[index];
+                    let cue_center = top_padding + layout.centers[index];
                     let edge_fade = lyrics_edge_fade(cue_top - scroll_y, line_height, height);
-
-                    // Highlight & scale belong exclusively to the currently playing
-                    // lyric — dragging previews position without prematurely
-                    // enlarging unconfirmed lines.
-                    let start_ms = document.effective_cue_start_ms(index).unwrap_or(0);
-                    let end_ms = document.effective_cue_end_ms(index).unwrap_or_else(|| {
-                        start_ms.saturating_add(
-                            wavora_domain::LyricsDocument::DEFAULT_CUE_FALLBACK_DURATION_MS,
-                        )
-                    });
-                    let w = cue_animation_weight_for_span(start_ms, end_ms, position_ms);
-                    let weight = if is_active { w.max(0.15) } else { w };
-
-                    if edge_fade <= 0.001 || !(in_window || is_active || weight > 0.02) {
-                        pending_spacer += line_height;
+                    if edge_fade <= 0.001 {
                         continue;
                     }
-                    if pending_spacer > 0.0 {
-                        frame.spacer(pending_spacer);
-                        pending_spacer = 0.0;
+                    let timing = &timings[index];
+                    let is_active =
+                        (timing.start_ms..timing.active_until_ms).contains(&position_ms);
+                    let weight = stream_cue_weight(timing, position_ms, selection);
+
+                    if cue_top > cursor {
+                        frame.spacer(cue_top - cursor);
                     }
+                    cursor = cue_top + line_height;
 
                     let dist_ratio =
                         ((cue_center - focal_content_y).abs() / (height * 0.55)).clamp(0.0, 1.0);
@@ -2120,7 +2129,7 @@ fn render_stream_content(
                         });
                 }
 
-                frame.spacer(pending_spacer + bottom_padding);
+                frame.spacer((total_scroll_height - cursor).max(0.0));
             });
     });
 
@@ -2132,10 +2141,6 @@ fn render_stream_content(
         cell.set(frame.scroll_offset("lyrics-scroll").map(|(_, y)| y));
     });
     frame.scroll_to("lyrics-scroll", 0.0, scroll_y);
-
-    if let Some(target) = seek_target {
-        app.seek_to_ms(target);
-    }
 }
 
 const CUE_ROW_PAD_Y: f32 = 9.0;
@@ -2180,6 +2185,37 @@ pub(super) fn cue_animation_weight(cue: &wavora_domain::LyricCue, position_ms: u
     cue_animation_weight_for_span(cue.start_ms, end_ms, position_ms)
 }
 
+pub(super) fn stream_cue_weight(
+    timing: &wavora_domain::LyricTiming,
+    position_ms: u64,
+    selection: Option<(u64, f32)>,
+) -> f32 {
+    // A jump skips the outgoing line. Replaying its release would briefly
+    // enlarge it, and would leave it highlighted indefinitely while paused.
+    if let Some((start, emphasis)) = selection {
+        if timing.active_until_ms <= start {
+            return 0.0;
+        }
+        if timing.start_ms == start {
+            if position_ms < timing.active_until_ms {
+                return emphasis;
+            }
+            // Very short cues can end during the rise. Never jump to full size.
+            return emphasis.min(cue_animation_weight_for_span(
+                timing.start_ms,
+                timing.end_ms,
+                position_ms,
+            ));
+        }
+    }
+    let weight = cue_animation_weight_for_span(timing.start_ms, timing.end_ms, position_ms);
+    if (timing.start_ms..timing.active_until_ms).contains(&position_ms) {
+        weight.max(0.15)
+    } else {
+        weight
+    }
+}
+
 fn cue_animation_weight_for_span(start_ms: u64, end_ms: u64, position_ms: u64) -> f32 {
     let attack_ms = App::LYRIC_CUE_ATTACK_MS;
     let release_ms = App::LYRIC_CUE_RELEASE_MS;
@@ -2203,90 +2239,77 @@ fn cue_animation_weight_for_span(start_ms: u64, end_ms: u64, position_ms: u64) -
     smoothstep(linear)
 }
 
-fn measure_wrapped_text_height(
+/// Measure common font metrics once per layout, including on a cold open.
+fn wrapped_height(
     frame: &Frame,
-    value: &str,
     size: f32,
     weight_scale: f32,
     max_width: f32,
-) -> f32 {
+) -> impl Fn(&str) -> f32 {
     let safe_w = max_width.max(80.0);
     let sample = frame.measure_text("Ag", size);
     let line_h = (sample.height * 1.12).max(size * 1.38);
     let space_w = frame.measure_text(" ", size).width * weight_scale;
-    let mut total_lines = 0usize;
+    move |value| {
+        let mut total_lines = 0usize;
 
-    for paragraph in value.split('\n') {
-        let full = frame.measure_text(paragraph, size);
-        if full.width * weight_scale <= safe_w {
-            total_lines += 1;
-            continue;
-        }
-        let mut lines = 1usize;
-        let mut current_w = 0.0_f32;
-        for word in paragraph.split_whitespace() {
-            let word_w = frame.measure_text(word, size).width * weight_scale;
-            if current_w <= 0.0 {
-                if word_w > safe_w {
-                    let extra = (word_w / safe_w).ceil().max(1.0) as usize - 1;
-                    lines += extra;
-                    current_w = word_w % safe_w;
+        for paragraph in value.split('\n') {
+            let full = frame.measure_text(paragraph, size);
+            if full.width * weight_scale <= safe_w {
+                total_lines += 1;
+                continue;
+            }
+            let mut lines = 1usize;
+            let mut current_w = 0.0_f32;
+            for word in paragraph.split_whitespace() {
+                let word_w = frame.measure_text(word, size).width * weight_scale;
+                if current_w <= 0.0 {
+                    if word_w > safe_w {
+                        let extra = (word_w / safe_w).ceil().max(1.0) as usize - 1;
+                        lines += extra;
+                        current_w = word_w % safe_w;
+                    } else {
+                        current_w = word_w;
+                    }
+                } else if current_w + space_w + word_w <= safe_w {
+                    current_w += space_w + word_w;
                 } else {
-                    current_w = word_w;
-                }
-            } else if current_w + space_w + word_w <= safe_w {
-                current_w += space_w + word_w;
-            } else {
-                lines += 1;
-                if word_w > safe_w {
-                    let extra = (word_w / safe_w).ceil().max(1.0) as usize - 1;
-                    lines += extra;
-                    current_w = word_w % safe_w;
-                } else {
-                    current_w = word_w;
+                    lines += 1;
+                    if word_w > safe_w {
+                        let extra = (word_w / safe_w).ceil().max(1.0) as usize - 1;
+                        lines += extra;
+                        current_w = word_w % safe_w;
+                    } else {
+                        current_w = word_w;
+                    }
                 }
             }
+            total_lines += lines;
         }
-        total_lines += lines;
-    }
 
-    (total_lines.max(1) as f32) * line_h
+        (total_lines.max(1) as f32) * line_h
+    }
 }
 
 /// Measures a stable, active-sized layout height for a lyric cue using the real
 /// text shaper with bold-advance compensation and word-aware wrapping so
 /// multi-line lyrics never overlap the next cue.
 fn measure_cue_height(
-    frame: &Frame,
     cue: &wavora_domain::LyricCue,
-    text_width: f32,
-    compact: bool,
+    main: &impl Fn(&str) -> f32,
+    translation: &impl Fn(&str) -> f32,
 ) -> f32 {
-    let main_max = super::fonts::roles().scale
-        * (if compact {
-            MAIN_COMPACT_ACTIVE_SIZE
-        } else {
-            MAIN_ACTIVE_SIZE
-        });
-    let trans_max = super::fonts::roles().scale
-        * (if compact {
-            TRANS_COMPACT_ACTIVE_SIZE
-        } else {
-            TRANS_ACTIVE_SIZE
-        });
     let mut h = CUE_ROW_PAD_Y * 2.0;
     let mut blocks = 0usize;
     if let Some(original) = cue.original_text() {
-        // Active main lyric renders at weight 740 (Bold), ~14% wider than
-        // Regular 400 reported by `measure_text`.
-        h += measure_wrapped_text_height(frame, &original.text, main_max, 1.14, text_width);
+        h += main(&original.text);
         blocks += 1;
     }
     for variant in cue.texts.iter().filter(|text| text.kind != "original") {
         if blocks > 0 {
             h += CUE_INNER_GAP;
         }
-        h += measure_wrapped_text_height(frame, &variant.text, trans_max, 1.06, text_width);
+        h += translation(&variant.text);
         blocks += 1;
     }
     h.max(40.0)
@@ -2361,6 +2384,130 @@ pub(super) fn lyric_cue_texts(
             .wrap(true)
             .max_width(width)
             .show();
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn lyrics_selection_rises_on_ui_time_and_settles_without_audio_updates() {
+        use wavora_app::{AppConfig, PersistenceStore};
+        use wavora_domain::{LyricCue, LyricsDocument};
+
+        let sandbox = tempfile::tempdir().unwrap();
+        let mut app = App::new(
+            AppConfig::default(),
+            PersistenceStore::in_dir(sandbox.path()),
+            &[],
+            SharedVisualState::default(),
+        )
+        .unwrap();
+        app.set_lyrics(Some(LyricsDocument {
+            cues: (1..=3)
+                .map(|i| LyricCue {
+                    id: i.to_string(),
+                    track_id: "main".into(),
+                    start_ms: i * 1000,
+                    end_ms: Some((i + 1) * 1000),
+                    texts: vec![],
+                })
+                .collect(),
+            ..LyricsDocument::default()
+        }));
+        let (generation, timings) = app.lyric_timings().unwrap();
+        let previous = timings[0];
+        let target = timings[1];
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut last = 0.0;
+        for ms in [0, 45, 90, 135, 180] {
+            // Selecting the same cue midway must preserve the original deadline.
+            let selected = (ms == 0 || ms == 90).then_some(1);
+            let snap = stream_selection(&mut app, generation, selected, false, at(ms));
+            assert_eq!(app.position_ms, 2000);
+            assert_eq!(stream_cue_weight(&previous, 2000, snap), 0.0);
+            let weight = stream_cue_weight(&target, 2000, snap);
+            assert!(weight >= last && weight <= 1.0);
+            if ms == 90 {
+                assert_eq!(weight, 0.75);
+            }
+            assert_eq!(kit::take_animations_pending(), ms < 180);
+            assert!(kit::take_frame_dirty());
+            last = weight;
+        }
+        assert_eq!(last, 1.0);
+        assert_eq!(
+            stream_selection(&mut app, generation, Some(1), false, at(200)),
+            Some((2000, 1.0))
+        );
+        assert!(!kit::take_animations_pending());
+        assert_eq!(
+            stream_selection(&mut app, generation, Some(2), false, at(210)),
+            Some((3000, 0.0))
+        );
+        assert!(kit::take_animations_pending());
+        assert_eq!(
+            stream_selection(&mut app, generation, Some(0), true, at(230)),
+            Some((1000, 1.0))
+        );
+        assert!(!kit::take_animations_pending());
+        app.seek_to_ms(0);
+        assert_eq!(
+            stream_selection(&mut app, generation, None, false, at(240)),
+            None
+        );
+    }
+
+    #[test]
+    fn lyrics_layout_reuses_measurements_and_invalidates_on_metric_changes() {
+        let key = LayoutKey {
+            generation: 0,
+            context: 0,
+            language: Language::English,
+            width: 500.0,
+            compact: false,
+            family: optics_ui::FontFamily::Sans,
+            font_scale: 1.0,
+            display_scale: 1.0,
+        };
+        let measure = || (vec![40., 60., 80., 40.], Vec::new());
+        let layout = CueLayout::cached(key, measure);
+        let hit = CueLayout::cached(key, || panic!("unexpected remeasurement"));
+        assert!(Rc::ptr_eq(&layout, &hit));
+        assert_eq!(layout.visible(45., 180.), 1..3);
+        assert_eq!(layout.visible(-80., -20.), 0..0);
+        assert_eq!(layout.nearest(45.), 0);
+        assert_eq!(layout.nearest(46.), 1);
+        assert_eq!(layout.nearest(250.), 3);
+        for changed in [
+            LayoutKey {
+                generation: 1,
+                ..key
+            },
+            LayoutKey { width: 510., ..key },
+            LayoutKey {
+                compact: true,
+                ..key
+            },
+            LayoutKey {
+                font_scale: 1.2,
+                ..key
+            },
+            LayoutKey {
+                display_scale: 2.,
+                ..key
+            },
+            LayoutKey {
+                family: optics_ui::FontFamily::Serif,
+                ..key
+            },
+            LayoutKey { context: 1, ..key },
+        ] {
+            let original = CueLayout::cached(key, measure);
+            assert!(!Rc::ptr_eq(&original, &CueLayout::cached(changed, measure)));
+        }
     }
 }
 

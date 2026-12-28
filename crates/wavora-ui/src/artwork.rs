@@ -23,123 +23,6 @@ fn next_texture_revision() -> u64 {
     NEXT_TEXTURE_REVISION.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Sampled directional edge colors (`[r, g, b, intensity]`) extracted from an
-/// album cover's four perimeter bands for directional ambient glow over dark
-/// stages. Dark/black edges naturally yield `intensity = 0` so they never cast
-/// muddy gray halos.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ArtworkEdgeGlow {
-    pub top: [u8; 4],
-    pub right: [u8; 4],
-    pub bottom: [u8; 4],
-    pub left: [u8; 4],
-}
-
-impl ArtworkEdgeGlow {
-    pub const NONE: Self = Self {
-        top: [0, 0, 0, 0],
-        right: [0, 0, 0, 0],
-        bottom: [0, 0, 0, 0],
-        left: [0, 0, 0, 0],
-    };
-
-    /// Returns the four edges in `(top, right, bottom, left)` order.
-    #[must_use]
-    pub const fn edges(self) -> [[u8; 4]; 4] {
-        [self.top, self.right, self.bottom, self.left]
-    }
-}
-
-/// Extracts directional `[r, g, b, intensity]` samples from the four outer
-/// perimeter bands (~10% depth) of an RGBA8 album cover.
-#[must_use]
-pub fn extract_edge_glow(width: u32, height: u32, rgba: &[u8]) -> ArtworkEdgeGlow {
-    const CHROMA_BOOST: f32 = 1.20;
-    let columns = width as usize;
-    let rows = height as usize;
-    if columns == 0 || rows == 0 || rgba.len() < columns.saturating_mul(rows).saturating_mul(4) {
-        return ArtworkEdgeGlow::NONE;
-    }
-    let band_x = (columns / 10).clamp(1, 24).min(columns);
-    let band_y = (rows / 10).clamp(1, 24).min(rows);
-    let sample_band = |x0: usize, x1: usize, y0: usize, y1: usize| -> [u8; 4] {
-        let span_x = x1.saturating_sub(x0).max(1);
-        let span_y = y1.saturating_sub(y0).max(1);
-        let step_x = (span_x / 24).max(1);
-        let step_y = (span_y / 24).max(1);
-
-        let mut r_sum = 0.0_f32;
-        let mut g_sum = 0.0_f32;
-        let mut b_sum = 0.0_f32;
-        let mut w_sum = 0.0_f32;
-        let mut energy_sum = 0.0_f32;
-        let mut chroma_sum = 0.0_f32;
-        let mut count = 0_u32;
-
-        let mut y = y0;
-        while y < y1 {
-            let row = y * columns;
-            let mut x = x0;
-            while x < x1 {
-                let idx = (row + x) * 4;
-                let alpha = rgba[idx + 3];
-                if alpha >= 32 {
-                    let red = f32::from(rgba[idx]) / 255.0;
-                    let green = f32::from(rgba[idx + 1]) / 255.0;
-                    let blue = f32::from(rgba[idx + 2]) / 255.0;
-                    let luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-                    let max_c = red.max(green).max(blue);
-                    let min_c = red.min(green).min(blue);
-                    let chroma = max_c - min_c;
-
-                    energy_sum += luma;
-                    chroma_sum += chroma;
-                    count += 1;
-
-                    let weight = luma * (0.25 + 1.75 * chroma);
-                    r_sum += red * weight;
-                    g_sum += green * weight;
-                    b_sum += blue * weight;
-                    w_sum += weight;
-                }
-                x += step_x;
-            }
-            y += step_y;
-        }
-
-        if count == 0 || w_sum <= 1e-4 {
-            return [0, 0, 0, 0];
-        }
-        let avg_energy = energy_sum / count as f32;
-        if avg_energy < 0.06 {
-            return [0, 0, 0, 0];
-        }
-        let avg_chroma = chroma_sum / count as f32;
-        let mut red = r_sum / w_sum;
-        let mut green = g_sum / w_sum;
-        let mut blue = b_sum / w_sum;
-
-        // Subtle chroma lift keeps colored edges vibrant against dark stages
-        // without turning muted covers into neon.
-        let gray = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-
-        red = (gray + (red - gray) * CHROMA_BOOST).clamp(0.0, 1.0);
-        green = (gray + (green - gray) * CHROMA_BOOST).clamp(0.0, 1.0);
-        blue = (gray + (blue - gray) * CHROMA_BOOST).clamp(0.0, 1.0);
-
-        let strength = (avg_energy.powf(0.75) * (0.72 + 0.28 * avg_chroma)).clamp(0.0, 1.0);
-        let to_u8 = |v: f32| -> u8 { (v * 255.0).round().clamp(0.0, 255.0) as u8 };
-        [to_u8(red), to_u8(green), to_u8(blue), to_u8(strength)]
-    };
-
-    ArtworkEdgeGlow {
-        top: sample_band(0, columns, 0, band_y),
-        right: sample_band(columns - band_x, columns, 0, rows),
-        bottom: sample_band(0, columns, rows - band_y, rows),
-        left: sample_band(0, band_x, 0, rows),
-    }
-}
-
 /// A live GPU artwork texture paired with a monotonic upload revision.
 ///
 /// The revision uniquely identifies each uploaded image across the process
@@ -149,7 +32,6 @@ pub fn extract_edge_glow(width: u32, height: u32, rgba: &[u8]) -> ArtworkEdgeGlo
 pub struct ArtworkTexture {
     pub raw: *mut c_void,
     pub revision: u64,
-    pub edge_glow: ArtworkEdgeGlow,
 }
 
 fn resolved_hashes() -> &'static Mutex<HashMap<String, [u8; 32]>> {
@@ -425,7 +307,7 @@ fn try_decode_cas_sync(uri: &str, size: u32) -> Option<(u32, u32, Vec<u8>)> {
 pub struct ArtworkCache<Tex = Image> {
     desired_uri: Option<String>,
     loaded_uri: Option<String>,
-    texture: Option<(Tex, u64, ArtworkEdgeGlow)>,
+    texture: Option<(Tex, u64)>,
     dirty: bool,
     pending: Option<(u64, String, Arc<AtomicBool>)>,
 }
@@ -462,14 +344,11 @@ impl<Tex> ArtworkCache<Tex> {
                 Some(decoded) => {
                     if self.desired_uri.as_deref() == Some(uri.as_str())
                         && let Some((width, height, pixels)) = decoded
+                        && let Some(image) = upload(width, height, &pixels)
                     {
-                        let edge_glow = extract_edge_glow(width, height, &pixels);
-                        let uploaded = upload(width, height, &pixels);
-                        if let Some(image) = uploaded {
-                            self.texture = Some((image, next_texture_revision(), edge_glow));
-                            changed = true;
-                            Application::request_frame();
-                        }
+                        self.texture = Some((image, next_texture_revision()));
+                        changed = true;
+                        Application::request_frame();
                     }
                 }
                 None => self.pending = Some((id, uri, cancel)),
@@ -499,8 +378,7 @@ impl<Tex> ArtworkCache<Tex> {
         if let Some((width, height, pixels)) = sync_decode(uri, ARTWORK_TEXTURE_SIZE)
             && let Some(image) = upload(width, height, &pixels)
         {
-            let edge_glow = extract_edge_glow(width, height, &pixels);
-            self.texture = Some((image, next_texture_revision(), edge_glow));
+            self.texture = Some((image, next_texture_revision()));
             drop(previous_texture);
             return true;
         }
@@ -543,10 +421,9 @@ impl ArtworkCache<Image> {
         (self.loaded_uri == self.desired_uri)
             .then_some(self.texture.as_ref())
             .flatten()
-            .map(|(image, revision, edge_glow)| ArtworkTexture {
+            .map(|(image, revision)| ArtworkTexture {
                 raw: image.as_raw().cast(),
                 revision: *revision,
-                edge_glow: *edge_glow,
             })
     }
 
@@ -841,7 +718,6 @@ where
         Some(ArtworkTexture {
             raw: image.as_raw().cast(),
             revision: *revision,
-            edge_glow: ArtworkEdgeGlow::NONE,
         })
     }
 
@@ -859,7 +735,6 @@ where
             .map(|(image, revision)| ArtworkTexture {
                 raw: image.as_raw().cast(),
                 revision: *revision,
-                edge_glow: ArtworkEdgeGlow::NONE,
             })
     }
 
@@ -889,7 +764,6 @@ where
         let handle = ArtworkTexture {
             raw: image.as_raw().cast(),
             revision,
-            edge_glow: ArtworkEdgeGlow::NONE,
         };
         self.clock = self.clock.saturating_add(1);
         let entry = self.entries.entry(key).or_default();
@@ -1175,15 +1049,12 @@ mod tests {
         let (first_ptr, first_rev) = cache
             .texture
             .as_ref()
-            .map(|(tex, rev, _)| ((&raw const **tex) as usize, *rev))
+            .map(|(tex, rev)| ((&raw const **tex) as usize, *rev))
             .expect("first texture");
 
         // Steady-state prepare must report no change and keep the same revision.
         assert!(!cache.prepare_with(upload, sync_decode));
-        assert_eq!(
-            cache.texture.as_ref().map(|(_, rev, _)| *rev),
-            Some(first_rev)
-        );
+        assert_eq!(cache.texture.as_ref().map(|(_, rev)| *rev), Some(first_rev));
 
         // Switching to a new cached track must allocate the replacement while
         // the previous texture is still alive (preventing LIFO allocator ABA)
@@ -1193,7 +1064,7 @@ mod tests {
         let (second_ptr, second_rev) = cache
             .texture
             .as_ref()
-            .map(|(tex, rev, _)| ((&raw const **tex) as usize, *rev))
+            .map(|(tex, rev)| ((&raw const **tex) as usize, *rev))
             .expect("second texture");
         assert_ne!(
             second_ptr, first_ptr,

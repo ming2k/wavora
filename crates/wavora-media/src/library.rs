@@ -157,8 +157,12 @@ pub struct ScannedTrack {
     pub acoustic_fingerprint: AcousticFingerprint,
 }
 
+/// Bump when tag extraction or embedded artwork projection changes.
+pub const METADATA_INDEX_VERSION: u32 = 1;
+
 #[derive(Debug, Clone)]
 pub struct CachedAudioEvidence {
+    pub metadata_version: u32,
     pub path: PathBuf,
     pub file: FileIdentity,
     pub audio_signature: [u8; 32],
@@ -246,6 +250,12 @@ impl AudioEvidenceCache {
                 .as_ref()
                 .filter(|f| f.algorithm == ACOUSTIC_FINGERPRINT_ALGORITHM)
         {
+            if cached.metadata_version != METADATA_INDEX_VERSION {
+                return EvidenceLookup::RefreshMetadata {
+                    audio_signature: cached.audio_signature,
+                    acoustic_fingerprint: fingerprint.clone(),
+                };
+            }
             return EvidenceLookup::ExactUnchanged(cached.audio_signature, fingerprint.clone());
         }
         let Some(key) = identity_key_of(identity) else {
@@ -260,7 +270,7 @@ impl AudioEvidenceCache {
                         .as_ref()
                         .filter(|f| f.algorithm == ACOUSTIC_FINGERPRINT_ALGORITHM)
                 {
-                    return EvidenceLookup::Moved {
+                    return EvidenceLookup::RefreshMetadata {
                         audio_signature: cached.audio_signature,
                         acoustic_fingerprint: fingerprint.clone(),
                     };
@@ -274,7 +284,7 @@ impl AudioEvidenceCache {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum EvidenceLookup {
     ExactUnchanged([u8; 32], AcousticFingerprint),
-    Moved {
+    RefreshMetadata {
         audio_signature: [u8; 32],
         acoustic_fingerprint: AcousticFingerprint,
     },
@@ -686,7 +696,7 @@ const MAX_SCAN_WORKERS_FLOOR: usize = 2;
 /// platform, restricted environment) is silently ignored — a scan that
 /// runs at normal priority is correct, merely less polite.
 #[allow(unsafe_code)]
-fn demote_scan_thread() {
+pub fn demote_scan_thread() {
     #[cfg(unix)]
     {
         // SAFETY: libc::nice only touches the calling thread's scheduling
@@ -991,14 +1001,13 @@ fn scan_path(
             }
             return ScanResult::Ignored;
         }
-        EvidenceLookup::Moved {
+        EvidenceLookup::RefreshMetadata {
             audio_signature,
             acoustic_fingerprint,
         } => Some((audio_signature, acoustic_fingerprint)),
         EvidenceLookup::Miss => None,
     };
-    // Consume the same open container for tags and PCM. A rename needs
-    // fresh metadata but can reuse both signatures without decoding again.
+    // Renames and metadata upgrades can both reuse the decoded evidence.
     let Some(mut probed) = probe_file(&canonical) else {
         return ScanResult::Rejected;
     };
@@ -1026,6 +1035,7 @@ fn scan_path(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(CachedAudioEvidence {
+            metadata_version: METADATA_INDEX_VERSION,
             path: canonical.clone(),
             file: identity,
             audio_signature,
@@ -1071,7 +1081,7 @@ fn cached_audio_evidence(
 ) -> Option<([u8; 32], AcousticFingerprint)> {
     match cache.lookup_evidence(path, identity) {
         EvidenceLookup::ExactUnchanged(sig, fp)
-        | EvidenceLookup::Moved {
+        | EvidenceLookup::RefreshMetadata {
             audio_signature: sig,
             acoustic_fingerprint: fp,
         } => Some((sig, fp)),
@@ -1244,7 +1254,7 @@ fn pcm_i16(sample: f32) -> i16 {
     scaled.round() as i16
 }
 
-fn file_identity(metadata: &std::fs::Metadata) -> FileIdentity {
+pub(crate) fn file_identity(metadata: &std::fs::Metadata) -> FileIdentity {
     let modified_ns = metadata
         .modified()
         .ok()
@@ -1400,6 +1410,7 @@ mod tests {
             modified_ns: 4,
         };
         let entry = CachedAudioEvidence {
+            metadata_version: METADATA_INDEX_VERSION,
             path: PathBuf::from("/music/old.flac"),
             file: identity,
             audio_signature: [5; 32],
@@ -1417,14 +1428,19 @@ mod tests {
             cache.lookup_evidence(Path::new("/music/old.flac"), identity),
             EvidenceLookup::ExactUnchanged(..)
         ));
-        // A moved file reconnects through its device and inode as EvidenceLookup::Moved.
+        let path = Path::new("/music/old.flac");
+        cache.by_path.get_mut(path).unwrap().metadata_version = 0;
+        assert!(matches!(cache.lookup_evidence(path,identity),
+            EvidenceLookup::RefreshMetadata { audio_signature, .. } if audio_signature == [5;32]));
+        cache.by_path.get_mut(path).unwrap().metadata_version = METADATA_INDEX_VERSION;
+        // A moved file reconnects through its device and inode.
         assert_eq!(
             cached_audio_evidence(&cache, Path::new("/music/renamed.flac"), identity),
             Some(([5; 32], AcousticFingerprint::from_parts(1, vec![7; 200])))
         );
         assert!(matches!(
             cache.lookup_evidence(Path::new("/music/renamed.flac"), identity),
-            EvidenceLookup::Moved { .. }
+            EvidenceLookup::RefreshMetadata { .. }
         ));
         assert_eq!(
             cached_audio_evidence(
@@ -1480,6 +1496,7 @@ mod tests {
         };
         let mut cache = AudioEvidenceCache::default();
         cache.insert(CachedAudioEvidence {
+            metadata_version: METADATA_INDEX_VERSION,
             path: PathBuf::from("/music/a.flac"),
             file: identity,
             audio_signature: [1; 32],
@@ -1487,6 +1504,7 @@ mod tests {
         });
         // Same identity, second path: a hardlink twin.
         cache.insert(CachedAudioEvidence {
+            metadata_version: METADATA_INDEX_VERSION,
             path: PathBuf::from("/music/b.flac"),
             file: identity,
             audio_signature: [1; 32],
@@ -1517,6 +1535,7 @@ mod tests {
             modified_ns: 1234,
         };
         cache.insert(CachedAudioEvidence {
+            metadata_version: METADATA_INDEX_VERSION,
             path: PathBuf::from("/music/a.flac"),
             file: moved,
             audio_signature: [2; 32],
@@ -1530,6 +1549,7 @@ mod tests {
         // Move b.flac off the shared identity too; now (9,77) has no holder
         // and must no longer reconnect anything.
         cache.insert(CachedAudioEvidence {
+            metadata_version: METADATA_INDEX_VERSION,
             path: PathBuf::from("/music/b.flac"),
             file: moved,
             audio_signature: [2; 32],
@@ -1546,6 +1566,7 @@ mod tests {
         };
         let mut rootless_cache = AudioEvidenceCache::default();
         rootless_cache.insert(CachedAudioEvidence {
+            metadata_version: METADATA_INDEX_VERSION,
             path: PathBuf::from("/music/nfs.flac"),
             file: rootless,
             audio_signature: [3; 32],
@@ -1876,6 +1897,7 @@ mod hot_scan_tests {
         };
         let mut cache = AudioEvidenceCache::default();
         cache.insert(CachedAudioEvidence {
+            metadata_version: METADATA_INDEX_VERSION,
             path: PathBuf::from("/tmp/wv3/lib/track1.flac"),
             file: observed,
             audio_signature: [7; 32],
@@ -1902,12 +1924,14 @@ mod hot_scan_tests {
             modified_ns: 200,
         };
         cache.insert(CachedAudioEvidence {
+            metadata_version: METADATA_INDEX_VERSION,
             path: PathBuf::from("/music/Album/01.flac"),
             file: observed,
             audio_signature: [7; 32],
             acoustic_fingerprint: Some(AcousticFingerprint::from_parts(1, vec![5; 200])),
         });
         cache.insert(CachedAudioEvidence {
+            metadata_version: METADATA_INDEX_VERSION,
             path: PathBuf::from("/music/Album2/01.flac"),
             file: sibling_id,
             audio_signature: [8; 32],

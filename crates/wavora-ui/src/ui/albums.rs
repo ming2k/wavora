@@ -26,6 +26,7 @@ pub(super) fn albums(
     height: f32,
     language: Language,
     galleries: Galleries<'_>,
+    scroll: &mut BrowseScroll,
     search_buf: &mut TextBuf,
 ) {
     app.albums();
@@ -74,13 +75,14 @@ pub(super) fn albums(
     });
     app.text_input_focused |= search.focused;
     let query = search_buf.as_str();
-    let scroll_id = if query.trim().is_empty() {
-        GRID_SCROLL_ID
+    let (scroll_id, saved) = if query.trim().is_empty() {
+        (GRID_SCROLL_ID, &mut scroll.albums)
     } else {
-        "albums-filtered-grid"
+        ("albums-filtered-grid", &mut scroll.filtered_albums)
     };
     if search.changed {
         if scroll_id != GRID_SCROLL_ID {
+            *saved = 0.0;
             frame.scroll_to(scroll_id, 0.0, 0.0);
         }
         kit::mark_animation_pending();
@@ -114,14 +116,12 @@ pub(super) fn albums(
     let row_height = card + kit::COVER_CARD_CHROME;
     let row_step = row_height + space::SM;
     let rows = count.div_ceil(columns);
-    let scroll_y = frame
-        .scroll_offset(scroll_id)
-        .map_or(0.0, |(_, y)| y)
-        .clamp(
-            0.0,
-            (rows as f32 * row_step - space::SM + kit::COLLECTION_SCROLL_INSETS.bottom - viewport)
-                .max(0.0),
-        );
+    let offset = frame.scroll_offset(scroll_id);
+    let scroll_y = offset.map_or(*saved, |(_, y)| y).clamp(
+        0.0,
+        (rows as f32 * row_step - space::SM + kit::COLLECTION_SCROLL_INSETS.bottom - viewport)
+            .max(0.0),
+    );
     let first = (scroll_y / row_step).floor() as usize;
     let visible = (viewport / row_step).ceil() as usize + 1;
     let start = first.saturating_sub(1).min(rows);
@@ -173,6 +173,7 @@ pub(super) fn albums(
                     }
                 });
         });
+    remember_scroll(frame, scroll_id, saved, offset.is_none());
     if let Some(key) = opened {
         app.open_album(&key);
     }
@@ -193,19 +194,25 @@ fn album_detail(
         return;
     };
     let token = album_token(&album.key);
-    let cover = if width >= track_table::ALBUM_MIN_WIDTH {
+    let cover = if width >= track_table::ALBUM_MIN_WIDTH
+        && height
+            >= album::DETAIL_HEADER
+                + collection::TOOLBAR_GAP
+                + track_table::HEADER_HEIGHT
+                + track_table::ROW_GAP
+                + track_table::ROW_HEIGHT
+    {
         album::DETAIL_HEADER
     } else {
         album::DETAIL_COVER_COMPACT
     };
 
     let header_width = (width - CONTENT_PAD).max(1.0);
-    let mut back = false;
     let mut play = None;
     frame
         .row()
         .width(header_width)
-        .height(album::DETAIL_HEADER)
+        .height(cover)
         .padding(Insets {
             left: collection::INSET,
             ..Insets::ZERO
@@ -222,19 +229,6 @@ fn album_detail(
                 Glyph::Album,
             );
             frame.column().flex(1.0).gap(space::SM).show(|frame| {
-                frame.row().items_center().show(|frame| {
-                    if kit::button(
-                        frame,
-                        "album-back",
-                        text(language, Key::AlbumsTitle),
-                        Some(app_icons.get(Glyph::ChevronLeft)),
-                        Tone::Ghost,
-                    )
-                    .clicked
-                    {
-                        back = true;
-                    }
-                });
                 frame
                     .text(&album.title)
                     .size(type_scale::DISPLAY)
@@ -287,7 +281,7 @@ fn album_detail(
             width: 64.0,
         },
     ];
-    let table_height = (height - album::DETAIL_HEADER - space::LG).max(control::XS);
+    let table_height = (height - cover - collection::TOOLBAR_GAP).max(control::XS);
     frame.size_next(width, table_height);
     let rows: Vec<Option<&Track>> = album.tracks.iter().map(|&id| app.track_by_id(id)).collect();
     let current = app.current_track().map(|track| track.id);
@@ -299,6 +293,7 @@ fn album_detail(
         &columns,
         rows.len(),
         TableOpts {
+            initial_scroll: 0.0,
             right_pressed: app.table_right_pressed(),
             show_header: true,
             title_column: 1,
@@ -335,9 +330,6 @@ fn album_detail(
     });
     if let Some((track_id, anchor)) = context {
         crate::ui::menu_ui::open_track_row_menu(app, track_id, anchor);
-    }
-    if back {
-        app.close_album();
     }
     if let Some(start) = play {
         app.play_album(&album.key, start);

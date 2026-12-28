@@ -127,7 +127,8 @@ pub(super) fn format_gallery(frame: &mut Frame, app_icons: &Icons, width: f32, l
         p.text,
     );
     let audio = wavora_media::SUPPORTED_AUDIO_EXTENSIONS;
-    let total = audio.len() + 1;
+    let lyrics = wavora_media::LYRIC_SIDECAR_EXTENSIONS;
+    let total = audio.len() + lyrics.len();
     let content = width - kit::CARD_PADDING * 2.0;
     let (capacity, _) = kit::columns_for(content, control::FORMAT_TILE_MIN, space::SM, total);
     let columns = total.div_ceil(total.div_ceil(capacity));
@@ -147,7 +148,11 @@ pub(super) fn format_gallery(frame: &mut Frame, app_icons: &Icons, width: f32, l
                         };
                         (ext, Glyph::Waveform, detail)
                     }
-                    None => ("ttml", Glyph::Lyrics, text(language, Key::Lyrics)),
+                    None => (
+                        lyrics[index - audio.len()],
+                        Glyph::Lyrics,
+                        text(language, Key::Lyrics),
+                    ),
                 };
                 frame
                     .column()

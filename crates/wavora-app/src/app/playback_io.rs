@@ -38,26 +38,18 @@ pub(super) struct PlaybackIo {
     hint_for: Option<TrackId>,
 }
 
-fn load(catalog: &Catalog, request: &Request) -> LyricsResult {
-    let signature = std::cell::OnceCell::new();
-    load_lyrics(&request.uri, |doc| {
-        let binding = if doc.pcm_signature_binding().is_some() {
-            signature
-                .get_or_init(|| {
-                    catalog
-                        .audio_signature(request.id)
-                        .map(|bytes| bytes.map(|s| helpers::hex_bytes(&s)))
-                        .map_err(|e| e.to_string())
-                })
-                .as_ref()
-                .map_err(Clone::clone)?
-                .as_deref()
-        } else {
-            None
-        };
-        doc.validate_media_binding(request.duration_ms, binding)
-            .map_err(|e| e.to_string())
-    })
+fn load(
+    catalog: &Catalog,
+    cache: Option<&wavora_library::LyricsCache>,
+    request: &Request,
+) -> LyricsResult {
+    lyrics_index::playback(
+        cache,
+        catalog,
+        request.id,
+        &request.uri,
+        request.duration_ms,
+    )
     .map(|result| {
         result.map(|loaded| {
             for diagnostic in loaded.diagnostics {
@@ -69,7 +61,7 @@ fn load(catalog: &Catalog, request: &Request) -> LyricsResult {
 }
 
 impl PlaybackIo {
-    pub(super) fn new(mut catalog: Catalog) -> io::Result<Self> {
+    pub(super) fn new(mut catalog: Catalog, cache_dir: PathBuf) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel::<Request>();
         let (results_tx, results) = mpsc::channel();
         let wake: Wake = Arc::default();
@@ -79,6 +71,7 @@ impl PlaybackIo {
         let worker = std::thread::Builder::new()
             .name("wavora-history".into())
             .spawn(move || {
+                let cache = wavora_library::LyricsCache::open(&cache_dir).ok();
                 let wake_ui = || {
                     let callback = notify
                         .lock()
@@ -89,12 +82,12 @@ impl PlaybackIo {
                     }
                 };
                 for request in rx {
-                    // Load lyrics first (purely read-only under WAL) so
+                    // Load lyrics first using a separate cache so
                     // lyric display never stalls behind a SQLite write lock.
                     // Skip lyrics I/O when a newer track selection has already
                     // invalidated this request's serial.
                     let lyrics = (worker_serial.load(Ordering::Acquire) == request.serial)
-                        .then(|| load(&catalog, &request));
+                        .then(|| load(&catalog, cache.as_ref(), &request));
                     if let Some(lyrics) = lyrics
                         && (request.report_missing || !matches!(lyrics, Ok(None)))
                     {

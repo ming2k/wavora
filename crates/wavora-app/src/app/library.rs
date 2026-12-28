@@ -311,12 +311,6 @@ impl App {
         {
             self.close_track_menu();
         }
-        if self
-            .playlist_picker
-            .is_some_and(|picker| !self.track_index.contains_key(&picker.track_id))
-        {
-            self.playlist_picker = None;
-        }
         // Removals shift every index above the holes, and the visible lists
         // hold *indices* into `tracks`; they cannot be patched cheaply, so they
         // are invalidated and re-derived on the next read.
@@ -434,12 +428,6 @@ impl App {
             .is_some_and(|menu| !self.track_index.contains_key(&menu.track_id))
         {
             self.close_track_menu();
-        }
-        if self
-            .playlist_picker
-            .is_some_and(|picker| !self.track_index.contains_key(&picker.track_id))
-        {
-            self.playlist_picker = None;
         }
         self.sync_library_queue();
         self.derived.invalidate_tracks();
@@ -1327,6 +1315,215 @@ mod watcher_event_tests {
             app.toast.as_ref().unwrap().0,
             text(app.language, Key::LyricsMissing)
         );
+    }
+
+    #[test]
+    fn lyrics_rebuild_replaces_matching_negative_hits_and_refreshes_current_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PersistenceStore::in_dir(dir.path());
+        let cache = wavora_library::LyricsCache::open(store.cache_dir()).unwrap();
+        let mut app = test_app(dir.path());
+        let audio = dir.path().join("single.wav");
+        write_silent_wav(&audio, 8);
+        let sidecar = audio.with_extension("lrc");
+        let content = "[00:00.01]fresh";
+        std::fs::write(&sidecar, content).unwrap();
+        let track = app
+            .catalog
+            .reconcile(&scanned_track(audio.to_str().unwrap(), "Single", 1))
+            .unwrap();
+        let key = wavora_media::lyrics_source_key(&track.uri, track.duration_ms, &[1; 32]).unwrap();
+        // Simulate a previous parser missing the sidecar with identical file evidence.
+        assert!(
+            cache
+                .store(
+                    track.id,
+                    &key,
+                    &track.uri,
+                    track.duration_ms,
+                    &[1; 32],
+                    None
+                )
+                .unwrap()
+        );
+        assert!(cache.lookup(track.id, &key).unwrap().is_none());
+        app.catalog.set_favorite(track.id, true).unwrap();
+        app.insert_track(track.clone());
+        app.current_index = Some(0);
+        app.view = View::Settings;
+        app.settings_category = SettingsCategory::Library;
+        let version = app.catalog.data_version().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.set_wakeup_callback(move || {
+            let _ = tx.send(());
+        });
+        app.rebuild_lyrics_index();
+        app.rebuild_lyrics_index();
+        assert!(app.lyrics_rebuild_status().busy());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.lyrics_text().is_none() {
+            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            app.poll_lyrics_rebuild();
+            app.poll_playback_io();
+        }
+        assert_eq!(
+            app.lyrics_rebuild_status(),
+            LyricsRebuild::Finished {
+                checked: 1,
+                skipped: 0
+            }
+        );
+        assert_eq!(app.lyrics_text().as_deref(), Some("fresh"));
+        assert!(cache.lookup(track.id, &key).unwrap().is_some());
+        assert!(!cache.rebuild_pending().unwrap());
+        assert_eq!(std::fs::read_to_string(sidecar).unwrap(), content);
+        assert_eq!(app.catalog.data_version().unwrap(), version);
+        assert!(app.catalog.available_tracks().unwrap()[0].favorite);
+        assert_eq!(app.catalog.recent_tracks(1).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn lyrics_rebuild_resumes_in_manual_mode_and_skips_unavailable_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PersistenceStore::in_dir(dir.path());
+        let mut cache = wavora_library::LyricsCache::open(store.cache_dir()).unwrap();
+        let config = AppConfig {
+            scan_policy: ScanPolicy::Manual,
+            ..AppConfig::default()
+        };
+        let mut app = App::new(config.clone(), store, &[], SharedVisualState::default()).unwrap();
+        for i in 1..=130u8 {
+            let path = dir.path().join(format!("{i}.wav"));
+            if i != 129 {
+                write_silent_wav(&path, 8);
+            }
+            let track = app
+                .catalog
+                .reconcile(&scanned_track(path.to_str().unwrap(), "Track", i))
+                .unwrap();
+            if i == 130 {
+                app.catalog.set_unavailable(&[track.id]).unwrap();
+            }
+        }
+        drop(app);
+        cache.begin_rebuild().unwrap();
+        let mut app = App::new(
+            config,
+            PersistenceStore::in_dir(dir.path()),
+            &[],
+            SharedVisualState::default(),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.poll_lyrics_rebuild();
+            if let LyricsRebuild::Finished { checked, skipped } = app.lyrics_rebuild_status() {
+                assert_eq!((checked, skipped), (129, 1));
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(!cache.rebuild_pending().unwrap());
+        assert!(!app.scanning);
+    }
+
+    #[test]
+    fn lyrics_index_backfills_unchanged_audio_and_rechecks_negative_hits() {
+        use wavora_library::LyricsCache;
+        use wavora_media::lyrics_source_key;
+        let sandbox = tempfile::tempdir().unwrap();
+        let store = PersistenceStore::in_dir(sandbox.path());
+        let cache = LyricsCache::open(store.cache_dir()).unwrap();
+        let path = sandbox.path().join("track.wav");
+        write_silent_wav(&path, 8);
+        let mut app = test_app(sandbox.path());
+        // Simulate a pre-index catalog row, with no initial playback request.
+        let track = app
+            .catalog
+            .reconcile(&scanned_track(path.to_str().unwrap(), "Old", 1))
+            .unwrap();
+        let version = app.catalog.data_version().unwrap();
+        let check = |app: &mut App| {
+            let key = lyrics_source_key(&track.uri, track.duration_ms, &[1; 32]).unwrap();
+            app.apply_library_events([LibraryEvent::TrackUnchanged {
+                uri: track.uri.clone(),
+            }]);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !cache.contains(track.id, &key) {
+                assert!(
+                    Instant::now() < deadline,
+                    "background cache write timed out"
+                );
+                std::thread::yield_now();
+            }
+            cache.lookup(track.id, &key).expect("cache entry")
+        };
+        assert!(check(&mut app).is_none());
+        let sidecar = path.with_extension("lrc");
+        std::fs::write(&sidecar, "[00:00.01]first").unwrap();
+        let hit = check(&mut app).unwrap();
+        assert_eq!(
+            hit.content.timeline().unwrap().cues[0].texts[0].text,
+            "first"
+        );
+        std::fs::write(path.with_extension("ttml"), minimal_ttml("better")).unwrap();
+        assert_eq!(
+            check(&mut app).unwrap().format,
+            wavora_media::LyricsFormat::Ttml
+        );
+        std::fs::remove_file(path.with_extension("ttml")).unwrap();
+        assert_eq!(
+            check(&mut app).unwrap().format,
+            wavora_media::LyricsFormat::Lrc
+        );
+        std::fs::remove_file(sidecar).unwrap();
+        assert!(check(&mut app).is_none());
+        assert_eq!(app.catalog.data_version().unwrap(), version);
+        assert_eq!(app.catalog.recent_tracks(1).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn lyrics_index_playback_reuses_persisted_result_and_recovers_without_cache() {
+        use wavora_library::LyricsCache;
+        let sandbox = tempfile::tempdir().unwrap();
+        let store = PersistenceStore::in_dir(sandbox.path());
+        let audio = sandbox.path().join("track.flac");
+        std::fs::write(
+            &audio,
+            include_bytes!("../../../wavora-media/tests/fixtures/lyric.flac"),
+        )
+        .unwrap();
+        let mut catalog = Catalog::open(store.catalog_path()).unwrap();
+        let track = catalog
+            .reconcile(&scanned_track(audio.to_str().unwrap(), "Song", 1))
+            .unwrap();
+        let load = |cache: Option<&LyricsCache>| {
+            lyrics_index::playback(cache, &catalog, track.id, &track.uri, track.duration_ms)
+                .unwrap()
+                .unwrap()
+        };
+        let cache = LyricsCache::open(store.cache_dir()).unwrap();
+        let mut loaded = load(Some(&cache));
+        let key = wavora_media::lyrics_source_key(&track.uri, track.duration_ms, &[1; 32]).unwrap();
+        assert!(cache.contains(track.id, &key));
+        // A distinguishable valid cache entry proves playback skips tag parsing.
+        loaded.content = LyricsContent::Plain("cached".into());
+        cache
+            .store(
+                track.id,
+                &key,
+                &track.uri,
+                track.duration_ms,
+                &[1; 32],
+                Some(&loaded),
+            )
+            .unwrap();
+        drop(cache);
+        let reopened = LyricsCache::open(store.cache_dir()).unwrap();
+        assert!(matches!(load(Some(&reopened)).content, LyricsContent::Plain(s) if s == "cached"));
+        assert!(load(None).content.timeline().is_some());
     }
 
     #[test]

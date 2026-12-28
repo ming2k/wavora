@@ -81,6 +81,51 @@ pub(super) fn vfx_studio(
         });
 }
 
+fn motion_settings(app: &mut App, frame: &mut Frame, language: Language, width: f32) {
+    use wavora_app::VfxMotion;
+    let options = [
+        (VfxMotion::Smooth, Key::VfxSmooth, Key::VfxSmoothDesc),
+        (VfxMotion::Balanced, Key::VfxBalanced, Key::VfxBalancedDesc),
+        (VfxMotion::Eco, Key::VfxEco, Key::VfxEcoDesc),
+    ];
+    let labels = options.map(|(_, label, _)| text(language, label));
+    let mut selected = options
+        .iter()
+        .position(|(mode, _, _)| *mode == app.vfx_motion())
+        .unwrap_or(1);
+    frame
+        .column()
+        .gap(space::XS)
+        .cross(Align::Start)
+        .show(|frame| {
+            kit::text_strong(
+                frame,
+                text(language, Key::VfxMotion),
+                type_scale::CAPTION,
+                palette().text,
+            );
+            if kit::segmented_with(
+                frame,
+                "vfx-motion",
+                &mut selected,
+                &labels,
+                kit::SegmentedOpts {
+                    width: Some(width),
+                    ..Default::default()
+                },
+            ) {
+                app.set_vfx_motion(options[selected].0);
+            }
+            frame
+                .text(text(language, options[selected].2))
+                .size(type_scale::CAPTION)
+                .color(palette().text_secondary)
+                .wrap(true)
+                .max_width(width)
+                .show();
+        });
+}
+
 fn is_zh(language: Language) -> bool {
     matches!(language, Language::SimplifiedChinese)
 }
@@ -423,6 +468,8 @@ fn vfx_inspector(
                                     }
                                 });
                         }
+
+                        motion_settings(app, frame, language, inner_w);
 
                         // 3. VFX Timing Offset (auto-detected audio transport + additive -400..+600 ms user trim)
                         let current_offset_ms = app.av_sync_offset_ms();

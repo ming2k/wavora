@@ -32,12 +32,21 @@ pixels wide even when only one or two playlists exist. Each card has one
 click target for the sleeve, record and title. Only visible rows and their
 immediate neighbors are built and request artwork. New Playlist opens a
 centered modal with a focused name field, optional description and cover preview.
-The detail view hides the cover on narrow cards while keeping Change cover
-available. Deletion requires confirmation in a modal naming the playlist.
+The detail header pairs a subdued record and sleeve with the playlist title,
+optional description, track count and total duration. A primary playback pill
+sits beside frameless shuffle, add and more controls. Narrow views hide the
+cover and collapse the pill to an icon as needed. More playlist actions
+contains Edit description, Change cover and Delete playlist. Deletion requires confirmation in a modal naming the playlist.
 In Songs, Favorites, Recent and playlist tables, a single click selects
 the row and a double click starts playback. Use a tonal background for
 selection and accent text for the current track. The context menu and
-its playlist picker temporarily highlight the targeted occurrence.
+its playlist submenu temporarily highlight the targeted occurrence.
+Keep the expanded row highlighted while the pointer enters its submenu.
+Separate the two surfaces by one panel inset when space permits and align
+the first child row with its trigger. Pointer entry highlights the row under
+the cursor. Keyboard expansion highlights the first enabled child. The submenu opens on
+hover, click or Right and flips left when the right edge is constrained.
+Checked rows toggle membership without closing the menu.
 Hover and press add neutral feedback without changing which track is
 selected or playing. Keyboard navigation retains the Optics focus ring.
 Album cards lift the cover and caption together on hover. Reserve accent
@@ -46,8 +55,25 @@ its album. The indicator follows transport time, stays still when paused
 or motion is reduced, and never schedules its own frames. Artwork-only
 queue rows show it on the cover instead of a hover action.
 
-Keep playlist controls stable when selecting tracks. The **Back to playlists** button above the title
-returns to the grid. The transport follows the active queue. Row-specific
+The shell owns the back row on Recently Played, album details and playlist
+details. Use a compact left chevron and the localized destination name above
+the page content. The button and **Alt + Left** share the same destination.
+An album opened from Recently Played returns there. Restore the parent scroll
+position and preserve the album filter when returning.
+
+Playlist cards open details from the sleeve, title or disclosure chevron.
+For playable cards, hovering or focusing the card slides out the record
+and reveals its accent label. Only hovering or focusing the record control
+fades in the compact play or pause glyph between the grooves. Keep the
+sleeve, caption and hit target fixed.
+The record control stays in the tab order and accepts a direct click before
+the animation completes. Reduced motion keeps the record still.
+
+The current playlist shows the shared playback bars on the record. Use
+accent ink while playing and muted, stationary bars while paused. Fade the
+bars out as the action appears. Both gallery and detail controls
+preserve the current queue occurrence. Keep detail controls stable when
+selecting tracks. Row-specific
 move and remove actions live in the track context menu. The root overlay
 opens that menu once for each secondary click, in the same ID scope that
 renders it.
@@ -150,6 +176,21 @@ forces a full repaint on resume even when the window size stays the same.
    current page and that retrying after the policy changes opens lyrics.
    Decline an exit as well and check that the stage remains usable.
 
+## Playback bar
+
+Keep equal space on both sides of Play as the window resizes. The track
+summary shares the player surface and highlights on hover. Keep Favorite
+outside the track details target. Give the artist priority over the album
+when space is tight. If only an album is available, use it as the primary
+metadata label.
+
+Shuffle and Repeat One flank the transport. Selecting either switches
+directly to that mode. Selecting the active mode restores Sequential.
+Keep the seek knob diameter fixed because Optics uses it to map pointer
+positions to playback time. Emphasize the rail on hover and drag. Leave
+wheel input to the surrounding container. Group Volume and Speed together
+and leave extra space before Lyrics, Add to Playlist and Queue when possible.
+
 ## Surface Hierarchy
 
 | Role (`Palette`) | Plane | Intended Use | Border | Shadow |
@@ -172,6 +213,11 @@ consistent across cards and panels. Inputs stay neutral and lighter than their p
 EQ deck uses `surface_control` with a brighter graph and darker fader rails.
 
 ## Settings layout
+
+Order the tabs as **Interface**, **Library**, **SFX** and **VFX**. Open Interface
+on first use and keep the selected tab during the session. Each scrolling tab
+has its own scroll position. Put language first in Interface, file locations
+in Library under Local storage, and the playback and effects reset in SFX.
 
 The content card applies `settings::PAGE_PAD` on the top, left and bottom. Settings
 reserves the same space on the right for every tab. Scrolling pages place
@@ -225,6 +271,17 @@ Optics Z-band:
 | `Band::Notify` | `elevation_toast(opacity)` | Playback mode/speed toasts, transient status toasts | Light ambient lift scaled smoothly with toast `opacity` |
 | `Band::Popup` | `elevation_popover()` | Volume popover, speed picker, playlist picker, track info popover, context menus | Medium lift; `transient: true` |
 | `Band::Modal` | `elevation_modal()` | Confirmation dialogs and blocking overlays | Deep lift above dimmed backdrop |
+
+### Lyrics stage artwork
+
+The floating cover in the airy deck uses one downward shadow from
+`Palette::elevation_stage_cover`. The stage background supplies ambient
+color. Keep the cover edges free of glow so bright artwork cannot wash out
+the background or draw a second outline around the image.
+
+Reserve the full square through play and pause so the title, timeline and
+transport stay fixed. With reduced motion enabled, keep the artwork at full
+size in both states.
 
 ## Component Selection Rules
 

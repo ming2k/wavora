@@ -32,7 +32,7 @@ use lyrics::{
     StageFloatingChromeGeometry, lyrics_with_offset, render_stage_floating_chrome,
     stage_has_behind_glass_ui,
 };
-use menu_ui::{track_playlist_picker, track_row_menu};
+use menu_ui::track_row_menu;
 use player::{playback_mode_toast, playback_speed_toast, player_bar};
 pub use playlists::PlaylistDialog;
 use playlists::playlists as playlists_page;
@@ -47,6 +47,7 @@ pub use window_chrome::Action as WindowAction;
 // (re-exports would force the items to crate-visible).
 
 use crate::artwork::{ArtworkGallery, ArtworkTexture};
+use crate::ui_widgets::tokens::player::HEIGHT as PLAYER_HEIGHT;
 use crate::ui_widgets::tokens::{
     collection, control, icon as icon_size, radius, space, type_scale,
 };
@@ -71,12 +72,6 @@ const GAP: f32 = space::MD;
 /// Visual content margin inside the main surface card.
 pub(super) const CONTENT_PAD: f32 = space::XXL + space::XS;
 const HEADER_HEIGHT: f32 = control::MD;
-/// The floating player card.
-const PLAYER_HEIGHT: f32 = 72.0;
-const TIMELINE_TRACK_THICKNESS: f32 = 4.0;
-const TIMELINE_KNOB_SIZE: f32 = 12.0;
-const TIMELINE_TIME_WIDTH: f32 = 40.0;
-const TIMELINE_GAP: f32 = 10.0;
 const QUEUE_PANEL_WIDTH: f32 = 300.0;
 /// Symmetric horizontal/vertical padding of the compact artwork-only queue rail.
 /// Must be at least [`crate::ui_widgets::SCROLLBAR_RESERVE`] so overflowing
@@ -124,6 +119,22 @@ pub(super) fn lyrics_curtain_geometry(height: f32, progress: f32) -> LyricsCurta
         content_opacity,
         mid_flight,
     }
+}
+
+// The stage image carries the curtain's corner clip. Do not add a
+// second, full-window rounded layer to this translated viewport.
+fn stage_viewport(
+    frame: &mut Frame,
+    list: &optics_gfx::DisplayList,
+    revision: u64,
+    width: f32,
+    height: f32,
+) {
+    frame
+        .viewport("visual-stage", Some(list), revision)
+        .width(width)
+        .height(height)
+        .show();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -312,8 +323,28 @@ pub struct StageHost<'a> {
     pub input: &'a optics_ui::Input,
 }
 
+/// Optics releases a scroll node while its page is absent. Keep the offset
+/// per window so virtual grids can build the right rows before remounting.
+#[derive(Default)]
+struct BrowseScroll {
+    home: f32,
+    recent: f32,
+    albums: f32,
+    filtered_albums: f32,
+    playlists: f32,
+}
+
+fn remember_scroll(frame: &mut Frame, id: &str, saved: &mut f32, restore: bool) {
+    if restore && *saved > 0.0 {
+        frame.scroll_to(id, 0.0, *saved);
+    } else if let Some((_, y)) = frame.scroll_offset(id) {
+        *saved = y.max(0.0);
+    }
+}
+
 /// Persistent buffers and font handles owned by one window.
 pub struct WindowUi {
+    scroll: BrowseScroll,
     fonts: fonts::WindowFonts,
     pub(crate) tracks: TextBuf,
     pub(crate) albums: TextBuf,
@@ -323,6 +354,7 @@ impl WindowUi {
     #[must_use]
     pub fn new(track_query: &str) -> Self {
         Self {
+            scroll: BrowseScroll::default(),
             fonts: fonts::WindowFonts::default(),
             tracks: TextBuf::new(256, track_query),
             albums: TextBuf::new(256, ""),
@@ -360,7 +392,7 @@ pub fn build(
     equalizer::begin_frame();
     let base_theme = palette.theme().with_bg(palette.canvas);
     let lyrics_visible = app.lyrics_sheet_visible();
-    if app.view != View::Playlists || lyrics_visible {
+    if (app.view != View::Playlists && !playlist_dialog.creating_for_track()) || lyrics_visible {
         playlist_dialog.close(frame, galleries);
     }
     let lyrics_settled = app.lyrics_sheet_settled_open();
@@ -501,9 +533,8 @@ pub fn build(
         {
             presentation.lyrics.style = wavora_visuals::vfx::LyricsStyle::Scroll;
         }
-        // A live shader can be much darker than the shell. Use light glyphs
-        // with a dark contour over it, retaining the theme for the bare sheet.
-        let stage_palette = palette.over_vfx();
+        // Only native text over live pixels uses the stage edge preference.
+        let stage_palette = palette.over_vfx(app.stage_text_edge());
         let top_radii = [curtain.top_radius, curtain.top_radius, 0.0, 0.0];
         let window_rect = Rect {
             x: 0.0,
@@ -549,6 +580,7 @@ pub fn build(
         let mut full_scene_post_composited = false;
         let mut stage_failure: Option<(wavora_visuals::vfx::VfxLoadFailure, u64)> = None;
         let stage_display = if let Some(host) = stage_host.as_mut() {
+            host.renderer.set_stage_radii(top_radii);
             if host.renderer.vfx().active_uses_lyrics() {
                 vfx_lyric_frame = build_vfx_lyric_frame(app);
             }
@@ -568,10 +600,30 @@ pub fn build(
                 let vfx = host.renderer.vfx_mut();
                 vfx.set_display_scale(frame.scale());
                 vfx.set_pointer_input(build_vfx_pointer_input(app, curtain_rect, pointer_occluded));
-                vfx.set_track_meta(build_vfx_track_meta(app));
+                sync_vfx_track_meta(app, vfx);
             }
 
-            let display = if overlay_post_active {
+            host.renderer.sync_stage_content(
+                app.lyric_timings().map(|(generation, _)| generation),
+                is_playing,
+            );
+            let signals = app.frame_signals();
+            let reuse_overlay = overlay_post_active
+                && lyrics_settled
+                && !app.visual_frame_changed()
+                && !signals.self_animating
+                && !signals.transport_advanced
+                && host
+                    .compositor
+                    .as_ref()
+                    .is_some_and(|c| c.can_reuse(host.input))
+                && host
+                    .renderer
+                    .can_reuse_overlay((width, height), artwork_arg.map(|(_, rev)| rev));
+            let display = if reuse_overlay {
+                full_scene_post_composited = true;
+                host.renderer.cached_stage()
+            } else if overlay_post_active {
                 // Full-scene post-processing (ADR-0011):
                 // 1. Run Pass 1 (Backdrop) + Pass 2 (optional GPU Lyrics) only.
                 // 2. Render Pass 1+2 + native UI Cover/Track/Lyrics into
@@ -820,12 +872,7 @@ pub fn build(
             |frame| {
                 frame.stack().width(width).height(height).show(|frame| {
                     if let Some((stage_list, stage_revision)) = stage_display {
-                        frame
-                            .viewport("visual-stage", Some(stage_list), stage_revision)
-                            .width(width)
-                            .height(height)
-                            .corner_radii(top_radii)
-                            .show();
+                        stage_viewport(frame, stage_list, stage_revision, width, height);
                     }
                     if !full_scene_post_composited {
                         frame.column().width(width).height(height).show(|frame| {
@@ -889,16 +936,12 @@ pub fn build(
     // underlying table popups while the Lyrics curtain is visible.
     if lyrics_visible {
         app.close_track_menu();
-        app.close_playlist_picker();
         if frame.place_is_open(compose::TRACK_MENU_ID) {
             frame.place_close(compose::TRACK_MENU_ID);
         }
-        if frame.place_is_open(compose::PLAYLIST_PICKER_ID) {
-            frame.place_close(compose::PLAYLIST_PICKER_ID);
-        }
     } else {
-        track_row_menu(app, frame, app_icons, language);
-        track_playlist_picker(app, frame, app_icons, language);
+        let create = track_row_menu(app, frame, app_icons, language);
+        playlist_dialog.show_for_track(app, frame, app_icons, galleries, language, create);
     }
     playback_mode_toast(app, frame, width, height, language);
     playback_speed_toast(app, frame, width, height, language);
@@ -908,14 +951,14 @@ pub fn build(
     action
 }
 
-pub(super) fn build_vfx_track_meta(app: &App) -> Option<wavora_visuals::vfx::VfxTrackMeta> {
-    let track = app.current_track()?;
-    let album = (!track.album.trim().is_empty()).then(|| track.album.clone());
-    Some(wavora_visuals::vfx::VfxTrackMeta::new(
-        track.title.clone(),
-        track.artist.clone(),
-        album,
-    ))
+pub(super) fn sync_vfx_track_meta(app: &App, vfx: &mut wavora_visuals::vfx::VfxManager) {
+    vfx.sync_track_meta(app.current_track().map(|track| {
+        (
+            track.title.as_str(),
+            track.artist.as_str(),
+            track.album.as_str(),
+        )
+    }));
 }
 
 pub(super) fn build_vfx_pointer_input(
@@ -953,17 +996,22 @@ pub(super) fn build_vfx_pointer_input(
 }
 
 pub(super) fn build_vfx_lyric_frame(app: &App) -> Option<wavora_visuals::vfx::VfxLyricFrame> {
+    // Keep only the last three slots. Adjacent windows rotate existing cues,
+    // and a refreshed sidecar has a new generation even for the same track.
+    type Slot = Option<std::sync::Arc<wavora_visuals::vfx::VfxLyricCue>>;
+    thread_local! {
+        static SLOTS: std::cell::RefCell<[Slot; 3]> = const { std::cell::RefCell::new([None, None, None]) };
+    }
     let doc = app.lyrics()?;
     let pos_ms = app.smooth_position_ms();
-    let window = doc.resolve_lyric_window(pos_ms)?;
-    let track_key = app.current_track().map_or(0_u64, |t| {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        t.id.hash(&mut h);
-        h.finish()
-    });
-
-    let to_vfx_cue = |idx: usize| -> wavora_visuals::vfx::VfxLyricCue {
+    let window = app.lyric_window_at(pos_ms)?;
+    let (generation, timings) = app.lyric_timings()?;
+    let previous = SLOTS.take();
+    let to_vfx_cue = |idx: usize| {
+        let key = (generation << 32) | (idx as u64 + 1);
+        if let Some(cached) = previous.iter().flatten().find(|c| c.key == key) {
+            return std::sync::Arc::clone(cached);
+        }
         let cue = &doc.cues[idx];
         let orig = cue.original_text();
         let text = orig.map_or_else(String::new, |t| t.text.clone());
@@ -972,11 +1020,8 @@ pub(super) fn build_vfx_lyric_frame(app: &App) -> Option<wavora_visuals::vfx::Vf
             .iter()
             .find(|t| t.kind == "translation" && !t.text.trim().is_empty())
             .map(|t| t.text.clone());
-        let eff_start = doc.effective_cue_start_ms(idx).unwrap_or(cue.start_ms);
-        let eff_end = doc.effective_cue_end_ms(idx).unwrap_or_else(|| {
-            eff_start
-                .saturating_add(wavora_domain::LyricsDocument::DEFAULT_CUE_FALLBACK_DURATION_MS)
-        });
+        let eff_start = timings[idx].start_ms;
+        let eff_end = timings[idx].end_ms;
         let span_ms = eff_end.saturating_sub(eff_start).max(1) as f32;
         let segments = orig
             .map(|t| {
@@ -1001,19 +1046,21 @@ pub(super) fn build_vfx_lyric_frame(app: &App) -> Option<wavora_visuals::vfx::Vf
             .iter()
             .find(|tr| tr.id == cue.track_id)
             .is_some_and(|tr| tr.role == "background");
-        wavora_visuals::vfx::VfxLyricCue {
-            key: (track_key.wrapping_mul(1_000_003)) ^ (idx as u64 + 1),
+        std::sync::Arc::new(wavora_visuals::vfx::VfxLyricCue {
+            key,
             text,
             translation,
             segments,
             role: if is_backing { 1.0 } else { 0.0 },
-        }
+        })
     };
-
+    let slots = [window.prev, window.current, window.next].map(|i| i.map(to_vfx_cue));
+    SLOTS.set(slots.clone());
+    let [prev, current, next] = slots;
     Some(wavora_visuals::vfx::VfxLyricFrame {
-        prev: window.prev.map(to_vfx_cue),
-        current: window.current.map(to_vfx_cue),
-        next: window.next.map(to_vfx_cue),
+        prev,
+        current,
+        next,
         current_progress: window.current_progress,
         current_age_sec: window.current_age_sec,
         prev_age_sec: window.prev_age_sec,

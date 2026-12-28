@@ -797,6 +797,16 @@ impl App {
         self.set_audio_effects(next);
     }
 
+    pub fn reset_playback_and_effects(&mut self) {
+        let defaults = AppConfig::default();
+        self.volume = defaults.volume;
+        self.apply_volume();
+        self.set_playback_mode(defaults.playback_mode);
+        self.set_playback_speed(defaults.playback_speed);
+        self.set_time_stretch_mode(defaults.time_stretch_mode);
+        self.set_audio_effects(defaults.audio_effects);
+    }
+
     pub fn reset_audio_effects(&mut self) {
         self.set_audio_effects(AudioEffects::default());
     }

@@ -1,5 +1,5 @@
 use super::menu_ui::{open_track_row_menu, track_row_menu};
-use super::player::{PlayerIcon, playback_speed_button, playback_speed_toast, player_icon_button};
+use super::player::{PlayerIcon, playback_speed_button, player_icon_button};
 use super::queue::{queue_item, queue_layout, queue_panel, queue_panel_animation};
 use super::shared::track_metadata;
 use super::*;
@@ -58,6 +58,7 @@ fn track_metadata_omits_the_local_music_placeholder() {
         Some("小瀬村晶  ·  Light Dance")
     );
     assert_eq!(track_metadata("", "Local music"), None);
+    assert_eq!(track_metadata("", "  Four  ").as_deref(), Some("Four"));
 }
 
 #[test]
@@ -375,7 +376,12 @@ fn home_and_collection_pages_share_content_alignment() {
         let summary = bounds(heading);
         assert_eq!(summary.x, CONTENT_PAD + collection::INSET);
         assert_eq!(summary.x, bounds(content).x);
-        assert_eq!(*origin.get_or_insert(summary.y), summary.y);
+        let offset = if view == View::Recent {
+            control::SM + collection::TOOLBAR_GAP
+        } else {
+            0.0
+        };
+        assert_eq!(*origin.get_or_insert(summary.y), summary.y - offset);
     }
     icons.unregister(&mut ui);
 }
@@ -422,7 +428,7 @@ fn track_lists_reveal_the_bottom_inset_after_the_last_row() {
             .map(|node| node.bounds.y + node.bounds.h)
             .fold(0.0_f32, f32::max)
     };
-    for (view, size) in [(View::Library, (900., 300.)), (View::Albums, (480., 300.))] {
+    for (view, size) in [(View::Library, (900., 300.)), (View::Albums, (480., 264.))] {
         if view == View::Albums {
             let key = app.albums()[0].key.clone();
             app.open_album(&key);
@@ -444,6 +450,91 @@ fn track_lists_reveal_the_bottom_inset_after_the_last_row() {
             "{size:?} {bottom}"
         );
     }
+    icons.unregister(&mut ui);
+}
+
+#[test]
+fn secondary_navigation_keeps_a_fixed_origin_and_restores_the_album_grid() {
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
+    let root = tempfile::tempdir().unwrap();
+    let mut app = populated_library_app(root.path());
+    app.view = View::Albums;
+    let mut search = WindowUi::new("");
+    let mut dialog = PlaylistDialog::default();
+    let size = (480., 420.);
+    let idle = Input::new(size, 1. / 60.);
+    let mut render = |app: &mut App, input: &Input| {
+        ui.frame(input, |frame| {
+            kit::begin_tooltip_frame();
+            chrome::main_content(
+                app,
+                frame,
+                &icons,
+                size.0,
+                size.1,
+                Language::English,
+                Galleries {
+                    current: None,
+                    playlists: &RefCell::new(ArtworkGallery::default()),
+                    queue: &ArtworkGallery::default(),
+                    albums: &RefCell::new(ArtworkGallery::default()),
+                    device: None,
+                },
+                None,
+                &mut search,
+                &mut dialog,
+            );
+        });
+        let snapshot = ui.snapshot().unwrap();
+        ui.activate(&snapshot).unwrap();
+        assert!(ui.stats().overflow.is_empty(), "{:?}", ui.stats().overflow);
+        snapshot
+            .accessibility_nodes()
+            .into_iter()
+            .rev()
+            .filter_map(|n| n.name.map(|label| (label, n.bounds)))
+            .collect::<std::collections::HashMap<_, _>>()
+    };
+    render(&mut app, &idle);
+    let mut wheel = Input::new(size, 1. / 60.);
+    wheel.set_cursor(150., 300.).set_scroll_pixels(0., -2000.);
+    render(&mut app, &wheel);
+    let bottom = render(&mut app, &idle)["Artist 9"].y;
+    assert!(bottom > 0. && bottom < size.1);
+    let key = app.albums().last().unwrap().key.clone();
+    app.open_album(&key);
+    for _ in 0..10 {
+        render(&mut app, &idle);
+    }
+    let back = render(&mut app, &idle)["Albums"];
+    assert_eq!((back.x, back.y), (CONTENT_PAD, collection::TOP));
+    for down in [true, false] {
+        let mut input = Input::new(size, 1. / 60.);
+        input
+            .set_cursor(back.x + back.w * 0.5, back.y + back.h * 0.5)
+            .set_mouse_down(MouseButton::Left, down)
+            .set_mouse_pressed(MouseButton::Left, down)
+            .set_mouse_released(MouseButton::Left, !down);
+        render(&mut app, &input);
+    }
+    assert!(app.selected_album().is_none());
+    assert_eq!(render(&mut app, &idle)["Artist 9"].y, bottom);
+    app.view = View::Recent;
+    app.open_album(&key);
+    for (label, target) in [("Recently played", View::Recent), ("Home", View::Home)] {
+        let button = render(&mut app, &idle)[label];
+        assert_eq!((button.x, button.y), (back.x, back.y));
+        app.go_back();
+        assert_eq!(app.view, target);
+    }
+    app.view = View::Playlists;
+    assert!(app.create_playlist("Morning"));
+    let button = render(&mut app, &idle)["Playlists"];
+    assert_eq!((button.x, button.y), (back.x, back.y));
+    app.go_back();
+    assert!(!app.playlist_detail_open());
+    assert_eq!(app.back_target(), None);
     icons.unregister(&mut ui);
 }
 
@@ -537,6 +628,7 @@ fn virtualized_table_does_not_overflow_arena_with_large_library() {
     ui.frame(&input, |frame| {
         frame.size_next(700.0, 500.0);
         let opts = TableOpts {
+            initial_scroll: 0.0,
             right_pressed: false,
             show_header: true,
             title_column: 0,
@@ -570,48 +662,46 @@ fn virtualized_table_does_not_overflow_arena_with_large_library() {
 }
 
 #[test]
-fn player_controls_have_distinct_ids_and_render_all_buttons() {
-    let mut ui = Ui::headless().expect("create headless ui");
-    let app_icons = Icons::register(&mut ui);
-    let input = Input::new((800.0, 100.0), 1.0 / 60.0);
+fn player_bar_keeps_transport_centered_and_modes_mutually_exclusive() {
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
     let sandbox = tempfile::tempdir().unwrap();
-    let root = sandbox.path();
-    let store = PersistenceStore::in_dir(root);
-    let mut app = App::new(
-        AppConfig::default(),
-        store,
-        &[],
-        SharedVisualState::default(),
-    )
-    .expect("create test app");
-
-    ui.frame(&input, |frame| {
-        frame.row().show(|frame| {
-            player_icon_button(frame, &app_icons, PlayerIcon::Mode(Glyph::Shuffle), "Mode");
-            player_icon_button(
-                frame,
-                &app_icons,
-                PlayerIcon::Previous,
-                text(Language::English, Key::PreviousTrack),
-            );
-            player_icon_button(
-                frame,
-                &app_icons,
-                PlayerIcon::Play,
-                text(Language::English, Key::Play),
-            );
-            player_icon_button(
-                frame,
-                &app_icons,
-                PlayerIcon::Next,
-                text(Language::English, Key::NextTrack),
-            );
-            playback_speed_button(&mut app, frame, &app_icons);
-            player_icon_button(frame, &app_icons, PlayerIcon::VolumeHigh, "Volume");
+    let mut app = populated_library_app(sandbox.path());
+    let mut render = |app: &mut App, width: f32, x: f32, down: bool, released: bool| {
+        let mut input = Input::new((width, PLAYER_HEIGHT), 1.0 / 60.0);
+        input
+            .set_cursor(x, space::XS + control::SM * 0.5)
+            .set_mouse_down(MouseButton::Left, down)
+            .set_mouse_pressed(MouseButton::Left, down)
+            .set_mouse_released(MouseButton::Left, released);
+        ui.frame(&input, |frame| {
+            frame.set_theme(palette().theme());
+            player_bar(app, frame, &icons, width, Language::English, None);
         });
-        playback_speed_toast(&app, frame, 800.0, 600.0, Language::English);
-    });
-    assert!(ui.stats().overflow.is_empty());
+        let snapshot = ui.snapshot().unwrap();
+        ui.activate(&snapshot).unwrap();
+        assert!(ui.stats().overflow.is_empty(), "width {width}");
+    };
+    for current in [None, Some(0)] {
+        app.current_index = current;
+        for width in [360., 480., 532., 600., 668., 676., 720., 1080., 1600.] {
+            render(&mut app, width, 0., false, false);
+        }
+    }
+    let offset = 2.0 * (control::SM + space::MD);
+    for (delta, expected) in [
+        (-offset, PlaybackMode::Shuffle),
+        (offset, PlaybackMode::RepeatOne),
+        (offset, PlaybackMode::Sequential),
+        (-offset, PlaybackMode::Shuffle),
+        (-offset, PlaybackMode::Sequential),
+    ] {
+        for (down, released) in [(false, false), (true, false), (false, true)] {
+            render(&mut app, 1080., 540. + delta, down, released);
+        }
+        assert_eq!(app.playback_mode, expected);
+    }
+    icons.unregister(&mut ui);
 }
 
 #[test]
@@ -738,6 +828,135 @@ fn playlist_custom_cover_is_normalized_and_saved_only_for_the_selected_playlist(
 }
 
 #[test]
+fn track_menu_cascade_toggles_membership_and_creates_for_the_context_track() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = populated_library_app(root.path());
+    let track = app.tracks()[1].id;
+    assert!(app.create_playlist("Roadtrip"));
+    let list = app.selected_playlist_id().unwrap();
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
+    let size = (800., 480.);
+    let idle = Input::new(size, 0.05);
+    let mut dialog = PlaylistDialog::default();
+    let covers = RefCell::new(ArtworkGallery::default());
+    app.set_display_size(size.0, size.1);
+    let mut render = |app: &mut App, input: &Input| {
+        let mut create = None;
+        ui.frame(input, |frame| {
+            frame.set_theme(dark_theme());
+            kit::begin_tooltip_frame();
+            create = track_row_menu(app, frame, &icons, Language::English);
+            dialog.show_for_track(
+                app,
+                frame,
+                &icons,
+                Galleries {
+                    current: None,
+                    playlists: &covers,
+                    queue: &ArtworkGallery::default(),
+                    albums: &RefCell::new(ArtworkGallery::default()),
+                    device: None,
+                },
+                Language::English,
+                create,
+            );
+        });
+        let snapshot = ui.snapshot().unwrap();
+        ui.activate(&snapshot).unwrap();
+        assert!(ui.stats().overflow.is_empty());
+        let labels = snapshot
+            .accessibility_nodes()
+            .into_iter()
+            .filter_map(|n| n.name.map(|label| (label, n.bounds)))
+            .collect::<std::collections::HashMap<_, _>>();
+        (labels, create, snapshot)
+    };
+    assert!(app.open_track_menu(track, (20., 20., 1., 1.)));
+    let (labels, _, _) = render(&mut app, &idle);
+    let trigger = labels["Add to playlist"];
+    assert!(!labels.contains_key("Roadtrip"));
+    let mut hover = Input::new(size, 0.05);
+    hover.set_cursor(trigger.x + trigger.w * 0.5, trigger.y + trigger.h * 0.5);
+    for _ in 0..6 {
+        render(&mut app, &hover);
+    }
+    let (labels, _, _) = render(&mut app, &hover);
+    let target = labels["Roadtrip"];
+    assert!(target.x > trigger.x);
+    hover.set_cursor(target.x + target.w * 0.5, target.y + target.h * 0.5);
+    {
+        use optics_gfx::{Canvas, CanvasPassOptions};
+
+        let (_, _, snapshot) = render(&mut app, &hover);
+        let mut canvas = Canvas::new_cpu(800, 480, 1.).unwrap();
+        let raw = canvas.as_raw();
+        let session = canvas
+            .begin_session(
+                (),
+                CanvasPassOptions {
+                    clear: Some(palette().canvas.raw()),
+                    damage: vec![],
+                },
+            )
+            .unwrap();
+        // SAFETY: the CPU canvas is live inside its active session.
+        #[allow(unsafe_code)]
+        unsafe { snapshot.submit(raw.cast()) }.unwrap();
+        session.end().unwrap();
+        let pixels = canvas.pixels().unwrap();
+        // Sample blank row space between each label and the trailing arrow.
+        let tone = |rect: &Rect| {
+            let x = (rect.x + rect.w * 0.8) as usize;
+            let y = (rect.y + rect.h * 0.5) as usize;
+            pixels[(y * 800 + x) * 4 + 1]
+        };
+        assert!(tone(&trigger) > tone(&labels["Copy path"]));
+        assert!(tone(&target) > tone(&labels["New Playlist"]));
+    }
+    let click = |rect: Rect, down| {
+        let mut input = Input::new(size, 0.05);
+        input
+            .set_cursor(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+            .set_mouse_down(MouseButton::Left, down)
+            .set_mouse_pressed(MouseButton::Left, down)
+            .set_mouse_released(MouseButton::Left, !down);
+        input
+    };
+    for expected in [true, false] {
+        for down in [true, false] {
+            render(&mut app, &click(target, down));
+        }
+        assert_eq!(
+            app.playlists_containing_track(track).contains(&list),
+            expected
+        );
+        assert_eq!(app.track_menu().unwrap().track_id, track);
+    }
+    let new = labels["New Playlist"];
+    render(&mut app, &click(new, true));
+    assert_eq!(render(&mut app, &click(new, false)).1, Some(track));
+    assert!(app.track_menu().is_none());
+    render(&mut app, &idle);
+    let mut typing = Input::new(size, 0.05);
+    typing.set_text("Night drive");
+    render(&mut app, &typing);
+    let mut enter = Input::new(size, 0.05);
+    enter.push_key(optics_ui::key::RETURN, true, false);
+    render(&mut app, &enter);
+    let created = app
+        .playlists()
+        .iter()
+        .find(|p| p.name == "Night drive")
+        .expect("created playlist")
+        .id;
+    assert!(app.playlists_containing_track(track).contains(&created));
+    assert_eq!(app.selected_playlist_id(), Some(list));
+    assert!(!dialog.is_open());
+    icons.unregister(&mut ui);
+}
+
+#[test]
 fn playlist_row_context_menu_edits_the_clicked_row_and_keeps_header_stable() {
     let mut ui = Ui::headless().unwrap();
     let icons = Icons::register(&mut ui);
@@ -797,7 +1016,9 @@ fn playlist_row_context_menu_edits_the_clicked_row_and_keeps_header_stable() {
     let idle = Input::new(size, 1. / 60.);
     render(&mut app, &Input::new((268., 580.), 1. / 60.));
     let labels = render(&mut app, &idle);
-    let edit = labels["Edit description"];
+    let more = labels["More playlist actions"];
+    assert!(!labels.contains_key("Edit description"));
+    let duration = app.selected_playlist_duration_ms();
     assert!(labels.contains_key("Pause"));
     assert!(labels.contains_key("Playing track already added"));
     assert!(!labels.contains_key("Remove from playlist"));
@@ -824,10 +1045,20 @@ fn playlist_row_context_menu_edits_the_clicked_row_and_keeps_header_stable() {
     let labels = render(&mut app, &idle);
     assert_eq!(app.selected_playlist_tracks().len(), 2);
     assert_eq!(app.selected_playlist_tracks()[0].title, "Song 1");
-    assert_eq!(labels["Edit description"], edit);
+    assert_eq!(labels["More playlist actions"], more);
+    assert!(app.selected_playlist_duration_ms() < duration);
     assert_eq!(app.playback_queue_position(), Some(0));
     app.playback_state = wavora_domain::PlaybackState::Paused;
-    assert!(render(&mut app, &idle).contains_key("Play"));
+    let labels = render(&mut app, &idle);
+    assert!(labels.contains_key("Play"));
+    assert_eq!(labels["More playlist actions"], more);
+    for down in [true, false] {
+        render(
+            &mut app,
+            &mouse(labels["More playlist actions"], MouseButton::Left, down),
+        );
+    }
+    let edit = render(&mut app, &idle)["Edit description"];
     for down in [true, false] {
         render(&mut app, &mouse(edit, MouseButton::Left, down));
     }
@@ -904,14 +1135,9 @@ fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
     let mut ui = Ui::headless().unwrap();
     let icons = Icons::register(&mut ui);
     let root = tempfile::tempdir().unwrap();
-    let mut app = App::new(
-        AppConfig::default(),
-        PersistenceStore::in_dir(root.path()),
-        &[],
-        SharedVisualState::default(),
-    )
-    .unwrap();
+    let mut app = populated_library_app(root.path());
     app.view = View::Playlists;
+    let mut search = WindowUi::new("");
     let mut dialog = PlaylistDialog::default();
     let buttons = RefCell::new(Vec::new());
     let covers = RefCell::new(ArtworkGallery::default());
@@ -921,31 +1147,25 @@ fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
         let mut editor_open = false;
         ui.frame(input, |frame| {
             kit::begin_tooltip_frame();
-            frame
-                .column()
-                .width(w)
-                .height(h)
-                .gap(collection::TOOLBAR_GAP)
-                .cross(Align::Stretch)
-                .show(|frame| {
-                    playlists::playlists(
-                        app,
-                        frame,
-                        &icons,
-                        w,
-                        h,
-                        Language::English,
-                        Galleries {
-                            current: None,
-                            playlists: &covers,
-                            queue: &ArtworkGallery::default(),
-                            albums: &RefCell::new(ArtworkGallery::default()),
-                            device: None,
-                        },
-                        &mut dialog,
-                    );
-                    editor_open = frame.place_is_open("playlist-dialog");
-                });
+            chrome::main_content(
+                app,
+                frame,
+                &icons,
+                w,
+                h,
+                Language::English,
+                Galleries {
+                    current: None,
+                    playlists: &covers,
+                    queue: &ArtworkGallery::default(),
+                    albums: &RefCell::new(ArtworkGallery::default()),
+                    device: None,
+                },
+                None,
+                &mut search,
+                &mut dialog,
+            );
+            editor_open = dialog.is_open();
         });
         let snapshot = ui.snapshot().unwrap();
         buttons.replace(snapshot.accessibility_nodes());
@@ -972,7 +1192,13 @@ fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
     };
     let idle = Input::new(size, 1.0 / 60.0);
     assert!(!render(&mut app, &idle));
-    let [press, release] = click(358.0, 18.0);
+    let new = buttons
+        .borrow()
+        .iter()
+        .find(|node| node.name.as_deref() == Some("New Playlist"))
+        .unwrap()
+        .bounds;
+    let [press, release] = click(new.x + new.w * 0.5, new.y + new.h * 0.5);
     render(&mut app, &press);
     assert!(render(&mut app, &release));
     let mut escape = Input::new(size, 1.0 / 60.0);
@@ -1022,13 +1248,45 @@ fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
     let back = buttons
         .borrow()
         .iter()
-        .find(|node| node.name.as_deref() == Some("Back to playlists"))
+        .find(|node| node.name.as_deref() == Some("Playlists"))
         .expect("playlist detail back button")
         .bounds;
     for event in click(back.x + back.w * 0.5, back.y + back.h * 0.5) {
         render(&mut app, &event);
     }
     assert!(!app.playlist_detail_open());
+    render(&mut app, &wide);
+    assert!(
+        !buttons
+            .borrow()
+            .iter()
+            .any(|node| node.name.as_deref() == Some("Play"))
+    );
+    let id = first.unwrap();
+    let track = app.tracks()[1].id;
+    assert!(app.add_track_to_playlist(id, track));
+    assert!(app.add_track_to_playlist(id, app.tracks()[0].id));
+    for label in ["Play", "Pause", "Play"] {
+        render(&mut app, &idle);
+        let rect = buttons
+            .borrow()
+            .iter()
+            .find(|node| node.name.as_deref() == Some(label))
+            .expect("card transport")
+            .bounds;
+        for input in click(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5) {
+            render(&mut app, &input);
+        }
+        assert!(!app.playlist_detail_open());
+        assert!(app.playlist_is_current(id));
+        assert_eq!(app.current_track().unwrap().id, track);
+        assert_eq!(app.queue_items().len(), 2);
+        // The audio worker reports pause/resume asynchronously. Feed its state
+        // back to the next frame without requiring a real audio device.
+        if label == "Pause" {
+            app.playback_state = wavora_domain::PlaybackState::Paused;
+        }
+    }
     render(&mut app, &wide);
     let single = first_card_width();
     assert!(
@@ -1054,9 +1312,9 @@ fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
     assert!(app.playlist_detail_open());
     assert_eq!(app.selected_playlist_id(), first);
     assert!(app.save_playlist_description(first.unwrap(), "Late night listening"));
-    for w in [268.0, 440.0, 1080.0] {
+    for w in [268.0, 320.0, 440.0, 490.0, 560.0, 700.0, 1080.0] {
         render(&mut app, &Input::new((w, size.1), 1.0 / 60.0));
-        assert_eq!(covers.borrow().requested_count(), usize::from(w >= 1080.0));
+        assert_eq!(covers.borrow().requested_count(), usize::from(w >= 490.0));
     }
     let mut activate = |app: &mut App, key: Key| {
         render(app, &idle);
@@ -1072,12 +1330,19 @@ fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
         render(app, &press);
         render(app, &release)
     };
+    assert!(!activate(&mut app, Key::ShuffleAll));
+    assert_eq!(app.playback_mode, PlaybackMode::Shuffle);
+    assert!(app.selected_playlist_is_current());
+    assert_eq!(app.queue_items().len(), 2);
+    assert!(!activate(&mut app, Key::PlaylistActions));
     assert!(activate(&mut app, Key::ChangeCover));
     assert!(!activate(&mut app, Key::Cancel));
+    assert!(!activate(&mut app, Key::PlaylistActions));
     assert!(activate(&mut app, Key::DeletePlaylist));
     assert_eq!(app.selected_playlist_id(), first);
     assert!(!activate(&mut app, Key::Cancel));
     assert_eq!(app.selected_playlist_id(), first);
+    assert!(!activate(&mut app, Key::PlaylistActions));
     assert!(activate(&mut app, Key::DeletePlaylist));
     assert!(!activate(&mut app, Key::DeletePlaylist));
     assert!(!app.playlist_detail_open());
@@ -1576,12 +1841,7 @@ fn settings_shell_preserves_gutters_across_tabs_and_viewports() {
         for (w, h) in [(1280.0, 800.0), (700.0, 600.0), (480.0, 360.0)] {
             let input = Input::new((w, h), 1.0 / 60.0);
             for language in [Language::English, Language::SimplifiedChinese] {
-                for category in [
-                    SettingsCategory::Vfx,
-                    SettingsCategory::Sfx,
-                    SettingsCategory::Library,
-                    SettingsCategory::System,
-                ] {
+                for (category, _, _) in settings::CATEGORIES {
                     app.set_settings_category(category);
                     SETTINGS_BOUNDS.set(None);
                     let vfx = category == SettingsCategory::Vfx;
@@ -1656,6 +1916,13 @@ fn settings_state_mutations_and_actions() {
     let mut app =
         App::new(config, store, &[], SharedVisualState::default()).expect("create test app");
 
+    assert_eq!(app.stage_text_edge(), wavora_app::StageTextEdge::None);
+    app.set_stage_text_edge(wavora_app::StageTextEdge::HighContrast);
+    assert_eq!(
+        app.stage_text_edge(),
+        wavora_app::StageTextEdge::HighContrast
+    );
+
     // Test volume mutation & mute logic
     app.volume = 0.0;
     app.apply_volume();
@@ -1669,22 +1936,40 @@ fn settings_state_mutations_and_actions() {
     app.set_playback_speed(PlaybackSpeed::DOUBLE);
     assert_eq!(app.playback_speed, PlaybackSpeed::DOUBLE);
 
+    app.set_time_stretch_mode(TimeStretchMode::Tape);
+    app.set_eq_preamp(-3.0);
+    app.reset_playback_and_effects();
+    let defaults = AppConfig::default();
+    assert_eq!(app.volume, defaults.volume);
+    assert_eq!(app.playback_mode, defaults.playback_mode);
+    assert_eq!(app.playback_speed, defaults.playback_speed);
+    assert_eq!(app.time_stretch_mode, defaults.time_stretch_mode);
+    assert_eq!(app.audio_effects, defaults.audio_effects);
+    assert_eq!(
+        app.stage_text_edge(),
+        wavora_app::StageTextEdge::HighContrast
+    );
+
     // Test library root removal (roots are sorted by normalize())
     let removed = app.remove_library_root(0);
     assert_eq!(removed, Some(root.join("jazz")));
     assert_eq!(app.library_roots().len(), 1);
     assert_eq!(app.library_roots()[0], root.join("rock"));
 
-    // Test settings category (defaults to VFX)
-    assert_eq!(app.settings_category, SettingsCategory::Vfx);
-    app.set_settings_category(SettingsCategory::Sfx);
-    assert_eq!(app.settings_category, SettingsCategory::Sfx);
-    app.set_settings_category(SettingsCategory::Library);
-    assert_eq!(app.settings_category, SettingsCategory::Library);
-    app.set_settings_category(SettingsCategory::System);
-    assert_eq!(app.settings_category, SettingsCategory::System);
-    app.set_settings_category(SettingsCategory::Vfx);
-    assert_eq!(app.settings_category, SettingsCategory::Vfx);
+    assert_eq!(app.settings_category, SettingsCategory::Interface);
+    assert_eq!(
+        settings::CATEGORIES.map(|(category, _, _)| category),
+        [
+            SettingsCategory::Interface,
+            SettingsCategory::Library,
+            SettingsCategory::Sfx,
+            SettingsCategory::Vfx,
+        ]
+    );
+    for (category, _, _) in settings::CATEGORIES {
+        app.set_settings_category(category);
+        assert_eq!(app.settings_category, category);
+    }
 }
 
 /// The row menu must survive the frame that opened it and stay gone once
@@ -2364,7 +2649,9 @@ fn home_renders_daily_mix_quick_actions_and_track_grids() {
         let input = Input::new((w, h), 1.0 / 60.0);
         for language in [Language::English, Language::SimplifiedChinese] {
             ui.frame(&input, |frame| {
-                home::home(&mut app, frame, &app_icons, w, h, language, galleries);
+                home::home(
+                    &mut app, frame, &app_icons, w, h, language, galleries, &mut 0.0,
+                );
             });
             assert!(
                 ui.stats().overflow.is_empty(),
@@ -2378,31 +2665,23 @@ fn home_renders_daily_mix_quick_actions_and_track_grids() {
     // nested Home scroll region and the recent page's header.
     app.view = View::Home;
     let size = (1024.0, 720.0);
+    let mut search = WindowUi::new("");
+    let mut dialog = PlaylistDialog::default();
     let mut render = |app: &mut App, input: &Input| {
         let size = input.display_size();
         ui.frame(input, |frame| {
-            frame
-                .column()
-                .width(size.0)
-                .height(size.1)
-                .cross(Align::Stretch)
-                .gap(space::LG)
-                .show(|frame| {
-                    let page = if app.view == View::Home {
-                        home::home
-                    } else {
-                        recent
-                    };
-                    page(
-                        app,
-                        frame,
-                        &app_icons,
-                        size.0,
-                        size.1,
-                        Language::English,
-                        galleries,
-                    );
-                });
+            chrome::main_content(
+                app,
+                frame,
+                &app_icons,
+                size.0,
+                size.1,
+                Language::English,
+                galleries,
+                None,
+                &mut search,
+                &mut dialog,
+            );
         });
         let snapshot = ui.snapshot().unwrap();
         ui.activate(&snapshot).unwrap();
@@ -3029,6 +3308,25 @@ fn lyrics_stream_scrolls_optics_viewport_on_seek_and_supports_direct_pointer_dra
         app.position_ms
     );
 
+    // The preceding cue would normally start its release at full size.
+    // A snap must skip that release, even if the clock stalls or jitters.
+    assert_eq!(app.lyric_seek_start_ms(), Some(app.position_ms));
+    let snap = Some((app.position_ms, 1.0));
+    let (_, timings) = app.lyric_timings().unwrap();
+    let row = timings.partition_point(|t| t.start_ms < app.position_ms);
+    let previous = &timings[row - 1];
+    assert_eq!(
+        lyrics::stream_cue_weight(previous, app.position_ms, None),
+        1.0
+    );
+    for delta in [0, 80, 30, 140, 280] {
+        let pos = app.position_ms + delta;
+        assert_eq!(lyrics::stream_cue_weight(previous, pos, snap), 0.0);
+        assert_eq!(lyrics::stream_cue_weight(&timings[row], pos, snap), 1.0);
+    }
+    let next = timings[row].end_ms + App::LYRIC_CUE_RELEASE_MS / 2;
+    assert_eq!(lyrics::stream_cue_weight(&timings[row], next, snap), 0.5);
+
     // A click above the center selects the earlier line without dragging.
     let after_drag = app.position_ms;
     app.set_pointer_state((820., 240.), true, true, false);
@@ -3036,6 +3334,9 @@ fn lyrics_stream_scrolls_optics_viewport_on_seek_and_supports_direct_pointer_dra
     app.set_pointer_state((820., 240.), false, false, true);
     run_frame(&mut app);
     assert!(app.position_ms < after_drag);
+    assert_eq!(app.lyric_seek_start_ms(), Some(app.position_ms));
+    app.seek_to_ms(0);
+    assert_eq!(app.lyric_seek_start_ms(), None);
 
     app_icons.unregister(&mut ui);
 }
@@ -3053,12 +3354,18 @@ fn stage_cover_breathing_scale_bounds_are_clean() {
 fn stage_cover_elevation_lifts_monotonically() {
     use crate::ui_widgets::{Appearance, Palette};
 
-    let p = Palette::new(Appearance::Dark, [88, 166, 255]);
-    let drop_paused = p.elevation_stage_cover(0.0);
-    let drop_playing = p.elevation_stage_cover(1.0);
-    assert!(drop_playing.offset_y > drop_paused.offset_y);
-    assert!(drop_playing.blur > drop_paused.blur);
-    assert!(drop_playing.color.a() > drop_paused.color.a());
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let p = Palette::new(appearance, [88, 166, 255]);
+        let paused = p.elevation_stage_cover(0.0);
+        let playing = p.elevation_stage_cover(1.0);
+        assert!(playing.offset_y > paused.offset_y);
+        assert!(playing.blur > paused.blur);
+        assert!(playing.color.a() > paused.color.a());
+        assert!(playing.color.a() <= 52);
+        for shadow in [paused, playing] {
+            assert!(shadow.spread <= -shadow.offset_y);
+        }
+    }
 }
 
 #[test]
@@ -3080,80 +3387,6 @@ fn stage_timeline_readout_formatting_and_clamping() {
         player::stage_timeline_readout(-0.5, 100_000),
         ("0:00".to_owned(), "-1:40".to_owned())
     );
-}
-
-#[test]
-fn artwork_extract_edge_glow_separates_four_edges_and_silences_pitch_black() {
-    use crate::artwork::extract_edge_glow;
-
-    // 40×40 cover: warm orange left, vivid cyan right, bright green top, pure black bottom.
-    let (w, h) = (40_u32, 40_u32);
-    let mut rgba = vec![0_u8; (w * h * 4) as usize];
-    for y in 0..h {
-        for x in 0..w {
-            let idx = ((y * w + x) * 4) as usize;
-            let px = if y >= 36 {
-                [0, 0, 0, 255]
-            } else if y < 4 {
-                [40, 220, 80, 255]
-            } else if x < 4 {
-                [240, 120, 40, 255]
-            } else if x >= 36 {
-                [40, 190, 240, 255]
-            } else {
-                [10, 10, 10, 255]
-            };
-            rgba[idx..idx + 4].copy_from_slice(&px);
-        }
-    }
-
-    let glow = extract_edge_glow(w, h, &rgba);
-    // Top is green-dominant, left is warm orange, right is cyan-blue, bottom is silent black.
-    assert!(glow.top[1] > glow.top[0] && glow.top[1] > glow.top[2] && glow.top[3] > 80);
-    assert!(glow.left[0] > glow.left[1] && glow.left[0] > glow.left[2] && glow.left[3] > 80);
-    assert!(glow.right[2] > glow.right[0] && glow.right[3] > 80);
-    assert_eq!(glow.bottom[3], 0);
-}
-
-#[test]
-fn stage_cover_edge_glow_shadow_and_transition_preserve_clean_hues() {
-    use crate::ui_widgets::{Appearance, Palette};
-
-    let p = Palette::new(Appearance::Dark, [88, 166, 255]);
-    // Pure black edge emits Shadow::NONE (never casts a muddy gray halo).
-    assert_eq!(
-        p.stage_cover_edge_glow([0, 0, 0, 0], (-1.0, 0.0), 1.0),
-        optics_ui::Shadow::NONE
-    );
-
-    // Colored edge offsets strictly in its edge direction with negative spread and lifts on play.
-    let paused = p.stage_cover_edge_glow([240, 120, 40, 200], (1.0, 0.0), 0.0);
-    let playing = p.stage_cover_edge_glow([240, 120, 40, 200], (1.0, 0.0), 1.0);
-    assert!(paused.offset_x > 0.0 && paused.offset_y.abs() < f32::EPSILON);
-    assert!(playing.offset_x > paused.offset_x);
-    assert!(playing.blur > paused.blur);
-    assert!(playing.spread < 0.0);
-    assert!(playing.color.a() > paused.color.a());
-    assert!(
-        playing.color.a() <= 24 && playing.blur <= 24.0,
-        "cover edge glow must remain subtle and never overpower or bleed off-screen"
-    );
-
-    // Waking from a dark edge snaps hue immediately and eases intensity up cleanly.
-    let (woke, moving) =
-        lyrics::step_edge_glow([0.0, 0.0, 0.0, 0.0], [240, 120, 40, 200], 1.0 / 60.0);
-    assert!(moving);
-    assert!((woke[0] - 240.0).abs() < 1e-3);
-    assert!((woke[1] - 120.0).abs() < 1e-3);
-    assert!((woke[2] - 40.0).abs() < 1e-3);
-    assert!(woke[3] > 0.0 && woke[3] < 200.0);
-
-    // Fading to a dark edge preserves hue while easing intensity smoothly to 0.
-    let (fading, still_moving) =
-        lyrics::step_edge_glow([240.0, 120.0, 40.0, 200.0], [0, 0, 0, 0], 1.0 / 60.0);
-    assert!(still_moving);
-    assert!((fading[0] - 240.0).abs() < 1e-3);
-    assert!(fading[3] < 200.0 && fading[3] > 0.0);
 }
 
 #[test]
@@ -4177,6 +4410,57 @@ fn lyrics_edge_fade_dissolves_smoothly_at_viewport_edges_and_keeps_center_crisp(
 }
 
 #[test]
+fn gpu_lyrics_rotate_shared_cues_and_invalidate_same_track_edits() {
+    use wavora_domain::{LyricCue, LyricText, LyricsDocument};
+    let root = tempfile::tempdir().unwrap();
+    let mut app = App::new(
+        AppConfig::default(),
+        PersistenceStore::in_dir(root.path()),
+        &[],
+        SharedVisualState::default(),
+    )
+    .unwrap();
+    app.playback_state = wavora_domain::PlaybackState::Paused;
+    app.duration_ms = 10000;
+    let mut doc = LyricsDocument {
+        cues: (0..3)
+            .map(|i| LyricCue {
+                id: format!("c{i}"),
+                track_id: "lead".into(),
+                start_ms: i * 1000,
+                end_ms: None,
+                texts: vec![LyricText {
+                    kind: "original".into(),
+                    language: None,
+                    direction: None,
+                    text: format!("Line {i}"),
+                    segments: Vec::new(),
+                }],
+            })
+            .collect(),
+        ..LyricsDocument::default()
+    };
+    app.set_lyrics(Some(doc.clone()));
+    let first = build_vfx_lyric_frame(&app).unwrap();
+    app.position_ms = 1200;
+    let second = build_vfx_lyric_frame(&app).unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        first.next.as_ref().unwrap(),
+        second.current.as_ref().unwrap()
+    ));
+    assert!(std::sync::Arc::ptr_eq(
+        first.current.as_ref().unwrap(),
+        second.prev.as_ref().unwrap()
+    ));
+    assert!((second.current_progress - 0.2).abs() < 1e-5);
+    doc.cues[1].texts[0].text = "Edited".into();
+    app.set_lyrics(Some(doc));
+    let edited = build_vfx_lyric_frame(&app).unwrap().current.unwrap();
+    assert_eq!(edited.text, "Edited");
+    assert_ne!(edited.key, second.current.unwrap().key);
+}
+
+#[test]
 fn fullbleed_floating_lyrics_allows_top_edge_drag_while_excluding_floating_buttons() {
     use wavora_domain::{LyricCue, LyricText, LyricTrack, LyricsDocument, LyricsMetadata};
     use wavora_visuals::vfx::{
@@ -4563,8 +4847,8 @@ fn settings_reset_controls_render_cleanly_across_languages_and_viewports() {
     )
     .expect("create test app");
 
-    // 1. Settings -> System: standalone Reset to defaults row on wide & compact viewports.
-    app.set_settings_category(SettingsCategory::System);
+    // 1. Settings -> SFX: playback reset row on wide & compact viewports.
+    app.set_settings_category(SettingsCategory::Sfx);
     for (w, h) in [(1_280.0, 800.0), (480.0, 600.0)] {
         let input = Input::new((w, h), 1.0 / 60.0);
         for language in [Language::English, Language::SimplifiedChinese] {
@@ -4583,7 +4867,7 @@ fn settings_reset_controls_render_cleanly_across_languages_and_viewports() {
             });
             assert!(
                 ui.stats().overflow.is_empty(),
-                "Settings -> System overflowed at {w}x{h} in {language:?}: {:?}",
+                "Settings -> SFX overflowed at {w}x{h} in {language:?}: {:?}",
                 ui.stats().overflow
             );
         }
@@ -4905,7 +5189,7 @@ fn typography_expanded_picker_fits_both_locales_at_maximum_scale() {
         SharedVisualState::default(),
     )
     .unwrap();
-    app.set_settings_category(SettingsCategory::System);
+    app.set_settings_category(SettingsCategory::Interface);
     app.set_typography(wavora_fonts::Typography {
         interface_percent: 110,
         lyrics_percent: 120,
@@ -4944,4 +5228,125 @@ fn typography_expanded_picker_fits_both_locales_at_maximum_scale() {
         }
     }
     icons.unregister(&mut ui);
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn lyrics_curtain_keeps_gpu_pixels_and_rounded_corners_during_repeated_slides() {
+    use optics_gfx::{Canvas, CanvasPassOptions, Device, Surface};
+    let device = match Device::new(true, &[], &[], 0) {
+        Ok(device) => device,
+        Err(err) => {
+            assert!(
+                std::env::var("OPTICS_TEST_REQUIRE_GPU").as_deref() != Ok("1"),
+                "GPU required: {err:?}"
+            );
+            eprintln!("skipping curtain readback without GPU: {err:?}");
+            return;
+        }
+    };
+    let surface = Surface::offscreen_readback(&device, 640, 480).unwrap();
+    let mut canvas = Canvas::new(&surface).unwrap();
+    // SAFETY: the device outlives the UI and all snapshots.
+    let mut ui = unsafe { Ui::with_device(device.as_raw().cast()) }.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut renderer = VisualRenderer::new(wavora_visuals::vfx::VfxPaths::isolated(root.path()));
+    let state = wavora_visuals::shared_state();
+    let mut pixels = vec![0; 640 * 480 * 4];
+    for scale in [1.0, 1.25] {
+        ui.set_scale(scale);
+        renderer.vfx_mut().set_display_scale(scale);
+        let (w, h) = (640. / scale, 480. / scale);
+        for (progress, top) in [
+            (0.05, 456),
+            (0.5, 240),
+            (0.95, 24),
+            (1.0, 0),
+            (0.5, 240),
+            (0.2, 384),
+        ] {
+            let curtain = lyrics_curtain_geometry(h, progress);
+            let rect = Rect {
+                x: 0.,
+                y: curtain.sheet_y,
+                w,
+                h,
+            };
+            let radii = [curtain.top_radius, curtain.top_radius, 0., 0.];
+            state
+                .write()
+                .unwrap()
+                .set_stage_viewport(Some((0., rect.y, w, h)));
+            renderer.set_stage_radii(radii);
+            let (list, rev) = renderer
+                .prepare_and_record_stage_with_vfx(
+                    Some(&device),
+                    &state,
+                    None,
+                    false,
+                    &wavora_media::AudioFeatures::default(),
+                    0.,
+                    false,
+                    None,
+                )
+                .expect("built-in Chroma Wave");
+            ui.frame(&Input::new((w, h), 1. / 60.), |frame| {
+                frame.place(
+                    "lyrics-curtain",
+                    &PlaceOpts {
+                        layout: LayoutOpts {
+                            bg: palette().curtain_base(),
+                            corner_radii: radii.into(),
+                            ..LayoutOpts::default()
+                        },
+                        band: Band::Chrome,
+                        interactive: true,
+                        unclamped: true,
+                        ..PlaceOpts::exact(rect)
+                    },
+                    |frame| {
+                        frame.stack().width(w).height(h).show(|frame| {
+                            stage_viewport(frame, list, rev, w, h);
+                        });
+                    },
+                );
+            });
+            let snapshot = ui.snapshot().unwrap();
+            let mut gfx = surface.begin_frame().unwrap();
+            let raw = canvas.as_raw();
+            let session = canvas
+                .begin_session(
+                    &mut gfx,
+                    CanvasPassOptions {
+                        clear: Some(palette().text.raw()),
+                        damage: vec![],
+                    },
+                )
+                .unwrap();
+            // SAFETY: submit to a live canvas inside its active frame session.
+            unsafe { snapshot.submit(raw.cast()) }.unwrap();
+            session.end().unwrap();
+            gfx.submit().unwrap().present().unwrap();
+            surface.read_pixels(&mut pixels).unwrap();
+            let pixel = |x: usize, y: usize| &pixels[(640 * y + x) * 4..][..4];
+            // Chroma Wave varies across the row. A missing layer exposes a flat ground.
+            for y in [top + 2, 477] {
+                assert_ne!(
+                    pixel(120, y),
+                    pixel(520, y),
+                    "flat stage at {progress}, scale {scale}, row {y}"
+                );
+            }
+            if top > 0 {
+                assert_eq!(
+                    pixel(0, top),
+                    pixel(0, 0),
+                    "top corner leaked at {progress}"
+                );
+                assert_eq!(pixel(639, top), pixel(639, 0));
+            }
+            ui.activate(&snapshot).unwrap();
+        }
+        renderer.clear_stage();
+    }
 }

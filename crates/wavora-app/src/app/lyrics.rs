@@ -6,6 +6,10 @@ use wavora_media::LyricsOrigin;
 /// Keep the source and its bounded metadata projection in one generation.
 pub(super) struct CurrentLyrics {
     pub(super) track: Option<TrackId>,
+    generation: u64,
+    // Position epoch and start of the cue selected by click or drag.
+    cue_seek: Option<(u64, u64)>,
+    index: wavora_domain::LyricIndex,
     content: LyricsContent,
     origin: Option<LyricsOrigin>,
     text: Option<Arc<str>>,
@@ -17,13 +21,23 @@ impl CurrentLyrics {
         content: LyricsContent,
         origin: Option<LyricsOrigin>,
     ) -> Self {
+        // The UI can reuse geometry until this immutable snapshot changes.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
         // Metadata is retransmitted in full, including on unrelated tag edits.
         const MAX_METADATA_BYTES: usize = 256 * 1024;
         let text = content
             .plain_text(MAX_METADATA_BYTES)
             .filter(|text| !text.contains('\0'))
             .map(|text| Arc::from(text.as_ref()));
+        let index = content
+            .timeline()
+            .map(wavora_domain::LyricIndex::new)
+            .unwrap_or_default();
         Self {
+            cue_seek: None,
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            index,
             track,
             content,
             origin,
@@ -33,6 +47,18 @@ impl CurrentLyrics {
 }
 
 impl App {
+    /// A stable cache key and the matching timing table in document order.
+    #[must_use]
+    pub fn lyric_timings(&self) -> Option<(u64, &[wavora_domain::LyricTiming])> {
+        let lyrics = self.lyrics.as_ref()?;
+        Some((lyrics.generation, lyrics.index.timings()))
+    }
+
+    #[must_use]
+    pub fn lyric_window_at(&self, position_ms: u64) -> Option<wavora_domain::LyricWindow> {
+        self.lyrics.as_ref()?.index.window(position_ms)
+    }
+
     #[must_use]
     pub fn lyrics(&self) -> Option<&LyricsDocument> {
         self.lyrics.as_ref()?.content.timeline()
@@ -122,8 +148,9 @@ impl App {
 
     #[must_use]
     pub fn active_lyric_cues_at(&self, position_ms: u64) -> Vec<usize> {
-        self.lyrics()
-            .map_or_else(Vec::new, |lyrics| lyrics.active_cue_indices(position_ms))
+        self.lyrics.as_ref().map_or_else(Vec::new, |lyrics| {
+            lyrics.index.active_cue_indices(position_ms)
+        })
     }
 
     /// Resolves the single cue index that should sit on the optical focal line
@@ -173,23 +200,37 @@ impl App {
         if !self.lyrics_sheet_visible() || self.playback_state != PlaybackState::Playing {
             return false;
         }
-        let Some(doc) = self.lyrics() else {
+        let Some(lyrics) = &self.lyrics else {
             return false;
         };
         let pos = self.smooth_position_ms();
-        (0..doc.cues.len()).any(|idx| {
-            let start_ms = doc.effective_cue_start_ms(idx).unwrap_or(0);
-            let end_ms = doc.effective_cue_end_ms(idx).unwrap_or_else(|| {
-                start_ms.saturating_add(LyricsDocument::DEFAULT_CUE_FALLBACK_DURATION_MS)
-            });
-            let in_attack = pos >= start_ms && pos < start_ms + Self::LYRIC_CUE_ATTACK_MS;
-            let in_release = pos >= end_ms && pos < end_ms + Self::LYRIC_CUE_RELEASE_MS;
-            in_attack || in_release
-        })
+        lyrics
+            .index
+            .transitioning(pos, Self::LYRIC_CUE_ATTACK_MS, Self::LYRIC_CUE_RELEASE_MS)
     }
 
     pub fn refresh_current_lyrics(&mut self) {
         self.request_playback_io(false);
+    }
+
+    pub fn seek_to_lyric(&mut self, index: usize) {
+        let Some(start) = self
+            .lyrics()
+            .and_then(|doc| doc.effective_cue_start_ms(index))
+        else {
+            return;
+        };
+        self.seek_to_ms(start);
+        if let Some(lyrics) = &mut self.lyrics {
+            lyrics.cue_seek = Some((self.position_epoch, self.position_ms));
+        }
+    }
+
+    /// A new transport seek or lyric document invalidates the previous selection.
+    #[must_use]
+    pub fn lyric_seek_start_ms(&self) -> Option<u64> {
+        let (epoch, start) = self.lyrics.as_ref()?.cue_seek?;
+        (epoch == self.position_epoch).then_some(start)
     }
 
     /// Minimum pointer travel (logical px) before a press turns into a drag.

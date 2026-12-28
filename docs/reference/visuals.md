@@ -7,10 +7,33 @@ in-app recovery actions rather than falling back to a 2D renderer.
 
 Chroma Wave uses the same shader in Settings and on the lyrics stage.
 Quiet passages retain a visible gradient and ring. The Settings preview
-and lyrics stage both show the shader directly. Native lyrics, track
-labels and transport glyphs use a contrasting contour over live effects.
+and lyrics stage both show the shader directly. Native lyrics and track
+labels have no outline by default. In **Settings → Interface → General → Stage text
+edges**, select Off, Soft halo, Thin or High contrast. The preference applies
+across live effects. Transport icons remain unoutlined. Custom GPU lyrics
+are styled by the pack.
 The stage background follows the shell appearance when no shader is
 available. During a slide, dimming applies only to the shell behind the stage.
+
+## Effect frame rate
+
+**Settings → VFX → Effect frame rate** controls background animation on the
+lyrics stage and in the settings preview.
+
+| Mode | Playing | Paused or stopped |
+|---|---|---|
+| Smooth | Normal | Normal |
+| Balanced (default) | Normal | 15 fps |
+| Eco | 30 fps | Still |
+
+Normal cadence follows the display refresh rate and the stage frame clock.
+Input, seeking, lyric updates and transitions can trigger earlier redraws.
+
+Wavora prepares the selected shader at startup. Opening the stage immediately
+can still require waiting for compilation. Leaving the stage and preview
+releases the viewport textures and keeps compiled pipelines for reuse.
+While rendering, Wavora checks unpacked packs for changes at most twice per
+second. To load an edited archive, rescan, reinstall or reselect the pack.
 
 ## Installing packs
 

@@ -17,6 +17,20 @@ pub(super) enum StageRequest {
 const STAGE_REQUEST_LIFETIME: Duration = Duration::from_secs(2);
 
 impl App {
+    /// User-selected shader cadence for all packs and the settings preview.
+    #[must_use]
+    pub const fn vfx_motion(&self) -> crate::VfxMotion {
+        self.config.vfx_motion
+    }
+
+    pub fn set_vfx_motion(&mut self, motion: crate::VfxMotion) {
+        if self.config.vfx_motion != motion {
+            self.config.vfx_motion = motion;
+            self.mark_persistence_dirty();
+            self.request_animation_frame();
+        }
+    }
+
     /// Persisted external GPU VFX configuration (ADR-0010 / ADR-0011).
     #[must_use]
     pub fn vfx_config(&self) -> &wavora_visuals::vfx::VfxConfig {
@@ -70,7 +84,6 @@ impl App {
                 self.last_frame = Instant::now();
             }
             self.close_track_menu();
-            self.close_playlist_picker();
             self.lyrics_sheet_open = true;
             // Also discover a sidecar added since playback started.
             self.check_lyrics_on_open();
@@ -82,7 +95,6 @@ impl App {
     /// `--lyrics` startup and headless tests).
     pub fn open_lyrics_sheet_immediate(&mut self) {
         self.close_track_menu();
-        self.close_playlist_picker();
         self.lyrics_sheet_open = true;
         self.lyrics_sheet_progress = 1.0;
         self.lyrics_sheet_velocity = 0.0;
@@ -317,6 +329,18 @@ impl App {
     pub fn set_appearance(&mut self, appearance: crate::config::AppearancePreference) {
         if self.config.appearance != appearance {
             self.config.appearance = appearance;
+            self.mark_persistence_dirty();
+        }
+    }
+
+    #[must_use]
+    pub const fn stage_text_edge(&self) -> crate::StageTextEdge {
+        self.config.stage_text_edge
+    }
+
+    pub fn set_stage_text_edge(&mut self, edge: crate::StageTextEdge) {
+        if self.config.stage_text_edge != edge {
+            self.config.stage_text_edge = edge;
             self.mark_persistence_dirty();
         }
     }

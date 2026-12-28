@@ -10,6 +10,7 @@ pub(super) fn recent(
     height: f32,
     language: Language,
     galleries: Galleries<'_>,
+    scroll: &mut f32,
 ) {
     app.albums();
     kit::toolbar(frame, |frame| {
@@ -23,17 +24,6 @@ pub(super) fn recent(
                 .ellipsis()
                 .show();
         });
-        if kit::button_sm(
-            frame,
-            "recent-back-home",
-            text(language, Key::Home),
-            Some(app_icons.get(Glyph::ChevronLeft)),
-            kit::Tone::Ghost,
-        )
-        .clicked
-        {
-            app.view = View::Home;
-        }
     });
     if app.recent.is_empty() {
         frame
@@ -120,12 +110,14 @@ pub(super) fn recent(
     let recent = &app.recent;
     let highlight = app.table_highlight(View::Recent);
     let playback = playback_mark(app);
+    let restore = frame.scroll_offset("recent-table").is_none();
     let result = table(
         frame,
         "recent-table",
         columns,
         recent.len(),
         TableOpts {
+            initial_scroll: *scroll,
             right_pressed: app.table_right_pressed(),
             show_header: true,
             title_column: 0,
@@ -148,6 +140,7 @@ pub(super) fn recent(
             }
         },
     );
+    remember_scroll(frame, "recent-table", scroll, restore);
     // Read the row's identity before mutating `app`: `recent` stays borrowed
     // for the rest of the scope (the cell callback above uses it), so the id
     // is resolved first and the click/menu handlers run afterwards.

@@ -29,11 +29,14 @@ pub use decoder::StreamFormat;
 pub use dsp::DspChain;
 pub use library::{
     AcousticFingerprint, CachedAudioEvidence, FileIdentity, LibraryEvent, LibraryScanner,
-    SUPPORTED_AUDIO_EXTENSIONS, SUPPORTED_AUDIO_MIME_TYPES, ScannedTrack,
-    acoustic_fingerprints_match, is_supported_audio, mime_type_for_extension,
+    METADATA_INDEX_VERSION, SUPPORTED_AUDIO_EXTENSIONS, SUPPORTED_AUDIO_MIME_TYPES, ScannedTrack,
+    acoustic_fingerprints_match, demote_scan_thread, is_supported_audio, mime_type_for_extension,
     mime_types_for_extension,
 };
-pub use lyrics::{LoadedLyrics, LyricsFormat, LyricsOrigin, load_lyrics, lyric_sidecar_paths};
+pub use lyrics::{
+    LYRIC_SIDECAR_EXTENSIONS, LYRICS_INDEX_VERSION, LoadedLyrics, LyricsFormat, LyricsOrigin,
+    load_lyrics, lyric_sidecar_paths, lyrics_source_key,
+};
 pub use scan::{ScanRoot, ScanScope};
 pub use stretcher::{MAX_SPEED, MIN_SPEED, TimeStretcher};
 pub use uri::{file_uri_to_path, path_to_file_uri};

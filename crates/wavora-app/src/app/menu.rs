@@ -4,7 +4,6 @@ use super::*;
 pub enum TrackMenuAction {
     Play,
     ToggleFavorite,
-    AddToPlaylist,
     CopyPath,
     MoveUp,
     MoveDown,
@@ -77,11 +76,11 @@ impl App {
         })
     }
 
-    /// Keep the same row highlighted through the handoff to the playlist picker.
+    /// Keep the context row highlighted throughout menu navigation.
     fn row_context(&self) -> Option<TrackMenuTarget> {
         match self.table_press {
             TablePress::Held(target) | TablePress::Released(Some(target)) => Some(target),
-            _ => self.track_menu.or(self.playlist_picker),
+            _ => self.track_menu,
         }
     }
 
@@ -182,7 +181,6 @@ impl App {
         if (left..left + w).contains(&x) && (top..top + h).contains(&y) && (x, y) != (0., 0.) {
             target.anchor = (x, y, 1., 1.);
         }
-        self.playlist_picker = None;
         self.table_activation.pending = None;
         self.track_menu_requested = true;
         self.track_menu = Some(target);
@@ -211,25 +209,11 @@ impl App {
         self.track_menu
     }
 
-    pub fn close_playlist_picker(&mut self) {
-        self.playlist_picker = None;
-    }
-
-    #[must_use]
-    pub fn playlist_picker(&self) -> Option<TrackMenuTarget> {
-        self.playlist_picker
-    }
-
     #[must_use]
     pub fn track_menu_favorite(&self) -> Option<bool> {
         let target = self.track_menu?;
         let index = *self.track_index.get(&target.track_id)?;
         Some(self.tracks[index].favorite)
-    }
-
-    #[must_use]
-    pub fn track_menu_can_add_to_playlist(&self) -> bool {
-        self.track_menu.is_some() && !self.playlists.is_empty()
     }
 
     pub fn take_path_clipboard_request(&mut self) -> Option<String> {
@@ -276,9 +260,6 @@ impl App {
             TrackMenuAction::ToggleFavorite => {
                 self.toggle_favorite(target.track_id);
             }
-            TrackMenuAction::AddToPlaylist => {
-                self.playlist_picker = Some(target);
-            }
             TrackMenuAction::CopyPath => {
                 let path_str = file_uri_to_path(&self.tracks[index].uri).map_or_else(
                     || self.tracks[index].uri.clone(),
@@ -316,7 +297,7 @@ impl App {
             }
             View::Albums => {
                 self.albums();
-                if let Some(key) = self.selected_album.clone()
+                if let Some((key, _)) = self.selected_album.clone()
                     && let Some(pos) = self
                         .album(&key)
                         .and_then(|album| album.tracks.iter().position(|&id| id == track_id))
@@ -481,9 +462,11 @@ mod tests {
             .create_playlist_with_tracks(id, "Repeated", &[a, b, a])
             .unwrap();
         app.reload_external_playlists().unwrap();
+        app.toggle_playlist(id);
+        assert!(!app.playlist_detail_open());
+        assert_eq!(app.playback_queue_position(), Some(0));
         app.open_playlist(id);
         let anchor = (10., 10., 100., 40.);
-        app.toggle_selected_playlist();
         assert!(app.selected_playlist_is_current());
         assert!(app.open_home_menu(HomeShelf::Recent, a, anchor));
         assert_eq!(app.home_context_track(HomeShelf::Recent), Some(a));
@@ -493,7 +476,7 @@ mod tests {
         assert_eq!(app.home_context_track(HomeShelf::Recent), None);
         app.apply_track_menu_action(TrackMenuAction::Play);
         assert_eq!(app.playback_queue_position(), Some(2));
-        app.toggle_selected_playlist();
+        app.toggle_playlist(id);
         assert_eq!(app.playback_queue_position(), Some(2));
         assert!(app.open_playlist_row_menu(2, anchor));
         assert_eq!(app.playlist_highlight_row(), Some(2));
@@ -627,31 +610,22 @@ mod tests {
     }
 
     #[test]
-    fn track_menu_add_to_playlist_opens_picker_at_same_anchor() {
+    fn create_from_track_preserves_current_view_and_seeds_membership() {
         let sandbox = tempfile::tempdir().unwrap();
         let mut app = seeded_app(&sandbox);
-        let track_id = app.tracks()[0].id;
-        let anchor = (10.0, 20.0, 300.0, 44.0);
-
-        app.view = View::Library;
-        // Without any playlists, Add to playlist is disabled.
-        assert!(app.open_track_menu(track_id, anchor));
-        assert!(!app.track_menu_can_add_to_playlist());
-
-        // Creating a playlist enables Add to playlist in the context menu.
-        assert!(app.create_playlist("Mix"));
-        assert!(app.track_menu_can_add_to_playlist());
-
-        app.apply_track_menu_action(TrackMenuAction::AddToPlaylist);
-        assert_eq!(app.track_menu(), None);
-        assert_eq!(app.table_highlight(View::Library), Some(track_id));
+        let track = app.tracks()[0].id;
+        assert!(app.create_playlist("Original"));
+        let selected = app.selected_playlist_id();
+        assert!(app.playlists_containing_track(track).is_empty());
+        assert!(!app.create_playlist_for_track(" ", "description", track));
+        assert_eq!(app.playlists().len(), 1);
+        assert!(app.create_playlist_for_track("New", "description", track));
+        assert_eq!(app.selected_playlist_id(), selected);
+        let id = app.playlists().iter().find(|p| p.name == "New").unwrap().id;
+        assert!(app.playlists_containing_track(track).contains(&id));
         assert_eq!(
-            app.playlist_picker(),
-            Some(TrackMenuTarget {
-                track_id,
-                anchor,
-                origin: MenuOrigin::Table(View::Library),
-            })
+            app.catalog.playlist_snapshot(id).unwrap().description,
+            "description"
         );
     }
 

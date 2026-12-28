@@ -2,6 +2,8 @@
 
 Accepted on 2026-12-20. Applies to the binary, catalog, application and queue.
 
+Amended by: [ADR-0020](0020-versioned-indexes.md) for the v2 to v3 catalog upgrade.
+
 ## Decision
 
 Keep one authoritative SQLite catalog. A playlist owns its name and an

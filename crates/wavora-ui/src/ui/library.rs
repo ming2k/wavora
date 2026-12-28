@@ -280,6 +280,7 @@ pub(super) fn library(
         columns,
         visible.len(),
         TableOpts {
+            initial_scroll: 0.0,
             right_pressed: app.table_right_pressed(),
             show_header: true,
             title_column: 0,

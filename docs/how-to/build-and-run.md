@@ -13,7 +13,7 @@ The archive includes statically linked Optics. The system must provide
 libopus, Vulkan 1.3, Wayland and GStreamer 1.20+ with an audio sink.
 
 The default interface and lyrics include Latin and Simplified Chinese coverage.
-Under Settings → System → Typography, select a face by its PostScript name or
+Under Settings → Interface → Typography, select a face by its PostScript name or
 import a local TTF, OTF or TTC file. Imports stay in the application data
 directory under `fonts/`. Removing a collection deletes its managed copy
 and resets all roles using that file. Resetting typography alone keeps imports.

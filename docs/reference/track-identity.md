@@ -93,8 +93,10 @@ An acoustic match must satisfy all of these conditions:
 - No more than 32 missing, duration-compatible candidates require comparison;
   a larger candidate set disables fuzzy reconciliation for that observation.
 
-The scanner cache stores both forms of audio evidence. The current reader
-and writer require schema v2 for an existing catalog. See
+The scanner cache stores both forms of audio evidence. Schema v3 adds a
+per-track metadata version. A stale tag or artwork projection can reuse both
+forms of evidence for the unchanged file. Lyrics have an independent
+[version and cache](../adr/0020-versioned-indexes.md). See
 [catalog compatibility](configuration.md#recovery-and-version-compatibility)
 before opening a library from an older release.
 

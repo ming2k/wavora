@@ -64,6 +64,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.29" date="2026-12-28">
+      <description>
+        <p>Manage playlists from a track’s context menu, rebuild the lyrics index in Library settings and adjust stage text edges and effect frame rates.</p>
+        <p xml:lang="zh-CN">可在歌曲右键菜单中管理歌单，在曲库设置中重建歌词索引，并调整舞台文字边缘效果和特效帧率。</p>
+      </description>
+    </release>
     <release version="0.0.28" date="2026-12-28">
       <description>
         <p>Read embedded lyrics and LRC files, choose fonts for the interface, lyrics and stage, and control playback from your desktop with MPRIS.</p>

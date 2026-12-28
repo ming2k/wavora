@@ -115,7 +115,6 @@ glyphs! {
     Sliders => "sliders": outline,
     FolderPlus => "folder-plus": outline,
     PlaylistPlus => "playlist-plus": outline,
-    Drive => "drive": outline,
     Image => "image": outline,
     Sun => "sun": outline,
     Moon => "moon": outline,

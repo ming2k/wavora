@@ -36,7 +36,7 @@ not announce themselves with strokes; they separate themselves through
   `canvas`. They share the `surface` role with the content, player and
   queue cards below. Changing pages leaves both groups in place.
 - Flat cards (`surface_card`) group controls within a panel. Settings use
-  the same card for the VFX inspector, SFX, Library and System. In light
+  the same card for Interface, Library, SFX and the VFX inspector. In light
   mode, the canvas, panels, cards and floating overlays get progressively
   brighter. Cards stop short of white so overlays remain distinct.
 - Search and text fields use `input_fill` above their parent panel or

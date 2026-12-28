@@ -2,8 +2,9 @@
 //! listening tools (format, speed, volume, lyrics, queue).
 
 use super::kit::{self, Tone};
-use super::shared::{metric_alpha, track_metadata};
+use super::shared::{metadata_parts, metric_alpha};
 use super::*;
+use crate::ui_widgets::tokens::player as bar;
 use optics_ui::{IconId, Response, Style};
 use wavora_media::file_uri_to_path;
 
@@ -47,7 +48,6 @@ fn player_popover_layout(
 const PLAYER_PAD_X: f32 = space::LG;
 const PLAYER_GAP: f32 = space::MD;
 pub(super) const PLAYER_CHROME: f32 = PLAYER_PAD_X * 2.0 + PLAYER_GAP * 2.0;
-pub(super) const PRIMARY_TRANSPORT_SIZE: f32 = 36.0;
 pub(super) const STAGE_PRIMARY_TRANSPORT_SIZE: f32 = 44.0;
 const STAGE_SECONDARY_TRANSPORT_SIZE: f32 = 36.0;
 const STAGE_PRIMARY_GLYPH_SIZE: f32 = 28.0;
@@ -70,12 +70,10 @@ pub(super) const STAGE_CONTROLS_HEIGHT: f32 = TIMELINE_HEIGHT
     + STAGE_TIMELINE_TIME_ROW_H
     + STAGE_TIME_TO_TRANSPORT_GAP
     + STAGE_PRIMARY_TRANSPORT_SIZE;
-const TRANSPORT_FIVE_BUTTONS_WIDTH: f32 = PLAYER_BUTTON_SIZE * 4.0 + PRIMARY_TRANSPORT_SIZE;
-const TRANSPORT_FIVE_COMPACT_WIDTH: f32 = TRANSPORT_FIVE_BUTTONS_WIDTH + space::XS * 4.0;
-const TRANSPORT_THREE_COMPACT_WIDTH: f32 =
-    PLAYER_BUTTON_SIZE * 2.0 + PRIMARY_TRANSPORT_SIZE + space::XS * 2.0;
-const CONTROLS_MIN_WIDTH: f32 = 260.0;
-const CONTROLS_MAX_WIDTH: f32 = 480.0;
+const TRANSPORT_FIVE_BUTTONS_WIDTH: f32 = PLAYER_BUTTON_SIZE * 5.0;
+const TRANSPORT_FIVE_COMPACT_WIDTH: f32 = TRANSPORT_FIVE_BUTTONS_WIDTH + space::XS * 6.0;
+const TRANSPORT_THREE_COMPACT_WIDTH: f32 = PLAYER_BUTTON_SIZE * 3.0 + space::XS * 4.0;
+
 const AUX_MIN_WIDTH: f32 = PLAYER_BUTTON_SIZE * 3.0 + space::XS * 3.0;
 const AUX_QUEUE_ONLY_WIDTH: f32 = PLAYER_BUTTON_SIZE + space::XS;
 
@@ -89,29 +87,20 @@ pub(super) struct PlayerBarLayout {
 
 /// Allocates `width` across track info, centered transport, and auxiliary tools
 /// so the three zones plus padding and gaps never exceed the card width.
-pub(super) fn player_bar_layout(width: f32) -> PlayerBarLayout {
+fn player_bar_layout(width: f32) -> PlayerBarLayout {
     let avail = (width - PLAYER_CHROME).max(3.0);
-    let (track, controls, aux) = if avail >= CONTROLS_MIN_WIDTH + AUX_MIN_WIDTH * 2.0 {
-        // Symmetric side wings keep the transport controls optically centered.
-        let controls = (avail * 0.42).clamp(CONTROLS_MIN_WIDTH, CONTROLS_MAX_WIDTH);
-        let side = (avail - controls) * 0.5;
-        (side, controls, side)
-    } else {
-        let aux = AUX_MIN_WIDTH
-            .min(avail * 0.30)
-            .max(AUX_QUEUE_ONLY_WIDTH.min(avail * 0.25))
-            .max(1.0);
-        let remaining = (avail - aux).max(2.0);
-        let controls_max = CONTROLS_MIN_WIDTH.min((remaining - 1.0).max(1.0));
-        let controls = (remaining * 0.62).clamp(1.0, controls_max);
-        let track = (avail - controls - aux).max(1.0);
-        (track, controls, aux)
-    };
-
+    // Shrink the timeline first, then the side groups, then drop both mode
+    // buttons together. Equal side widths keep Play stationary across changes.
+    let preferred = (avail * 0.42).clamp(bar::MIN_CONTROLS, bar::MAX_CONTROLS);
+    let compact = (avail - AUX_MIN_WIDTH * 2.0).max(TRANSPORT_FIVE_BUTTONS_WIDTH);
+    let controls = preferred
+        .min(compact)
+        .min((avail - AUX_QUEUE_ONLY_WIDTH * 2.0).max(1.0));
+    let side = (avail - controls) * 0.5;
     PlayerBarLayout {
-        track,
+        track: side,
         controls,
-        aux,
+        aux: side,
     }
 }
 
@@ -134,9 +123,16 @@ pub(super) fn player_bar(
         .padding_xy(PLAYER_PAD_X, 0.0)
         .items_center()
         .bg(p.surface)
-        .corner_radii(radius::XL)
+        .corner_radii(radius::LG)
         .show(|frame| {
-            now_playing_panel(app, frame, app_icons, layout.track, artwork, language);
+            // Keep the transport centered as the now-playing group changes width.
+            frame
+                .row()
+                .width(layout.track)
+                .items_center()
+                .show(|frame| {
+                    now_playing_panel(app, frame, app_icons, layout.track, artwork, language);
+                });
             playback_controls(app, frame, app_icons, layout.controls, language);
             auxiliary_controls(app, frame, app_icons, layout.aux, language);
         });
@@ -156,7 +152,7 @@ pub(super) const fn favorite_button_tone(favorite: bool) -> Tone {
     player_toggle_tone(favorite)
 }
 
-pub(super) fn now_playing_panel(
+fn now_playing_panel(
     app: &mut App,
     frame: &mut Frame,
     app_icons: &Icons,
@@ -164,27 +160,65 @@ pub(super) fn now_playing_panel(
     artwork: Option<ArtworkTexture>,
     language: Language,
 ) {
+    const INFO: &str = "##now-playing-info-trigger";
+
     let p = palette();
-    let current = app.current_track().cloned();
-    let show_favorite = width >= 176.0;
-    let artwork_size = if width >= 132.0 {
-        48.0
-    } else if width >= 96.0 {
-        36.0
+    let current = app.current_track();
+    let show_favorite = current.is_some() && width >= bar::MIN_FAVORITE_WIDTH;
+    let (primary, album) = current.map_or(("", None), |track| {
+        metadata_parts(&track.artist, &track.album)
+    });
+    let artwork_size = if width >= bar::MIN_COVER_WIDTH {
+        bar::COVER
+    } else if width >= bar::MIN_COMPACT_WIDTH {
+        bar::COVER_COMPACT
     } else {
         0.0
     };
+    let favorite_gap = space::XS;
+    let measure = |value: &str| frame.measure_text(value, type_scale::CAPTION).width.ceil();
+    let primary_width = measure(primary);
+    let album_label = album.map(|name| format!("  ·  {name}"));
+    let album_width = album_label.as_deref().map_or(0.0, measure);
+    let cover = if artwork_size > 0.0 {
+        artwork_size + space::MD
+    } else {
+        0.0
+    };
+    let favorite_width = if show_favorite {
+        favorite_gap + PLAYER_BUTTON_SIZE
+    } else {
+        0.0
+    };
+    let fixed = space::XS * 2.0 + cover + favorite_width;
+    let show_album = width - fixed >= primary_width + album_width.min(bar::MIN_ALBUM_WIDTH);
+    let motion = frame.motion(INFO);
+    let info_fill = if current.is_some() {
+        p.media_fill(false, motion.hover_t, motion.active_t)
+    } else {
+        Color::TRANSPARENT
+    };
+    let group_width = current.map_or(width, |track| {
+        // measure_text uses regular weight, so leave room for the semibold title.
+        let title = frame.measure_text(&track.title, type_scale::BODY).width * 1.06;
+        let subtitle = primary_width + if show_album { album_width } else { 0.0 };
+        (fixed + title.max(subtitle).ceil()).min(width)
+    });
+    let text_width = (group_width - fixed).max(0.0);
+    let mut copied = false;
+    let mut toggle_favorite = false;
     frame
         .row()
-        .width(width)
-        .gap(space::SM)
+        .width(group_width)
+        .gap(favorite_gap)
         .items_center()
         .show(|frame| {
             // Clicking the now-playing summary opens a compact floating card
             // with the current track's full metadata.
             let (response, ()) = frame
                 .row()
-                .id_label("##now-playing-info-trigger", text(language, Key::TrackInfo))
+                .id_label(INFO, text(language, Key::TrackInfo))
+                .bg(info_fill)
                 .flex(1.0)
                 .gap(if artwork_size > 0.0 { space::MD } else { 0.0 })
                 .padding(space::XS)
@@ -202,12 +236,28 @@ pub(super) fn now_playing_panel(
                         );
                     }
                     frame.column().flex(1.0).gap(space::XS).show(|frame| {
-                        if let Some(track) = current.as_ref() {
+                        if let Some(track) = current {
                             kit::text_strong(frame, &track.title, type_scale::BODY, p.text);
-                            if let Some(metadata) = track_metadata(&track.artist, &track.album) {
+                            if let Some(name) = album_label.as_deref().filter(|_| show_album) {
+                                frame.row().width(text_width).items_center().show(|frame| {
+                                    kit::text(
+                                        frame,
+                                        primary,
+                                        type_scale::CAPTION,
+                                        p.text_secondary,
+                                    );
+                                    frame.flex(1.0);
+                                    kit::text_clip(
+                                        frame,
+                                        name,
+                                        type_scale::CAPTION,
+                                        p.album_text(),
+                                    );
+                                });
+                            } else if !primary.is_empty() {
                                 kit::text_clip(
                                     frame,
-                                    &metadata,
+                                    primary,
                                     type_scale::CAPTION,
                                     p.text_secondary,
                                 );
@@ -236,18 +286,25 @@ pub(super) fn now_playing_panel(
                 frame.place_close(TRACK_INFO_OVERLAY_ID);
             }
             if frame.place_is_open(TRACK_INFO_OVERLAY_ID)
-                && let Some(track) = current.as_ref()
+                && let Some(track) = current
             {
-                track_info_popover(app, frame, app_icons, track, artwork, language);
+                copied = track_info_popover(
+                    frame,
+                    app_icons,
+                    track,
+                    app.playback_diagnostics().map(|stats| stats.source),
+                    artwork,
+                    language,
+                );
             }
-            if show_favorite && let Some(track) = current.as_ref() {
+            if show_favorite && let Some(track) = current {
                 let favorite = track.favorite;
                 let label = if favorite {
                     text(language, Key::RemoveFromFavorites)
                 } else {
                     text(language, Key::AddToFavorites)
                 };
-                if kit::icon_button(
+                toggle_favorite = kit::icon_button(
                     frame,
                     "##fav-btn",
                     label,
@@ -256,29 +313,75 @@ pub(super) fn now_playing_panel(
                     icon_size::MD,
                     favorite_button_tone(favorite),
                 )
-                .clicked
-                {
-                    app.toggle_current_favorite();
-                }
+                .clicked;
             }
         });
+    if copied {
+        app.set_toast(text(language, Key::PathCopied).to_string(), false);
+    }
+    if toggle_favorite {
+        app.toggle_current_favorite();
+    }
+}
+
+fn audio_detail_rows(
+    sample_rate: u32,
+    bits: Option<u32>,
+    channels: u16,
+    average_kbps: Option<u64>,
+) -> impl Iterator<Item = (Key, String)> {
+    [
+        (
+            Key::SampleRate,
+            (sample_rate > 0).then(|| format!("{} kHz", f64::from(sample_rate) / 1000.0)),
+        ),
+        (
+            Key::BitDepth,
+            bits.filter(|&n| n > 0).map(|n| format!("{n} bit")),
+        ),
+        (Key::Channels, (channels > 0).then(|| channels.to_string())),
+        (
+            Key::AverageBitrate,
+            average_kbps
+                .filter(|&n| n > 0)
+                .map(|n| format!("≈{n} kbps")),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| Some((key, value?)))
 }
 
 fn track_info_popover(
-    app: &mut App,
     frame: &mut Frame,
     app_icons: &Icons,
     track: &Track,
+    source: Option<wavora_media::StreamFormat>,
     artwork: Option<ArtworkTexture>,
     language: Language,
-) {
+) -> bool {
     const CARD_WIDTH: f32 = 360.0;
     const ARTWORK_SIZE: f32 = 60.0;
-    const LABEL_WIDTH: f32 = 64.0;
     const ROW_HEIGHT: f32 = 24.0;
 
     let p = palette();
-    let codec = track.codec.trim().to_ascii_uppercase();
+    let label_width = [
+        Key::SampleRate,
+        Key::AverageBitrate,
+        Key::Channels,
+        Key::BitDepth,
+    ]
+    .into_iter()
+    .map(|key| {
+        frame
+            .measure_text(text(language, key), type_scale::CAPTION)
+            .width
+            .ceil()
+    })
+    .fold(64.0, f32::max);
+    let codec = source.map_or_else(
+        || track.codec.trim().to_ascii_uppercase(),
+        |src| src.codec.to_owned(),
+    );
     let location = file_uri_to_path(&track.uri)
         .map_or_else(|| track.uri.clone(), |path| path.display().to_string());
     let mut copy_clicked = false;
@@ -337,7 +440,7 @@ fn track_info_popover(
                         });
                 });
 
-            let value_width = (inner_width - LABEL_WIDTH - space::SM).max(1.0);
+            let value_width = (inner_width - label_width - space::SM).max(1.0);
             let detail_row = |frame: &mut Frame, label: &str, value: &str| {
                 frame
                     .row()
@@ -346,7 +449,7 @@ fn track_info_popover(
                     .gap(space::SM)
                     .items_center()
                     .show(|frame| {
-                        frame.row().width(LABEL_WIDTH).show(|frame| {
+                        frame.row().width(label_width).show(|frame| {
                             kit::text(frame, label, type_scale::CAPTION, p.text_tertiary);
                         });
                         frame.row().width(value_width).show(|frame| {
@@ -363,7 +466,7 @@ fn track_info_popover(
             };
 
             let location_width =
-                (inner_width - LABEL_WIDTH - ROW_HEIGHT - space::SM * 2.0).max(1.0);
+                (inner_width - label_width - ROW_HEIGHT - space::SM * 2.0).max(1.0);
             frame
                 .column()
                 .width(inner_width)
@@ -383,6 +486,16 @@ fn track_info_popover(
                     if !codec.is_empty() {
                         detail_row(frame, text(language, Key::Format), &codec);
                     }
+                    if let Some(src) = source {
+                        for (key, value) in audio_detail_rows(
+                            src.sample_rate,
+                            src.bits,
+                            src.channels,
+                            src.average_kbps,
+                        ) {
+                            detail_row(frame, text(language, key), &value);
+                        }
+                    }
                     frame
                         .row()
                         .width(inner_width)
@@ -390,7 +503,7 @@ fn track_info_popover(
                         .gap(space::SM)
                         .items_center()
                         .show(|frame| {
-                            frame.row().width(LABEL_WIDTH).show(|frame| {
+                            frame.row().width(label_width).show(|frame| {
                                 kit::text(
                                     frame,
                                     text(language, Key::Location),
@@ -428,27 +541,8 @@ fn track_info_popover(
 
     if copy_clicked {
         frame.copy(&location);
-        app.set_toast(text(language, Key::PathCopied).to_string(), false);
     }
-}
-
-/// The playback-mode glyph; the icon shape itself communicates the mode.
-fn mode_glyph(mode: PlaybackMode) -> Glyph {
-    match mode {
-        PlaybackMode::Sequential => Glyph::Repeat,
-        PlaybackMode::RepeatOne => Glyph::RepeatOne,
-        PlaybackMode::Shuffle => Glyph::Shuffle,
-    }
-}
-
-pub(super) fn playback_controls(
-    app: &mut App,
-    frame: &mut Frame,
-    app_icons: &Icons,
-    width: f32,
-    language: Language,
-) {
-    playback_controls_inner(app, frame, app_icons, width, language, true);
+    copy_clicked
 }
 
 /// Dock deck transport & scrubber (`deck.style = "dock"`):
@@ -583,9 +677,7 @@ fn stage_dock_transport_button(
         .corner_radii(radius::PILL)
         .show(|frame| {
             kit::fill(frame);
-            frame.push_style(palette().stage_style(icon_color));
             kit::glyph(frame, icon_id, glyph_size, icon_color);
-            frame.pop_style();
             kit::fill(frame);
         });
     kit::track_tooltip(id, label, response.rect, response.hovered, response.clicked);
@@ -814,9 +906,7 @@ fn stage_transport_button(
         .corner_radii(radius::PILL)
         .show(|frame| {
             kit::fill(frame);
-            frame.push_style(palette().stage_style(icon_color));
             kit::glyph(frame, icon_id, glyph_size, icon_color);
-            frame.pop_style();
             kit::fill(frame);
         });
     kit::track_tooltip(id, label, response.rect, response.hovered, response.clicked);
@@ -877,17 +967,49 @@ fn timeline_slider(app: &mut App, frame: &mut Frame, id: &str, theme: optics_ui:
     }
 }
 
-fn playback_controls_inner(
+fn mode_button(
+    app: &mut App,
+    frame: &mut Frame,
+    icons: &Icons,
+    language: Language,
+    mode: PlaybackMode,
+) {
+    let (id, glyph) = match mode {
+        PlaybackMode::Shuffle => ("##player-shuffle", Glyph::Shuffle),
+        PlaybackMode::RepeatOne => ("##player-repeat-one", Glyph::RepeatOne),
+        PlaybackMode::Sequential => return,
+    };
+    let active = app.playback_mode == mode;
+    let target = if active {
+        PlaybackMode::Sequential
+    } else {
+        mode
+    };
+    if kit::icon_button(
+        frame,
+        id,
+        playback_mode_label(language, target),
+        icons.get(glyph),
+        PLAYER_BUTTON_SIZE,
+        icon_size::MD,
+        player_toggle_tone(active),
+    )
+    .clicked
+    {
+        app.set_playback_mode(target);
+    }
+}
+
+fn playback_controls(
     app: &mut App,
     frame: &mut Frame,
     app_icons: &Icons,
     width: f32,
     language: Language,
-    allow_mode_button: bool,
 ) {
-    let show_secondary_transport = allow_mode_button && width >= TRANSPORT_FIVE_BUTTONS_WIDTH;
+    let show_secondary_transport = width >= TRANSPORT_FIVE_BUTTONS_WIDTH;
     let transport_gap = if show_secondary_transport {
-        if width >= CONTROLS_MIN_WIDTH {
+        if width >= bar::MIN_CONTROLS {
             space::MD
         } else if width >= TRANSPORT_FIVE_COMPACT_WIDTH {
             space::XS
@@ -907,21 +1029,13 @@ fn playback_controls_inner(
         .show(|frame| {
             frame
                 .row()
-                .height(PRIMARY_TRANSPORT_SIZE)
+                .height(PLAYER_BUTTON_SIZE)
                 .gap(transport_gap)
                 .items_center()
                 .show(|frame| {
                     kit::fill(frame);
                     if show_secondary_transport {
-                        let mode = mode_glyph(app.playback_mode);
-                        if player_icon_button(
-                            frame,
-                            app_icons,
-                            PlayerIcon::Mode(mode),
-                            playback_mode_label(language, app.playback_mode),
-                        ) {
-                            app.cycle_playback_mode();
-                        }
+                        mode_button(app, frame, app_icons, language, PlaybackMode::Shuffle);
                     }
                     if player_icon_button(
                         frame,
@@ -953,13 +1067,7 @@ fn playback_controls_inner(
                         app.next();
                     }
                     if show_secondary_transport {
-                        // Balance the playback-mode button on the left so the
-                        // primary play/pause disc remains optically centered.
-                        frame
-                            .row()
-                            .width(PLAYER_BUTTON_SIZE)
-                            .height(PLAYER_BUTTON_SIZE)
-                            .show(|_| {});
+                        mode_button(app, frame, app_icons, language, PlaybackMode::RepeatOne);
                     }
                     kit::fill(frame);
                 });
@@ -967,30 +1075,33 @@ fn playback_controls_inner(
         });
 }
 
-pub(super) fn playback_timeline(app: &mut App, frame: &mut Frame, width: f32) {
+fn playback_timeline(app: &mut App, frame: &mut Frame, width: f32) {
     let p = palette();
-    let show_times = width >= TIMELINE_TIME_WIDTH * 2.0 + TIMELINE_GAP * 2.0 + 48.0;
+    let show_times = width >= bar::TIME_WIDTH * 2.0 + bar::TIME_GAP * 2.0 + control::LG;
     frame
         .row()
         .width(width)
-        .height(TIMELINE_HEIGHT)
-        .gap(if show_times { TIMELINE_GAP } else { 0.0 })
+        .height(bar::SEEK_HEIGHT)
+        .gap(if show_times { bar::TIME_GAP } else { 0.0 })
         .items_center()
         .show(|frame| {
             if show_times {
                 timeline_time(frame, &format_duration(app.timeline_position_ms()), true);
             }
             let timeline_width = if show_times {
-                (width - TIMELINE_TIME_WIDTH * 2.0 - TIMELINE_GAP * 2.0).max(1.0)
+                (width - bar::TIME_WIDTH * 2.0 - bar::TIME_GAP * 2.0).max(1.0)
             } else {
                 width.max(1.0)
             };
             app.set_timeline_width(timeline_width);
-            frame.size_next(timeline_width, TIMELINE_HEIGHT);
+            frame.size_next(timeline_width, bar::SEEK_HEIGHT);
+            let motion = frame.motion("##timeline");
+            let engage = motion.hover_t.max(motion.active_t);
             let timeline_theme = frame
                 .theme()
-                .with_slider_track_thickness(TIMELINE_TRACK_THICKNESS)
-                .with_slider_knob_size(TIMELINE_KNOB_SIZE)
+                .with_slider_track_thickness(bar::TRACK + (bar::TRACK_ACTIVE - bar::TRACK) * engage)
+                .with_slider_track_color(p.seek_track(engage))
+                .with_slider_knob_size(bar::KNOB)
                 .with_slider_fill_color(p.text)
                 .with_slider_knob_color(p.text);
             timeline_slider(app, frame, "##timeline", timeline_theme);
@@ -1000,25 +1111,25 @@ pub(super) fn playback_timeline(app: &mut App, frame: &mut Frame, width: f32) {
         });
 }
 
-pub(super) fn timeline_time(frame: &mut Frame, value: &str, align_end: bool) {
+fn timeline_time(frame: &mut Frame, value: &str, align_end: bool) {
     let p = palette();
     frame
         .row()
-        .width(TIMELINE_TIME_WIDTH)
-        .height(TIMELINE_HEIGHT)
+        .width(bar::TIME_WIDTH)
+        .height(bar::SEEK_HEIGHT)
         .items_center()
         .show(|frame| {
             if align_end {
                 kit::fill(frame);
             }
-            kit::text(frame, value, type_scale::MICRO, p.text_tertiary);
+            kit::text(frame, value, type_scale::MICRO, p.text_secondary);
             if !align_end {
                 kit::fill(frame);
             }
         });
 }
 
-pub(super) fn auxiliary_controls(
+fn auxiliary_controls(
     app: &mut App,
     frame: &mut Frame,
     app_icons: &Icons,
@@ -1055,6 +1166,11 @@ pub(super) fn auxiliary_controls(
                 playback_speed_button(app, frame, app_icons);
             }
             if show_aux_buttons {
+                // A spacer introduces one extra row gap. Spend only spare width.
+                let occupied = used + if show_speed { speed_width } else { 0.0 };
+                if width >= occupied + space::SM {
+                    frame.spacer(space::XS);
+                }
                 let on_lyrics = app.lyrics_sheet_open();
                 if kit::icon_button(
                     frame,
@@ -1467,7 +1583,6 @@ pub(super) fn playback_mode_label(language: Language, mode: PlaybackMode) -> &'s
 /// Transport and volume glyphs the player card draws through one switch.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum PlayerIcon {
-    Mode(Glyph),
     Previous,
     Play,
     Pause,
@@ -1489,12 +1604,11 @@ pub(super) fn volume_icon(volume: f32) -> PlayerIcon {
 
 /// Maps a logical player control to its stable widget identity and current
 /// glyph. Controls whose icon changes with state (`Play`/`Pause`,
-/// `VolumeMuted`/`VolumeLow`/`VolumeHigh`, `Mode(_)`) must keep one invariant
+/// `VolumeMuted`/`VolumeLow`/`VolumeHigh`) must keep one invariant
 /// ID so Optics preserves `prev_rect`, focus, hover/active motion, and
 /// anchored popup geometry across state transitions.
 fn player_glyph(app_icons: &Icons, icon: PlayerIcon) -> (&'static str, IconId) {
     match icon {
-        PlayerIcon::Mode(glyph) => ("##player-mode", app_icons.get(glyph)),
         PlayerIcon::Previous => ("##player-previous", app_icons.get(Glyph::SkipBack)),
         PlayerIcon::Play => ("##player-play-pause", app_icons.get(Glyph::Play)),
         PlayerIcon::Pause => ("##player-play-pause", app_icons.get(Glyph::Pause)),
@@ -1506,9 +1620,7 @@ fn player_glyph(app_icons: &Icons, icon: PlayerIcon) -> (&'static str, IconId) {
 }
 
 /// One transport button. Play/pause is the card's primary action: a solid
-/// accent disc. Secondary controls (playback mode, skip, volume) stay
-/// frameless `Tone::Ghost` so the playback-mode glyph itself communicates the
-/// current mode without extra accent tinting.
+/// accent disc. Skip and volume controls stay frameless.
 pub(super) fn player_icon_button(
     frame: &mut Frame,
     app_icons: &Icons,
@@ -1520,14 +1632,20 @@ pub(super) fn player_icon_button(
         !label.is_empty(),
         "player_icon_button({id}) requires a localized label"
     );
-    let (box_size, glyph_size, tone) = match icon {
-        PlayerIcon::Play | PlayerIcon::Pause => {
-            (PRIMARY_TRANSPORT_SIZE, icon_size::MD, Tone::Primary)
-        }
-        PlayerIcon::Mode(_) => (PLAYER_BUTTON_SIZE, icon_size::SM, Tone::Ghost),
-        _ => (PLAYER_BUTTON_SIZE, icon_size::MD, Tone::Ghost),
+    let tone = match icon {
+        PlayerIcon::Play | PlayerIcon::Pause => Tone::Primary,
+        _ => Tone::Ghost,
     };
-    kit::icon_button(frame, id, label, icon_id, box_size, glyph_size, tone).clicked
+    kit::icon_button(
+        frame,
+        id,
+        label,
+        icon_id,
+        PLAYER_BUTTON_SIZE,
+        icon_size::MD,
+        tone,
+    )
+    .clicked
 }
 
 #[cfg(test)]
@@ -1536,6 +1654,41 @@ mod tests {
     use optics_ui::{Input, MouseButton, Ui};
     use wavora_app::{AppConfig, PersistenceStore};
     use wavora_visuals::SharedVisualState;
+
+    #[test]
+    fn audio_details_preserve_precision_and_skip_unavailable_values() {
+        assert_eq!(
+            audio_detail_rows(44_100, Some(24), 2, Some(921)).collect::<Vec<_>>(),
+            [
+                (Key::SampleRate, "44.1 kHz".to_owned()),
+                (Key::BitDepth, "24 bit".to_owned()),
+                (Key::Channels, "2".to_owned()),
+                (Key::AverageBitrate, "≈921 kbps".to_owned()),
+            ]
+        );
+        assert_eq!(
+            audio_detail_rows(22_050, None, 1, None).collect::<Vec<_>>(),
+            [
+                (Key::SampleRate, "22.05 kHz".to_owned()),
+                (Key::Channels, "1".to_owned())
+            ]
+        );
+        assert_eq!(audio_detail_rows(0, Some(0), 0, Some(0)).count(), 0);
+    }
+
+    #[test]
+    fn player_bar_reserves_equal_sides_across_breakpoints() {
+        for width in 320..=1920 {
+            let width = width as f32;
+            let layout = player_bar_layout(width);
+            assert_eq!(layout.track, layout.aux);
+            assert!(layout.aux >= AUX_QUEUE_ONLY_WIDTH);
+            assert!(layout.controls >= TRANSPORT_FIVE_BUTTONS_WIDTH);
+            assert!(
+                (layout.track + layout.controls + layout.aux + PLAYER_CHROME - width).abs() < 0.001
+            );
+        }
+    }
 
     fn for_each_timeline(mut test: impl FnMut(&mut App, &mut dyn FnMut(&mut App, &Input))) {
         for stage in [false, true] {

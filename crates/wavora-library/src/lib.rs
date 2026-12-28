@@ -17,11 +17,13 @@ use wavora_media::{
     acoustic_fingerprints_match,
 };
 
+mod lyrics;
+pub use lyrics::{LyricsCache, LyricsSource};
 mod playlists;
 pub use playlists::PlaylistSnapshot;
 
 const FAVORITES_KIND: &str = "favorites";
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const EXACT_DURATION_TOLERANCE_MS: u64 = 1_500;
 const MIN_FUZZY_DURATION_TOLERANCE_MS: u64 = 3_000;
 const MAX_FUZZY_DURATION_TOLERANCE_MS: u64 = 10_000;
@@ -881,8 +883,7 @@ fn initialize_connection(connection: &mut Connection, path: &Path) -> Result<(),
         }
     }
     migrate(connection)?;
-    // Optional metadata for v2 catalogs. Older readers still use the original
-    // playlist columns, and deletes by any writer cascade to the description.
+    // Some v2 catalogs predate optional playlist descriptions.
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS playlist_descriptions (
              playlist_id TEXT PRIMARY KEY NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
@@ -1066,7 +1067,7 @@ impl CatalogReader {
                  PRAGMA query_only = ON;",
             )?;
             let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-            if version != SCHEMA_VERSION {
+            if !matches!(version, 2 | SCHEMA_VERSION) {
                 return Err(CatalogError::UnsupportedSchema(version));
             }
             conn
@@ -1276,15 +1277,19 @@ fn query_track_id_for_uri(
 fn query_audio_evidence_cache(
     connection: &Connection,
 ) -> Result<HashMap<PathBuf, CachedAudioEvidence>, CatalogError> {
-    let mut statement = connection.prepare(
+    // Read-only CLI connections can precede the first writable upgrade.
+    let schema: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let projection = if schema == 2 { "1" } else { "metadata_version" };
+    let mut statement = connection.prepare(&format!(
         "SELECT path, device, inode, size_bytes, modified_ns, audio_signature,
-                acoustic_fingerprint_algorithm, acoustic_fingerprint
+                acoustic_fingerprint_algorithm, acoustic_fingerprint, {projection}
          FROM tracks
          WHERE available = 1
-         ORDER BY updated_at_ms DESC",
-    )?;
+         ORDER BY updated_at_ms DESC"
+    ))?;
     let rows = statement.query_map([], |row| {
         Ok(CachedAudioEvidence {
+            metadata_version: row.get(8)?,
             path: PathBuf::from(row.get::<_, String>(0)?),
             file: FileIdentity {
                 device: row
@@ -1463,12 +1468,19 @@ fn query_last_track_id(connection: &Connection) -> Result<Option<TrackId>, Catal
         .map_err(Into::into)
 }
 
+// Schema v2 already contains the first metadata projection. Preserve it.
+fn upgrade_v2(tx: &rusqlite::Transaction<'_>) -> Result<(), CatalogError> {
+    tx.execute_batch("ALTER TABLE tracks ADD COLUMN metadata_version INTEGER NOT NULL DEFAULT 1;")?;
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
+}
+
 fn migrate(connection: &mut Connection) -> Result<(), CatalogError> {
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version == SCHEMA_VERSION {
         return Ok(());
     }
-    if version != 0 {
+    if !matches!(version, 0 | 2) {
         return Err(CatalogError::UnsupportedSchema(version));
     }
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1476,6 +1488,11 @@ fn migrate(connection: &mut Connection) -> Result<(), CatalogError> {
     // connection initialized the database concurrently.
     let current: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if current == SCHEMA_VERSION {
+        tx.commit()?;
+        return Ok(());
+    }
+    if current == 2 {
+        upgrade_v2(&tx)?;
         tx.commit()?;
         return Ok(());
     }
@@ -1545,9 +1562,9 @@ fn migrate(connection: &mut Connection) -> Result<(), CatalogError> {
          CREATE TABLE catalog_state (
              key                TEXT PRIMARY KEY NOT NULL,
              value              TEXT NOT NULL
-         );
-         PRAGMA user_version = 2;",
+         );",
     )?;
+    upgrade_v2(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -1767,10 +1784,10 @@ fn insert_track(
              id, uri, path, title, artist, album, duration_ms, codec, artwork_hash,
              device, inode, size_bytes, modified_ns, audio_signature,
              acoustic_fingerprint_algorithm, acoustic_fingerprint,
-             available, created_at_ms, updated_at_ms, scan_epoch
+             available, created_at_ms, updated_at_ms, scan_epoch, metadata_version
          ) VALUES (
              ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
-             ?10, ?11, ?12, ?13, ?14, ?15, ?16, 1, ?17, ?17, ?18
+             ?10, ?11, ?12, ?13, ?14, ?15, ?16, 1, ?17, ?17, ?18, ?19
          )",
         params![
             id.to_string(),
@@ -1796,7 +1813,8 @@ fn insert_track(
             i64::from(scanned.acoustic_fingerprint.algorithm()),
             acoustic_fingerprint,
             now,
-            epoch
+            epoch,
+            wavora_media::METADATA_INDEX_VERSION
         ],
     )?;
     Ok(())
@@ -1822,7 +1840,7 @@ fn update_track(
              size_bytes = ?12, modified_ns = ?13, audio_signature = ?14,
              acoustic_fingerprint_algorithm = ?15,
              acoustic_fingerprint = ?16, available = 1, updated_at_ms = ?17,
-             scan_epoch = ?18
+             scan_epoch = ?18, metadata_version = ?19
          WHERE id = ?1",
         params![
             id.to_string(),
@@ -1848,7 +1866,8 @@ fn update_track(
             i64::from(scanned.acoustic_fingerprint.algorithm()),
             acoustic_fingerprint,
             now,
-            epoch
+            epoch,
+            wavora_media::METADATA_INDEX_VERSION
         ],
     )?;
     Ok(())
@@ -2643,6 +2662,55 @@ mod tests {
                 .is_err()
         );
         assert_eq!(reader.playlists().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn migrates_v2_without_resetting_identity_history_or_audio_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("catalog.db");
+        let mut old = Catalog::open(&db).unwrap();
+        let path = dir.path().join("old.flac");
+        let track = old.reconcile(&scanned(&path, "Old", 4)).unwrap();
+        let playlist = old.create_playlist("Keep").unwrap();
+        old.add_to_playlist(playlist.id, track.id).unwrap();
+        old.set_favorite(track.id, true).unwrap();
+        old.record_played(track.id).unwrap();
+        old.connection
+            .execute_batch(
+                "ALTER TABLE tracks DROP COLUMN metadata_version;
+                                      PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        drop(old);
+        let read = CatalogReader::open(&db).unwrap();
+        assert_eq!(
+            read.audio_evidence_cache().unwrap()[&path].metadata_version,
+            1
+        );
+        assert_eq!(
+            read.connection
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        drop(read);
+        for _ in 0..2 {
+            let upgraded = Catalog::open(&db).unwrap();
+            assert!(upgraded.track(track.id).unwrap().unwrap().favorite);
+            assert_eq!(
+                upgraded.playlist_tracks(playlist.id).unwrap()[0].id,
+                track.id
+            );
+            assert_eq!(upgraded.recent_tracks(1).unwrap()[0].id, track.id);
+            let evidence = upgraded.audio_evidence_cache().unwrap();
+            assert_eq!(evidence[&path].metadata_version, 1);
+            assert_eq!(evidence[&path].audio_signature, [4; 32]);
+            assert_eq!(
+                evidence[&path].acoustic_fingerprint,
+                Some(acoustic_fingerprint(4))
+            );
+            assert!(upgraded.reader().is_ok());
+        }
     }
 
     #[test]

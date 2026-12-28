@@ -101,6 +101,12 @@ enum FailedLatch {
     Latched(Option<SystemTime>),
 }
 
+#[derive(Clone, Copy)]
+struct InstalledPack {
+    stamp: Option<SystemTime>,
+    first_dispatch: bool,
+}
+
 /// Manages unified external VFX packs (each owning its complete multi-pass GPU
 /// pipeline: Pass 1 `entry`, optional `buffer_a` / `[particles]`, optional
 /// Pass 2 `HiDPI` `lyrics_pass`, and optional Pass 3 `HiDPI` `overlay_pass`).
@@ -112,7 +118,9 @@ pub struct VfxManager {
     startup_notices: Vec<VfxStartupNotice>,
     /// Selected unified VFX pack (`None` = built-in `Chroma Wave`).
     active_pack_id: Option<String>,
-    active_stamp: Option<SystemTime>,
+    // None means explicit invalidation. An installed archive has no mtime.
+    installed: Option<InstalledPack>,
+    warmup: Option<std::thread::JoinHandle<Option<PreparedPack>>>,
     failed_latch: FailedLatch,
     last_poll: Instant,
     params: [f32; MAX_VFX_PARAMS],
@@ -171,7 +179,8 @@ impl VfxManager {
             sentinel,
             startup_notices,
             active_pack_id: None,
-            active_stamp: None,
+            installed: None,
+            warmup: None,
             failed_latch: FailedLatch::None,
             last_poll: Instant::now(),
             params,
@@ -217,6 +226,87 @@ impl VfxManager {
         self.bump_revision();
     }
 
+    /// Prepare the startup selection without reading shader assets on the UI thread.
+    /// A rescan, explicit selection or retry discards the outstanding result.
+    pub fn start_warmup(&mut self) {
+        if self.warmup.is_some() || self.gpu.is_some() || self.failed_latch != FailedLatch::None {
+            return;
+        }
+        let pack = self.active_pack().cloned();
+        let cache = self.paths.cache_dir.clone();
+        self.warmup = std::thread::Builder::new()
+            .name("vfx-prepare".into())
+            .spawn(move || {
+                let stamp = pack.as_ref().and_then(VfxPack::hot_reload_stamp);
+                let shaders = compile_selection(pack.as_ref(), &cache).ok()?;
+                Some(PreparedPack { stamp, shaders })
+            })
+            .ok();
+    }
+
+    /// Called after the shell's first frame. GPU creation remains on the device
+    /// thread. No simulation, viewport textures or crash sentinel until display.
+    pub fn finish_warmup(&mut self, device: &Device) {
+        if !self
+            .warmup
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
+        {
+            return;
+        }
+        let Some(prepared) = self.take_warmup() else {
+            return;
+        };
+        self.install_prepared(device, &prepared);
+    }
+
+    fn install_prepared(&mut self, device: &Device, prepared: &PreparedPack) {
+        let id = self
+            .active_pack_id
+            .as_deref()
+            .unwrap_or(BUILTIN_CHROMA_WAVE_ID)
+            .to_owned();
+        if self.install_shaders(device, &id, &prepared.shaders).is_ok() {
+            self.installed = Some(InstalledPack {
+                stamp: prepared.stamp,
+                first_dispatch: true,
+            });
+        }
+    }
+
+    fn take_warmup(&mut self) -> Option<PreparedPack> {
+        let prepared = self.warmup.take()?.join().ok()??;
+        (prepared.stamp == self.active_pack().and_then(VfxPack::hot_reload_stamp))
+            .then_some(prepared)
+    }
+
+    /// Poll only unpacked developer packs. A frozen stage also calls this
+    /// before display-list reuse so edits can invalidate a cached frame.
+    pub(crate) fn poll_reload(&mut self) {
+        if self.last_poll.elapsed() < HOT_RELOAD_POLL_INTERVAL {
+            return;
+        }
+        self.last_poll = Instant::now();
+        let Some(pack) = self.active_pack() else {
+            return;
+        };
+        if !matches!(pack.source, VfxPackSource::Directory(_)) {
+            return;
+        }
+        let previous = match self.failed_latch {
+            FailedLatch::Latched(stamp) => stamp,
+            FailedLatch::None => {
+                let Some(installed) = self.installed else {
+                    return;
+                };
+                installed.stamp
+            }
+        };
+        if previous != pack.hot_reload_stamp() {
+            self.retry_active_pack();
+        }
+    }
+
     /// Configured XDG & dev VFX directory paths.
     #[must_use]
     pub const fn paths(&self) -> &VfxPaths {
@@ -227,10 +317,11 @@ impl VfxManager {
     /// hot-reload stamps and failure latches so modified packs recompile on
     /// the next frame. Returns `(valid_pack_count, diagnostic_count)`.
     pub fn rescan(&mut self) -> (usize, usize) {
+        self.warmup = None;
         let (packs, diagnostics) = discover_packs(&self.paths);
         self.packs = packs;
         self.diagnostics = diagnostics;
-        self.active_stamp = None;
+        self.installed = None;
         self.pending_overlay_uniforms = None;
         self.clear_failure();
         if let Some(active_id) = self.active_pack_id.clone() {
@@ -586,12 +677,13 @@ impl VfxManager {
     /// # Errors
     /// Returns a diagnostic if the pack is quarantined or missing.
     pub fn select_pack(&mut self, pack_id: Option<&str>) -> Result<(), String> {
+        self.warmup = None;
         self.clear_failure();
         self.pointer.reset_clicks();
         self.pending_overlay_uniforms = None;
         let Some(id) = pack_id else {
             self.active_pack_id = None;
-            self.active_stamp = None;
+            self.installed = None;
             self.frame_index = 0;
             self.pack_start_elapsed = None;
             self.params = [0.0; MAX_VFX_PARAMS];
@@ -624,7 +716,7 @@ impl VfxManager {
                 "VFX pack `{id}` was quarantined after a previous crash; clear quarantine to retry"
             );
             self.active_pack_id = Some(id.to_owned());
-            self.active_stamp = None;
+            self.installed = None;
             if let Some(gpu) = &mut self.gpu {
                 gpu.clear_pack_pipelines();
             }
@@ -661,7 +753,7 @@ impl VfxManager {
         self.render_scale = pack.manifest.default_scale;
         self.conditioning = pack.manifest.effective_conditioning();
         self.active_pack_id = Some(pack.manifest.id.clone());
-        self.active_stamp = None;
+        self.installed = None;
         self.frame_index = 0;
         self.pack_start_elapsed = None;
         self.bump_revision();
@@ -671,7 +763,8 @@ impl VfxManager {
     /// Clears the failure latch and forces the active pack to recompile on the
     /// next rendered frame.
     pub fn retry_active_pack(&mut self) {
-        self.active_stamp = None;
+        self.warmup = None;
+        self.installed = None;
         self.pending_overlay_uniforms = None;
         self.clear_failure();
         self.bump_revision();
@@ -872,11 +965,34 @@ impl VfxManager {
         self.pointer.update(input);
     }
 
+    /// Avoid allocating strings and hashing tags until the content changes.
+    pub fn sync_track_meta(&mut self, track: Option<(&str, &str, &str)>) {
+        // Chroma Wave never samples the metadata atlas.
+        let Some((title, artist, album)) = track.filter(|_| self.active_pack_id.is_some()) else {
+            self.set_track_meta(None);
+            return;
+        };
+        let album = (!album.trim().is_empty()).then_some(album);
+        if self
+            .track_meta
+            .as_ref()
+            .is_some_and(|m| m.title == title && m.artist == artist && m.album.as_deref() == album)
+        {
+            return;
+        }
+        self.set_track_meta(Some(VfxTrackMeta::new(
+            title,
+            artist,
+            album.map(str::to_owned),
+        )));
+    }
+
     /// Updates the current track metadata snapshot for `sample_track_info(uv)`.
     pub fn set_track_meta(&mut self, meta: Option<VfxTrackMeta>) {
         let same_key = self.track_meta.as_ref().map(|m| m.key) == meta.as_ref().map(|m| m.key);
         if !same_key {
             self.track_meta = meta;
+            self.bump_revision();
         }
     }
 
@@ -910,8 +1026,17 @@ impl VfxManager {
         self.has_pending_lyric_raster() || self.pointer.is_settling()
     }
 
+    /// Drop viewport-sized ping-pong images while retaining compiled pipelines.
+    pub(crate) fn release_targets(&mut self) {
+        self.pending_overlay_uniforms = None;
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.reset_targets();
+        }
+    }
+
     /// Releases all GPU resources before Optics destroys the device.
     pub fn release(&mut self) {
+        self.warmup = None;
         self.gpu = None;
         if let Some(raster) = &mut self.lyric_raster {
             raster.clear();
@@ -1096,63 +1221,45 @@ impl VfxManager {
             return None;
         }
 
-        let poll_due = self.last_poll.elapsed() >= HOT_RELOAD_POLL_INTERVAL;
-        if poll_due {
-            self.last_poll = Instant::now();
+        self.poll_reload();
+        if self.failed_latch != FailedLatch::None {
+            return None;
         }
-
-        // 1. Ensure active unified pack (or built-in GPU Chroma Wave) is compiled.
-        if let Some(pack_id) = self.active_pack_id.clone() {
-            if self.sentinel.is_quarantined(&pack_id) {
+        if let Some(pack_id) = self.active_pack_id.as_deref() {
+            if self.sentinel.is_quarantined(pack_id) {
                 return None;
             }
-            let Some(pack) = self
-                .packs
-                .iter()
-                .find(|p| p.manifest.id == pack_id)
-                .cloned()
-            else {
-                if self.failed_latch == FailedLatch::None {
-                    self.record_failure(
-                        pack_id.clone(),
-                        pack_id.clone(),
-                        VfxFailureStage::Missing,
-                        format!("VFX pack `{pack_id}` not found"),
-                        None,
-                    );
-                }
+            let Some(pack) = self.active_pack() else {
+                self.record_failure(
+                    pack_id.to_owned(),
+                    pack_id.to_owned(),
+                    VfxFailureStage::Missing,
+                    format!("VFX pack `{pack_id}` not found"),
+                    None,
+                );
                 return None;
             };
-            let current_stamp = pack.hot_reload_stamp();
-            if let FailedLatch::Latched(failed_stamp) = self.failed_latch {
-                // Do not re-read or re-compile a broken pack every frame; wait
-                // until hot-reload observes a file modification or the user
-                // explicitly triggers retry/rescan.
-                if !poll_due || current_stamp == failed_stamp {
-                    return None;
-                }
-                self.clear_failure();
-            }
-            let needs_compile = self.active_stamp.is_none()
-                || self.gpu.as_ref().and_then(VfxGpuState::active_pack_id)
-                    != Some(pack_id.as_str())
-                || (poll_due && current_stamp != self.active_stamp);
-            if needs_compile {
-                let mut pack = pack;
+            if self.installed.is_none()
+                || self.gpu.as_ref().and_then(VfxGpuState::active_pack_id) != Some(pack_id)
+            {
+                // Only clone the manifest on activation, never on a steady frame.
+                let mut pack = pack.clone();
+                let pack_id = pack_id.to_owned();
+                self.last_poll = Instant::now();
                 if let Err(err) = pack.reload_manifest() {
                     self.record_failure(
                         pack_id,
                         pack.manifest.name.clone(),
                         VfxFailureStage::Manifest,
                         err,
-                        current_stamp,
+                        pack.hot_reload_stamp(),
                     );
                     return None;
                 }
                 if let Some(slot) = self.packs.iter_mut().find(|p| p.manifest.id == pack_id) {
                     *slot = pack.clone();
                 }
-                if let Err((stage, err)) = self.compile_and_install_pack(device, &pack) {
+                if let Err((stage, err)) = self.compile_and_install(device, Some(&pack)) {
                     self.record_failure(
                         pack_id,
                         pack.manifest.name.clone(),
@@ -1162,17 +1269,22 @@ impl VfxManager {
                     );
                     return None;
                 }
-                self.active_stamp = pack.hot_reload_stamp().or(Some(SystemTime::UNIX_EPOCH));
+                self.installed = Some(InstalledPack {
+                    stamp: pack.hot_reload_stamp(),
+                    first_dispatch: true,
+                });
                 self.clear_failure();
-                self.sentinel.begin_activation(&pack_id);
+            }
+            if let Some(active) = &mut self.installed
+                && std::mem::take(&mut active.first_dispatch)
+                && let Some(id) = self.active_pack_id.as_deref()
+            {
+                self.sentinel.begin_activation(id);
             }
         } else if self.gpu.as_ref().and_then(VfxGpuState::active_pack_id)
             != Some(BUILTIN_CHROMA_WAVE_ID)
         {
-            if self.failed_latch != FailedLatch::None {
-                return None;
-            }
-            if let Err((stage, err)) = self.compile_and_install_builtin_chroma_wave(device) {
+            if let Err((stage, err)) = self.compile_and_install(device, None) {
                 self.record_failure(
                     BUILTIN_CHROMA_WAVE_ID.to_owned(),
                     "Chroma Wave".to_owned(),
@@ -1214,18 +1326,24 @@ impl VfxManager {
                 self.last_lyric_keys = desired_keys;
             }
             let hits = gpu.sync_lyric_slot_keys(desired_keys);
-            let active_keys: Vec<u64> = desired_keys.into_iter().flatten().collect();
+
             if let Some(lyric_frame) = lyrics {
                 let cues = [
-                    lyric_frame.prev.as_ref(),
-                    lyric_frame.current.as_ref(),
-                    lyric_frame.next.as_ref(),
+                    lyric_frame.prev.as_deref(),
+                    lyric_frame.current.as_deref(),
+                    lyric_frame.next.as_deref(),
                 ];
                 let need_any = hits
                     .iter()
                     .zip(cues)
                     .any(|(&hit, cue)| !hit && cue.is_some());
-                if need_any || self.lyric_raster.is_some() {
+                if need_any
+                    || self
+                        .lyric_raster
+                        .as_ref()
+                        .is_some_and(AsyncLyricRasterizer::has_pending_lyrics)
+                {
+                    let active_keys: Vec<u64> = desired_keys.into_iter().flatten().collect();
                     let async_raster = self.lyric_raster.get_or_insert_with(|| {
                         AsyncLyricRasterizer::with_fonts(self.fonts.clone())
                     });
@@ -1252,10 +1370,14 @@ impl VfxManager {
                     }
                     async_raster.sync_requests(&still_missing, &active_keys);
                 }
-            } else if let Some(async_raster) = &mut self.lyric_raster {
+            } else if let Some(async_raster) = &mut self.lyric_raster
+                && async_raster.has_pending_lyrics()
+            {
                 async_raster.clear_lyrics();
             }
-        } else if let Some(async_raster) = &mut self.lyric_raster {
+        } else if let Some(async_raster) = &mut self.lyric_raster
+            && async_raster.has_pending_lyrics()
+        {
             async_raster.clear_lyrics();
         }
 
@@ -1281,7 +1403,9 @@ impl VfxManager {
             if !gpu.track_info_matches(None) {
                 let _ = gpu.update_track_info_texture(device, None, (0, 0), None);
             }
-            if let Some(async_raster) = &mut self.lyric_raster {
+            if let Some(async_raster) = &mut self.lyric_raster
+                && async_raster.has_pending_track_info()
+            {
                 async_raster.clear_track_info();
             }
         }
@@ -1445,43 +1569,26 @@ impl VfxManager {
         }
     }
 
-    fn compile_and_install_builtin_chroma_wave(
+    fn compile_and_install(
         &mut self,
         device: &Device,
+        pack: Option<&VfxPack>,
     ) -> Result<(), (VfxFailureStage, String)> {
-        let compiled = compile_vfx_wgsl(BUILTIN_CHROMA_WAVE_WGSL, Some(&self.paths.cache_dir))
-            .map_err(|err| (VfxFailureStage::ShaderCompile, err))?;
-        if self.gpu.is_none() {
-            self.gpu =
-                Some(VfxGpuState::new(device).map_err(|err| (VfxFailureStage::GpuPipeline, err))?);
-        }
-        let gpu = self.gpu.as_mut().ok_or_else(|| {
-            (
-                VfxFailureStage::GpuPipeline,
-                "VFX GPU state unavailable".to_owned(),
-            )
-        })?;
-        gpu.set_pack_pipelines(
-            device,
-            BUILTIN_CHROMA_WAVE_ID,
-            &compiled.spirv,
-            None,
-            None,
-            None,
-            None,
-            false,
-        )
-        .map_err(|err| (VfxFailureStage::GpuPipeline, err))
+        let compiled = match self.take_warmup() {
+            Some(prepared) => prepared.shaders,
+            None => compile_selection(pack, &self.paths.cache_dir)
+                .map_err(|err| (VfxFailureStage::ShaderCompile, err))?,
+        };
+        let id = pack.map_or(BUILTIN_CHROMA_WAVE_ID, |p| p.manifest.id.as_str());
+        self.install_shaders(device, id, &compiled)
     }
 
-    fn compile_and_install_pack(
+    fn install_shaders(
         &mut self,
         device: &Device,
-        pack: &VfxPack,
+        id: &str,
+        compiled: &CompiledPackShaders,
     ) -> Result<(), (VfxFailureStage, String)> {
-        let compiled = compile_pack_shaders(pack, Some(&self.paths.cache_dir))
-            .map_err(|err| (VfxFailureStage::ShaderCompile, err))?;
-
         if self.gpu.is_none() {
             self.gpu =
                 Some(VfxGpuState::new(device).map_err(|err| (VfxFailureStage::GpuPipeline, err))?);
@@ -1494,7 +1601,7 @@ impl VfxManager {
         })?;
         gpu.set_pack_pipelines(
             device,
-            &pack.manifest.id,
+            id,
             &compiled.main.spirv,
             compiled.buffer_a.as_ref().map(|c| c.spirv.as_slice()),
             compiled.lyrics.as_ref().map(|c| c.spirv.as_slice()),
@@ -1507,6 +1614,25 @@ impl VfxManager {
         )
         .map_err(|err| (VfxFailureStage::GpuPipeline, err))
     }
+}
+
+struct PreparedPack {
+    stamp: Option<SystemTime>,
+    shaders: CompiledPackShaders,
+}
+
+fn compile_selection(pack: Option<&VfxPack>, cache: &Path) -> Result<CompiledPackShaders, String> {
+    if let Some(pack) = pack {
+        return compile_pack_shaders(pack, Some(cache));
+    }
+    Ok(CompiledPackShaders {
+        main: compile_vfx_wgsl(BUILTIN_CHROMA_WAVE_WGSL, Some(cache))?,
+        buffer_a: None,
+        lyrics: None,
+        overlay: None,
+        particles: None,
+        per_pass_uniform_upload: false,
+    })
 }
 
 struct CompiledPackShaders {
@@ -1599,8 +1725,132 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod typography_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn vfx_directory_poll_is_throttled_and_recovers_after_an_edit() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = VfxPaths::isolated(root.path());
+        let dir = paths.data_dir.join("probe");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("manifest.toml"),
+            "schema = 1\nid = \"probe\"\nname = \"Probe\"\nentry = \"main.wgsl\"\n",
+        )
+        .unwrap();
+        fs::write(dir.join("main.wgsl"), "invalid").unwrap();
+        let mut mgr = VfxManager::new(paths);
+        mgr.select_pack(Some("probe")).unwrap();
+        let stamp = mgr.active_pack().unwrap().hot_reload_stamp();
+        mgr.record_failure(
+            "probe".into(),
+            "Probe".into(),
+            VfxFailureStage::ShaderCompile,
+            "invalid".into(),
+            stamp,
+        );
+        mgr.last_poll = Instant::now()
+            .checked_sub(HOT_RELOAD_POLL_INTERVAL)
+            .unwrap();
+        mgr.poll_reload();
+        assert!(mgr.load_failure().is_some());
+        fs::File::open(dir.join("main.wgsl"))
+            .unwrap()
+            .set_modified(stamp.unwrap() + Duration::from_secs(10))
+            .unwrap();
+        mgr.last_poll = Instant::now();
+        mgr.poll_reload();
+        assert!(mgr.load_failure().is_some());
+        mgr.last_poll = mgr.last_poll.checked_sub(HOT_RELOAD_POLL_INTERVAL).unwrap();
+        mgr.poll_reload();
+        assert!(mgr.load_failure().is_none());
+        assert!(mgr.installed.is_none());
+    }
+
+    #[test]
+    fn vfx_archive_stays_resident_across_polls_and_reopens_until_retry() {
+        use std::io::Write;
+        let device = match Device::new(true, &[], &[], 0) {
+            Ok(device) => device,
+            Err(err) => {
+                assert!(
+                    std::env::var("OPTICS_TEST_REQUIRE_GPU").as_deref() != Ok("1"),
+                    "GPU required: {err:?}"
+                );
+                return;
+            }
+        };
+        let root = tempfile::tempdir().unwrap();
+        let paths = VfxPaths::isolated(root.path());
+        fs::create_dir_all(&paths.data_dir).unwrap();
+        let path = paths.data_dir.join("probe.wvfx");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        archive.start_file("manifest.toml", opts).unwrap();
+        archive
+            .write_all(b"schema = 1\nid = \"probe\"\nname = \"Probe\"\nentry = \"main.wgsl\"\n")
+            .unwrap();
+        archive.start_file("main.wgsl", opts).unwrap();
+        archive
+            .write_all(b"fn main_image(px: vec2<f32>) -> vec4<f32> { return vec4<f32>(1.0); }")
+            .unwrap();
+        archive.finish().unwrap();
+        let sentinel = paths.state_dir.join("vfx_pending");
+        let mut mgr = VfxManager::new(paths);
+        mgr.select_pack(Some("probe")).unwrap();
+        mgr.start_warmup();
+        let prepared = mgr.take_warmup().unwrap();
+        mgr.install_prepared(&device, &prepared);
+        assert!(!sentinel.exists());
+        fs::remove_file(path).unwrap();
+        let render = |mgr: &mut VfxManager| {
+            mgr.render_active_pack(
+                &device,
+                (128., 128.),
+                0.,
+                1. / 60.,
+                0.,
+                false,
+                &AudioFeatures::default(),
+                crate::DEFAULT_STAGE_ACCENT,
+                crate::DEFAULT_STAGE_SECONDARY,
+                None,
+                None,
+            )
+        };
+        assert!(render(&mut mgr).is_some());
+        assert!(sentinel.exists());
+        for _ in 0..4 {
+            mgr.last_poll = mgr.last_poll.checked_sub(HOT_RELOAD_POLL_INTERVAL).unwrap();
+            assert!(render(&mut mgr).is_some());
+        }
+        assert!(!sentinel.exists());
+        mgr.release_targets();
+        assert!(render(&mut mgr).is_some());
+        mgr.retry_active_pack();
+        assert!(render(&mut mgr).is_none());
+        assert!(mgr.load_failure().is_some());
+    }
+
+    #[test]
+    fn vfx_track_metadata_skips_builtin_and_identical_tags() {
+        let root = tempfile::tempdir().unwrap();
+        let mut mgr = VfxManager::new(VfxPaths::isolated(root.path()));
+        let track = Some(("Test", "Artist", ""));
+        mgr.sync_track_meta(track);
+        assert!(mgr.track_meta_key().is_none());
+        mgr.active_pack_id = Some("external".into());
+        mgr.sync_track_meta(track);
+        let key = mgr.track_meta_key().unwrap();
+        let revision = mgr.state_revision();
+        mgr.sync_track_meta(track);
+        assert_eq!(mgr.state_revision(), revision);
+        mgr.sync_track_meta(Some(("Test", "Artist", "Album")));
+        assert_ne!(mgr.track_meta_key(), Some(key));
+        mgr.sync_track_meta(None);
+        assert!(mgr.track_meta_key().is_none());
+    }
 
     #[test]
     fn typography_changes_invalidate_existing_cues_once() {

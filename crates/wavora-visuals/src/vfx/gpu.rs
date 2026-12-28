@@ -603,7 +603,7 @@ impl VfxGpuState {
         self.reset_targets();
     }
 
-    fn reset_targets(&mut self) {
+    pub(super) fn reset_targets(&mut self) {
         self.output.reset();
         self.buffer_a.reset();
         if let Some(p) = &mut self.primary_particles {

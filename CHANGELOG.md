@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.29] - 2026-12-28
+
+### Added
+
+- Create a playlist or toggle a track’s membership in several playlists
+  from its context menu. Play, pause or resume directly from the grid.
+- Rebuild the lyrics index from Library settings. Unfinished rebuilds
+  resume on the next launch.
+- Choose stage text edges and set the effect frame rate to Smooth,
+  Balanced or Eco. Balanced limits paused animations to 15 fps.
+
+### Changed
+
+- Library scans check for lyrics even when audio metadata is unchanged.
+  Playback checks again for newly added sidecars.
+- The first writable open upgrades the catalog from schema v2 to v3.
+  Older versions that only support v2 cannot open the upgraded catalog.
+- Update Optics to v0.0.134.
+
 ## [0.0.28] - 2026-12-28
 
 ### Added
@@ -489,7 +508,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.28...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.29...HEAD
+[0.0.29]: https://github.com/ming2k/wavora/releases/tag/v0.0.29
 [0.0.28]: https://github.com/ming2k/wavora/releases/tag/v0.0.28
 [0.0.27]: https://github.com/ming2k/wavora/releases/tag/v0.0.27
 [0.0.26]: https://github.com/ming2k/wavora/releases/tag/v0.0.26

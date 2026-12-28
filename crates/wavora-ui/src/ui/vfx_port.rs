@@ -277,7 +277,6 @@ pub(super) fn vfx_viewport(
         .then(|| build_vfx_lyric_frame(app))
         .flatten();
 
-    let track_meta = build_vfx_track_meta(app);
     let last_port_rect = LAST_PORT_RECT.with_borrow(|r| *r);
     let pointer_input = last_port_rect
         .map_or_else(wavora_visuals::vfx::VfxPointerInput::default, |rect| {
@@ -300,8 +299,13 @@ pub(super) fn vfx_viewport(
                         let vfx = h_ctx.renderer.vfx_mut();
                         vfx.set_display_scale(frame.scale());
                         vfx.set_pointer_input(pointer_input);
-                        vfx.set_track_meta(track_meta);
+                        sync_vfx_track_meta(app, vfx);
                     }
+                    h_ctx.renderer.set_stage_radii([radius::XL; 4]);
+                    h_ctx.renderer.sync_stage_content(
+                        app.lyric_timings().map(|(generation, _)| generation),
+                        is_playing,
+                    );
                     let rendered = if let Some((stage_list, stage_revision)) =
                         h_ctx.renderer.prepare_and_record_stage_with_vfx(
                             h_ctx.device,
@@ -317,7 +321,6 @@ pub(super) fn vfx_viewport(
                             .viewport("visual-stage-port", Some(stage_list), stage_revision)
                             .width(w)
                             .height(h)
-                            .corner_radii(radius::XL)
                             .show();
                         if vp_resp.rect.w > 0.0 && vp_resp.rect.h > 0.0 {
                             port_rect = Some(vp_resp.rect);

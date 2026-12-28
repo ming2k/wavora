@@ -683,6 +683,24 @@ pub fn toolbar<R>(frame: &mut Frame, body: impl FnOnce(&mut Frame) -> R) -> R {
         .1
 }
 
+pub fn back_navigation(frame: &mut Frame, icons: &Icons, label: &str) -> Response {
+    toolbar(frame, |frame| {
+        let p = palette();
+        let motion = frame.motion("page-back");
+        let (bg, _) = button_style(p, Tone::Ghost, motion);
+        let fg = muted_ink_motion(p.text_secondary, p, motion);
+        render_small_button(
+            frame,
+            "page-back",
+            label,
+            Some(icons.get(Glyph::ChevronLeft)),
+            true,
+            bg,
+            fg,
+        )
+    })
+}
+
 /// Align toolbar text with the first table cell or cover, keeping the search
 /// field free to occupy the full row when the summary is hidden.
 pub fn toolbar_leading(frame: &mut Frame, body: impl FnOnce(&mut Frame)) {
@@ -996,12 +1014,26 @@ pub fn button(
     leading: Option<IconId>,
     tone: Tone,
 ) -> Response {
+    button_with_min_width(frame, id, label, leading, tone, 0.0)
+}
+
+/// Reserve space for changing labels so adjacent actions stay put.
+pub fn button_with_min_width(
+    frame: &mut Frame,
+    id: &str,
+    label: &str,
+    leading: Option<IconId>,
+    tone: Tone,
+    min_width: f32,
+) -> Response {
     let p = palette();
     let motion = frame.motion(id);
     let (bg, fg) = button_style(p, tone, motion);
-    let (response, ()) = frame
-        .row()
-        .id_label(id, label)
+    let mut row = frame.row().id_label(id, label);
+    if min_width > 0.0 {
+        row = row.min_width(min_width).align(Align::Center);
+    }
+    let (response, ()) = row
         .height(36.0)
         .gap(space::SM)
         .padding_xy(space::LG, 0.0)
@@ -1048,6 +1080,18 @@ pub fn button_sm_enabled(
     } else {
         (p.surface_control, p.text_tertiary)
     };
+    render_small_button(frame, id, label, leading, enabled, bg, fg)
+}
+
+fn render_small_button(
+    frame: &mut Frame,
+    id: &str,
+    label: &str,
+    leading: Option<IconId>,
+    enabled: bool,
+    bg: Color,
+    fg: Color,
+) -> Response {
     let (response, ()) = frame
         .row()
         .id_label(id, label)
@@ -1987,6 +2031,7 @@ pub fn segmented_tabs(
     id: &str,
     selected: &mut usize,
     items: &[(&str, Option<IconId>)],
+    compact: bool,
 ) -> bool {
     let p = palette();
     let mut changed = false;
@@ -1997,7 +2042,7 @@ pub fn segmented_tabs(
             selected,
             items,
             control::TAB_ITEM,
-            space::MD,
+            if compact { space::XS } else { space::MD },
             space::XS,
             type_scale::LABEL,
             650.0,
@@ -2086,7 +2131,7 @@ impl PlaybackMark {
         }
     }
 
-    fn draw(self, frame: &mut Frame, color: Color) {
+    pub(super) fn draw(self, frame: &mut Frame, color: Color) {
         let bars = self.heights(frame.reduced_motion());
         frame
             .row()

@@ -41,6 +41,29 @@ pub enum AppearancePreference {
     Dark,
 }
 
+/// GPU cadence independent of native controls and scrolling.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VfxMotion {
+    Smooth,
+    Eco,
+    #[default]
+    #[serde(other)]
+    Balanced,
+}
+
+/// Edge treatment for native stage text over live effects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StageTextEdge {
+    SoftHalo,
+    ThinOutline,
+    HighContrast,
+    #[default]
+    #[serde(other)]
+    None,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -73,6 +96,8 @@ pub struct AppConfig {
     pub scan_policy: ScanPolicy,
     /// Light, dark, or follow the desktop.
     pub appearance: AppearancePreference,
+    pub vfx_motion: VfxMotion,
+    pub stage_text_edge: StageTextEdge,
     pub typography: wavora_fonts::Typography,
 }
 
@@ -94,6 +119,8 @@ impl Default for AppConfig {
             language: LanguagePreference::System,
             scan_policy: ScanPolicy::Startup,
             appearance: AppearancePreference::System,
+            vfx_motion: VfxMotion::default(),
+            stage_text_edge: StageTextEdge::default(),
             typography: wavora_fonts::Typography::default(),
         }
     }
@@ -389,6 +416,57 @@ fn sync_directory(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vfx_motion_defaults_and_round_trips() {
+        assert_eq!(
+            serde_json::from_str::<AppConfig>("{}").unwrap().vfx_motion,
+            VfxMotion::Balanced
+        );
+        for vfx_motion in [VfxMotion::Smooth, VfxMotion::Balanced, VfxMotion::Eco] {
+            let saved = serde_json::to_string(&AppConfig {
+                vfx_motion,
+                ..AppConfig::default()
+            })
+            .unwrap();
+            assert_eq!(
+                serde_json::from_str::<AppConfig>(&saved)
+                    .unwrap()
+                    .vfx_motion,
+                vfx_motion
+            );
+        }
+    }
+
+    #[test]
+    fn stage_text_edge_defaults_and_round_trips() {
+        for json in ["{}", r#"{"stage_text_edge":"future"}"#] {
+            assert_eq!(
+                serde_json::from_str::<AppConfig>(json)
+                    .unwrap()
+                    .stage_text_edge,
+                StageTextEdge::None
+            );
+        }
+        for stage_text_edge in [
+            StageTextEdge::None,
+            StageTextEdge::SoftHalo,
+            StageTextEdge::ThinOutline,
+            StageTextEdge::HighContrast,
+        ] {
+            let config = AppConfig {
+                stage_text_edge,
+                ..AppConfig::default()
+            };
+            let saved = serde_json::to_string(&config).unwrap();
+            assert_eq!(
+                serde_json::from_str::<AppConfig>(&saved)
+                    .unwrap()
+                    .stage_text_edge,
+                stage_text_edge
+            );
+        }
+    }
 
     #[test]
     fn vfx_timing_defaults_to_zero_and_preserves_saved_trim() {

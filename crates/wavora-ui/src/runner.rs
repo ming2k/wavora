@@ -336,6 +336,8 @@ pub fn run() -> Result<(), UiError> {
             app.set_vfx_config(exported);
         }
     }
+    visual_renderer.borrow_mut().vfx_mut().start_warmup();
+    let mut shell_built = false;
     let build_visual_renderer = Rc::clone(&visual_renderer);
     let stop_visual_renderer = Rc::clone(&visual_renderer);
     let stage_compositor = Rc::new(RefCell::new(None::<crate::ui::StageCompositor>));
@@ -416,6 +418,24 @@ pub fn run() -> Result<(), UiError> {
             let shortcut_mod = frame.key_convention().shortcut_mod();
             if playlist_dialog.is_open() {
                 // Let the modal handle typing and Escape without firing app shortcuts.
+            } else if app.track_menu().is_some() {
+                // Reserve arrows and Escape for Optics. Keep the advertised F binding.
+                if input.mods() == 0
+                    && !app.text_input_focused
+                    && input
+                        .pressed_keys()
+                        .any(|event| !event.repeat && event.key == i32::from(b'f'))
+                {
+                    app.handle_action(ShortcutAction::ToggleFavorite);
+                }
+            } else if input.mods() == optics_ui::mods::ALT
+                && !app.text_input_focused
+                && !app.lyrics_sheet_visible()
+                && input
+                    .pressed_keys()
+                    .any(|event| !event.repeat && event.key == key::LEFT)
+            {
+                app.go_back();
             } else if input.mods() == shortcut_mod {
                 const KEY_F: i32 = b'f' as i32;
                 const KEY_K: i32 = b'k' as i32;
@@ -563,6 +583,14 @@ pub fn run() -> Result<(), UiError> {
             let current_icons = build_icons.get();
             {
                 let mut renderer = build_visual_renderer.borrow_mut();
+                if shell_built
+                    && !app.stage_port_visible()
+                    && let Some(device) = optics
+                {
+                    renderer.vfx_mut().finish_warmup(device);
+                }
+                shell_built |= !suspended;
+                let stage_revision = renderer.stage_revision();
                 let mut compositor = build_stage_compositor.borrow_mut();
                 let queue_gallery = build_queue_artwork.borrow();
                 lyrics_visible.set(app.lyrics_sheet_visible());
@@ -590,6 +618,7 @@ pub fn run() -> Result<(), UiError> {
                     &mut search_buf,
                     &mut playlist_dialog,
                 );
+                artwork_changed |= renderer.stage_revision() != stage_revision;
                 if let Some(action) = action {
                     action.apply();
                 }
@@ -641,8 +670,13 @@ pub fn run() -> Result<(), UiError> {
             let ui_animating = crate::ui::take_ui_animations_pending();
             let ui_frame_dirty = crate::ui::take_ui_frame_dirty();
             let streaming = app.animation_pending() || frame.anim_pending() || ui_animating;
-            if streaming && !suspended {
-                Application::request_frame();
+            if !suspended {
+                if streaming {
+                    Application::request_frame();
+                } else if let Some(delay) = app.stage_wake_delay() {
+                    let ms = delay.as_micros().div_ceil(1000).max(1);
+                    optics_window::schedule_wake_ms(u32::try_from(ms).unwrap_or(u32::MAX));
+                }
             }
             let decision = app.presentation_decision(
                 streaming,

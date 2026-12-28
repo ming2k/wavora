@@ -116,6 +116,7 @@ pub struct StageCompositor {
     icons: Icons,
     ui: Ui,
     fonts: super::fonts::Registry,
+    reusable: bool,
 }
 
 impl StageCompositor {
@@ -126,6 +127,7 @@ impl StageCompositor {
         let icons = Icons::register(&mut ui);
         Some(Self {
             fonts: super::fonts::Registry::default(),
+            reusable: false,
             canvas: None,
             surface: None,
             capture_image: None,
@@ -137,10 +139,21 @@ impl StageCompositor {
         })
     }
 
+    /// A cached capture must never consume a gesture or starve native animations.
+    pub(super) fn can_reuse(&self, input: &Input) -> bool {
+        self.reusable
+            && input.scroll() == (0., 0.)
+            && input.scroll_pixels() == (0., 0.)
+            && ![MouseButton::Left, MouseButton::Middle, MouseButton::Right]
+                .into_iter()
+                .any(|b| input.mouse_down(b) || input.mouse_pressed(b) || input.mouse_released(b))
+    }
+
     /// Releases only the full-screen GPU offscreen targets (`Canvas`, `Surface`,
     /// render-target `Image`) while keeping the lightweight `Ui` and registered
     /// fonts/icons alive for fast reopening of the Lyrics Curtain.
     pub(crate) fn release_targets(&mut self) {
+        self.reusable = false;
         self.canvas = None;
         self.surface = None;
         self.capture_image = None;
@@ -271,6 +284,7 @@ impl StageCompositor {
 
         let _ = self.ui.activate(&snapshot);
 
+        self.reusable = !anim_pending && cursor_hint == CursorHint::Default;
         Some(StageCaptureResult {
             image: capture_image.as_raw().cast::<c_void>(),
             phys_size: (phys_w, phys_h),

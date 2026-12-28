@@ -12,6 +12,7 @@ pub(super) fn playlists(
     height: f32,
     language: Language,
     galleries: Galleries<'_>,
+    scroll: &mut f32,
     playlist_dialog: &mut PlaylistDialog,
 ) {
     let mut open = None;
@@ -21,10 +22,12 @@ pub(super) fn playlists(
         );
     } else {
         playlist_collection(
-            app, frame, app_icons, width, height, language, galleries, &mut open,
+            app, frame, app_icons, width, height, language, galleries, scroll, &mut open,
         );
     }
-    playlist_dialog.show(app, frame, app_icons, galleries, language, open);
+    if !playlist_dialog.creating_for_track() {
+        playlist_dialog.show(app, frame, app_icons, galleries, language, open);
+    }
 }
 
 fn playlist_collection(
@@ -35,6 +38,7 @@ fn playlist_collection(
     height: f32,
     language: Language,
     galleries: Galleries<'_>,
+    scroll: &mut f32,
     open: &mut Option<Action>,
 ) {
     let grid_width = (width - CONTENT_PAD).max(1.0);
@@ -73,10 +77,12 @@ fn playlist_collection(
                 kit::fill(frame);
             });
     } else {
-        playlist_grid(app, frame, app_icons, width, viewport, galleries);
+        playlist_grid(
+            app, frame, app_icons, width, viewport, galleries, language, scroll,
+        );
     }
     if trigger.clicked {
-        *open = Some(Action::Create);
+        *open = Some(Action::Create(None));
     }
 }
 
@@ -86,7 +92,7 @@ const DESCRIPTION_FIELD: &str = "playlist-description";
 
 #[derive(Clone, Copy)]
 enum Action {
-    Create,
+    Create(Option<TrackId>),
     Cover(PlaylistId),
     Description(PlaylistId),
     Delete(PlaylistId),
@@ -117,6 +123,31 @@ impl Default for PlaylistDialog {
 }
 
 impl PlaylistDialog {
+    pub(super) fn creating_for_track(&self) -> bool {
+        matches!(self.action, Some(Action::Create(Some(_))))
+    }
+
+    pub(super) fn show_for_track(
+        &mut self,
+        app: &mut App,
+        frame: &mut Frame,
+        icons: &Icons,
+        galleries: Galleries<'_>,
+        language: Language,
+        track: Option<TrackId>,
+    ) {
+        if track.is_some() || self.creating_for_track() {
+            self.show(
+                app,
+                frame,
+                icons,
+                galleries,
+                language,
+                track.map(|id| Action::Create(Some(id))),
+            );
+        }
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         self.action.is_some()
     }
@@ -164,11 +195,11 @@ impl PlaylistDialog {
         }
         let Some(action) = self.action else { return };
         let target = match action {
-            Action::Create => None,
+            Action::Create(_) => None,
             Action::Cover(id) | Action::Description(id) | Action::Delete(id) => Some(id),
         };
         if !frame.place_is_open(DIALOG)
-            || target != app.selected_playlist_id()
+            || (!self.creating_for_track() && target != app.selected_playlist_id())
             || app.lyrics_sheet_visible()
         {
             self.close(frame, galleries);
@@ -209,7 +240,7 @@ impl PlaylistDialog {
         let padding = space::LG;
         let content = width - padding * 2.;
         let (title, submit) = match action {
-            Action::Create => (Key::DefaultPlaylistName, Key::CreatePlaylist),
+            Action::Create(_) => (Key::DefaultPlaylistName, Key::CreatePlaylist),
             Action::Cover(_) => (Key::ChangeCover, Key::SaveCover),
             Action::Description(_) => (Key::EditDescription, Key::SaveDescription),
             Action::Delete(_) => (Key::DeletePlaylist, Key::DeletePlaylist),
@@ -230,7 +261,7 @@ impl PlaylistDialog {
                     gap: space::LG,
                     cross: Align::Stretch,
                     bg: match action {
-                        Action::Create | Action::Description(_) => p.form_surface(),
+                        Action::Create(_) | Action::Description(_) => p.form_surface(),
                         Action::Cover(_) | Action::Delete(_) => p.surface_raised,
                     },
                     corner_radii: radius::XL.into(),
@@ -259,7 +290,7 @@ impl PlaylistDialog {
                         .wrap(true)
                         .show();
                 } else {
-                    if matches!(action, Action::Create) {
+                    if matches!(action, Action::Create(_)) {
                         let field = kit::text_field(
                             frame,
                             NAME_FIELD,
@@ -274,7 +305,7 @@ impl PlaylistDialog {
                         app.text_input_focused |= field.focused;
                         enter = field.submitted;
                     }
-                    if matches!(action, Action::Create | Action::Description(_)) {
+                    if matches!(action, Action::Create(_) | Action::Description(_)) {
                         let description = kit::text_field(
                             frame,
                             DESCRIPTION_FIELD,
@@ -290,7 +321,7 @@ impl PlaylistDialog {
                         enter |= description.submitted;
                     }
                 }
-                if matches!(action, Action::Create | Action::Cover(_)) {
+                if matches!(action, Action::Create(None) | Action::Cover(_)) {
                     let mut gallery = galleries.playlists.borrow_mut();
                     let texture = match (&self.cover, galleries.device) {
                         (Some((pixels, _)), Some(device)) => gallery.preview(device, pixels),
@@ -332,7 +363,7 @@ impl PlaylistDialog {
                 }
                 let valid = self.pending.is_none()
                     && match action {
-                        Action::Create => !self.name.as_str().trim().is_empty(),
+                        Action::Create(_) => !self.name.as_str().trim().is_empty(),
                         Action::Cover(_) => self.cover.is_some(),
                         Action::Delete(_) | Action::Description(_) => true,
                     };
@@ -372,7 +403,16 @@ impl PlaylistDialog {
             self.close(frame, galleries);
         } else if confirm {
             match action {
-                Action::Create
+                Action::Create(Some(track))
+                    if !app.create_playlist_for_track(
+                        &self.name.as_str(),
+                        &self.description.as_str(),
+                        track,
+                    ) =>
+                {
+                    return;
+                }
+                Action::Create(None)
                     if !app.create_described_playlist(
                         &self.name.as_str(),
                         &self.description.as_str(),
@@ -424,8 +464,7 @@ fn monogram(name: &str) -> String {
         .collect()
 }
 
-/// A sleeve and the record peeking out from its right edge form one
-/// non-interactive illustration. Only the enclosing card receives clicks.
+/// Static artwork for the editor and empty state.
 fn sleeve(
     frame: &mut Frame,
     icons: &Icons,
@@ -433,17 +472,62 @@ fn sleeve(
     name: &str,
     size: f32,
 ) {
+    draw_sleeve(
+        frame,
+        icons,
+        texture,
+        name,
+        size,
+        Record::Gallery {
+            width: size * RECORD_WIDTH_RATIO,
+            reveal: 0.0,
+        },
+    );
+}
+
+#[derive(Clone, Copy)]
+enum Record {
+    Gallery { width: f32, reveal: f32 },
+    Detail,
+}
+
+// Only the vinyl moves. The sleeve stays anchored to the leading edge.
+fn draw_sleeve(
+    frame: &mut Frame,
+    icons: &Icons,
+    texture: Option<ArtworkTexture>,
+    name: &str,
+    size: f32,
+    record: Record,
+) {
     let p = palette();
-    let width = size * RECORD_WIDTH_RATIO;
+    let (width, reveal) = match record {
+        Record::Gallery { width, reveal } => (width, reveal),
+        Record::Detail => (size * playlist::DETAIL_RECORD_RATIO, 0.0),
+    };
+    // Let the inner groove pick up the accent as the vinyl slides out.
+    // Leave the band between grooves clear for transport feedback.
     frame.stack().width(width).height(size).show(|frame| {
-        for (scale, color) in [
+        let gallery = [
             (0.96, p.canvas),
             (0.88, p.surface_control),
             (0.84, p.canvas),
-            (0.68, p.surface_control),
+            (0.68, p.surface_control.lerp(p.canvas, reveal)),
             (0.64, p.canvas),
+            (0.44, p.canvas.lerp(p.accent, 0.32 * reveal)),
+            (0.40, p.canvas),
             (0.36, p.accent),
-        ] {
+        ];
+        let detail = [
+            (0.96, p.canvas),
+            (0.84, p.canvas.lerp(p.surface_control, 0.5)),
+            (0.82, p.canvas),
+        ];
+        let rings: &[_] = match record {
+            Record::Gallery { .. } => &gallery,
+            Record::Detail => &detail,
+        };
+        for &(scale, color) in rings {
             let diameter = size * scale;
             frame
                 .row()
@@ -464,33 +548,115 @@ fn sleeve(
                         .show(|_| {});
                 });
         }
-        if texture.is_some() {
-            kit::artwork(frame, icons, texture, size, radius::MD, Glyph::Playlist);
-        } else {
-            frame
-                .column()
-                .width(size)
-                .height(size)
-                .cross(Align::Center)
-                .bg(p.surface_selected.lerp(p.accent, 0.24))
-                .corner_radii(radius::MD)
-                .show(|frame| {
-                    kit::fill(frame);
-                    if name.is_empty() {
-                        kit::glyph(frame, icons.get(Glyph::Playlist), size * 0.36, p.text);
-                    } else {
-                        let initials = monogram(name);
-                        frame
-                            .text(&initials)
-                            .size(size * 0.3)
-                            .weight(750.0)
-                            .color(p.text)
-                            .show();
-                    }
-                    kit::fill(frame);
-                });
-        }
+        sleeve_front(frame, icons, texture, name, size);
     });
+}
+
+fn sleeve_front(
+    frame: &mut Frame,
+    icons: &Icons,
+    texture: Option<ArtworkTexture>,
+    name: &str,
+    size: f32,
+) {
+    let p = palette();
+    if texture.is_some() {
+        kit::artwork(frame, icons, texture, size, radius::MD, Glyph::Playlist);
+    } else {
+        frame
+            .column()
+            .width(size)
+            .height(size)
+            .cross(Align::Center)
+            .bg(p.surface_selected.lerp(p.accent, 0.24))
+            .corner_radii(radius::MD)
+            .show(|frame| {
+                kit::fill(frame);
+                if name.is_empty() {
+                    kit::glyph(frame, icons.get(Glyph::Playlist), size * 0.36, p.text);
+                } else {
+                    let initials = monogram(name);
+                    frame
+                        .text(&initials)
+                        .size(size * 0.3)
+                        .weight(750.0)
+                        .color(p.text)
+                        .show();
+                }
+                kit::fill(frame);
+            });
+    }
+}
+
+fn transport_icon(pause: bool) -> (Glyph, Key) {
+    if pause {
+        (Glyph::Pause, Key::Pause)
+    } else {
+        (Glyph::Play, Key::Play)
+    }
+}
+
+struct RecordControl<'a> {
+    glyph: Glyph,
+    label: &'a str,
+    playback: kit::PlaybackMark,
+}
+
+impl RecordControl<'_> {
+    // Keep the hit target mounted for direct clicks and keyboard traversal,
+    // even while its visual cue is hidden.
+    fn show(&self, frame: &mut Frame, icons: &Icons, id: &str) -> bool {
+        let p = palette();
+        let (response, ()) = frame
+            .row()
+            .id_label(id, self.label)
+            .width(control::MD)
+            .height(control::MD)
+            .corner_radii(radius::PILL)
+            .items_center()
+            .align(Align::Center)
+            .show(|frame| {
+                let action = frame.response();
+                // The card reveals the vinyl. Only the control itself reveals
+                // its action, including when reached by keyboard.
+                let t = action.hover_t.max(action.active_t);
+                let has_status = self.playback != kit::PlaybackMark::None;
+                if has_status && t < 0.5 {
+                    let ink = if self.playback == kit::PlaybackMark::Paused {
+                        p.text_secondary
+                    } else {
+                        p.accent_ink
+                    };
+                    self.playback
+                        .draw(frame, ink.lerp(ink.with_alpha(0), t * 2.0));
+                } else if t > 0.0 {
+                    let opacity = if has_status { t * 2.0 - 1.0 } else { t };
+                    let ink = p.accent_ink.lerp(p.text, action.active_t);
+                    kit::glyph(
+                        frame,
+                        icons.get(self.glyph),
+                        icon_size::MD,
+                        ink.with_alpha(0).lerp(ink, opacity),
+                    );
+                }
+            });
+        kit::track_tooltip(
+            id,
+            self.label,
+            response.rect,
+            response.hovered,
+            response.clicked,
+        );
+        response.clicked
+    }
+}
+
+/// Reserve a full hit target and room for the record to slide at compact widths.
+fn card_cover_size(width: f32) -> f32 {
+    let inner = width - collection::INSET * 2.0;
+    (inner / RECORD_WIDTH_RATIO)
+        .min(inner - control::MD - space::SM)
+        .max(1.0)
 }
 
 fn playlist_card(
@@ -501,28 +667,82 @@ fn playlist_card(
     texture: Option<ArtworkTexture>,
     width: f32,
     size: f32,
-) -> Response {
+    transport: Option<RecordControl<'_>>,
+) -> (Response, bool) {
+    let mut toggle = false;
     let p = palette();
     let motion = frame.motion(id);
     let bg = p
         .surface_card
         .lerp(p.surface_control, motion.hover_t)
         .lerp(p.surface_selected, motion.active_t);
-    frame
+    let card = frame
         .column()
         .id_label(id, name)
         .width(width)
         .padding_xy(collection::INSET, collection::CARD_PAD_Y)
-        .gap(space::MD)
+        .gap(space::SM)
         .cross(Align::Center)
         .bg(bg)
         .corner_radii(radius::LG)
         .show(|frame| {
-            sleeve(frame, icons, texture, name, size);
+            let inner = width - collection::INSET * 2.0;
+            let card = frame.response();
+            if let Some(transport) = transport {
+                let play_id = format!("{id}-play");
+                let direct = frame.motion(&play_id);
+                let reveal = if transport.playback == kit::PlaybackMark::None {
+                    card.hover_t.max(direct.hover_t).max(direct.active_t)
+                } else {
+                    1.0
+                };
+                let travel = if frame.reduced_motion() {
+                    0.0
+                } else {
+                    space::SM * (1.0 - reveal)
+                };
+                frame.stack().width(inner).height(size).show(|frame| {
+                    draw_sleeve(
+                        frame,
+                        icons,
+                        texture,
+                        name,
+                        size,
+                        Record::Gallery {
+                            width: inner - travel,
+                            reveal,
+                        },
+                    );
+                    frame
+                        .row()
+                        .width(inner)
+                        .height(size)
+                        .padding(Insets {
+                            left: size.midpoint(inner) - control::MD * 0.5,
+                            ..Insets::ZERO
+                        })
+                        .items_center()
+                        .show(|frame| {
+                            toggle = transport.show(frame, icons, &play_id);
+                        });
+                });
+            } else {
+                draw_sleeve(
+                    frame,
+                    icons,
+                    texture,
+                    name,
+                    size,
+                    Record::Gallery {
+                        width: inner - space::SM,
+                        reveal: 0.0,
+                    },
+                );
+            }
             frame
                 .row()
                 .width(width - collection::INSET * 2.0)
-                .height(control::XS)
+                .height(control::SM)
                 .items_center()
                 .gap(space::SM)
                 .show(|frame| {
@@ -542,7 +762,35 @@ fn playlist_card(
                     );
                 });
         })
-        .0
+        .0;
+    (card, toggle)
+}
+
+fn playlist_actions(
+    frame: &mut Frame,
+    icons: &Icons,
+    language: Language,
+    id: PlaylistId,
+    anchor: Response,
+) -> Option<Action> {
+    use optics_ui::patterns::MenuItem;
+    const MENU: &str = "playlist-actions-menu";
+    if anchor.clicked {
+        frame.place_toggle(MENU);
+        kit::mark_animation_pending();
+    }
+    if !frame.place_is_open(MENU) {
+        return None;
+    }
+    let items = [
+        (Key::EditDescription, Glyph::Edit, Action::Description(id)),
+        (Key::ChangeCover, Glyph::Image, Action::Cover(id)),
+        (Key::DeletePlaylist, Glyph::Trash, Action::Delete(id)),
+    ];
+    let rows =
+        items.map(|(key, glyph, _)| MenuItem::new(text(language, key)).icon(icons.get(glyph)));
+    let index = compose::popup_menu(frame, MENU, anchor.rect, &rows, rows.len())?;
+    Some(items[index].2)
 }
 
 fn playlist_detail(
@@ -566,7 +814,8 @@ fn playlist_detail(
     let track_count = app.selected_playlist_tracks().len();
     let header_width = (width - CONTENT_PAD).max(1.0);
     let show_cover = header_width >= playlist::DETAIL_COVER_MIN_WIDTH;
-    let cover = if header_width >= crate::ui_widgets::tokens::track_table::ALBUM_MIN_WIDTH {
+    let spacious = header_width >= crate::ui_widgets::tokens::track_table::ALBUM_MIN_WIDTH;
+    let cover = if spacious {
         playlist::DETAIL_COVER
     } else {
         playlist::DETAIL_COVER_COMPACT
@@ -582,33 +831,44 @@ fn playlist_detail(
         playing_track.is_some_and(|id| app.playlists_containing_track(id).contains(&playlist_id));
     let current = app.selected_playlist_is_current();
     let pause = current && app.playback_state.is_active();
+    let cover_gap = if spacious { space::XXXL } else { space::LG };
     let controls_width = header_width
         - collection::INSET
         - if show_cover {
-            cover * RECORD_WIDTH_RATIO + space::MD
+            cover * playlist::DETAIL_RECORD_RATIO + cover_gap
         } else {
             0.0
         };
-    let button_size = if controls_width < control::SM * 5.0 + space::XS * 4.0 {
-        control::XS
-    } else {
-        control::SM
-    };
-    let mut go_back = false;
+    let compact = controls_width < playlist::DETAIL_ACTIONS_MIN;
     let mut toggle = false;
+    let mut shuffle = false;
     let mut add = false;
+    let mut more = None;
     let description = app.selected_playlist_description();
-    let info_height = playlist::DETAIL_MIN_HEIGHT
-        + if description.is_empty() {
-            0.0
-        } else {
-            control::XS
-        };
+    let info_height = if spacious {
+        playlist::DETAIL_INFO_HEIGHT
+    } else {
+        playlist::DETAIL_INFO_COMPACT
+    } + if description.is_empty() {
+        0.0
+    } else {
+        control::XS
+    };
     let header_height = if show_cover {
         cover.max(info_height)
     } else {
         info_height
     };
+    let duration = app.selected_playlist_duration_ms();
+    let mut meta = format!("{track_count} {}", text(language, Key::Tracks(track_count)));
+    if duration > 0 {
+        meta.push_str("  ·  ");
+        meta.push_str(&format_duration(duration));
+    }
+    if current {
+        meta.push_str("  ·  ");
+        meta.push_str(text(language, Key::PlaylistInQueue));
+    }
     frame
         .row()
         .width(header_width)
@@ -617,131 +877,140 @@ fn playlist_detail(
             ..Insets::ZERO
         })
         .height(header_height)
-        .gap(space::MD)
+        .gap(cover_gap)
         .items_center()
         .show(|frame| {
             if show_cover {
-                sleeve(
+                draw_sleeve(
                     frame,
                     app_icons,
                     playlist_artwork.texture(playlist_id),
                     &playlist_name,
                     cover,
+                    Record::Detail,
                 );
             }
-            frame.column().flex(1.0).gap(space::XS).show(|frame| {
-                frame.row().items_center().show(|frame| {
-                    go_back = kit::button_sm(
-                        frame,
-                        "playlist-back",
-                        text(language, Key::BackToPlaylists),
-                        Some(app_icons.get(Glyph::ChevronLeft)),
-                        Tone::Ghost,
-                    )
-                    .clicked;
-                });
-                frame
-                    .text(&playlist_name)
-                    .size(type_scale::DISPLAY)
-                    .weight(700.0)
-                    .color(p.text)
-                    .ellipsis()
-                    .show();
-                if !description.is_empty() {
+            frame
+                .column()
+                .flex(1.0)
+                .gap(if spacious { space::SM } else { space::XS })
+                .show(|frame| {
                     frame
-                        .text(description)
-                        .size(type_scale::BODY)
-                        .color(p.text_secondary)
+                        .text(&playlist_name)
+                        .size(if spacious {
+                            playlist::DETAIL_TITLE
+                        } else {
+                            type_scale::DISPLAY
+                        })
+                        .weight(700.0)
+                        .color(p.text)
                         .ellipsis()
                         .show();
-                }
-                let mut meta =
-                    format!("{track_count} {}", text(language, Key::Tracks(track_count)));
-                if current {
-                    meta.push_str("  ·  ");
-                    meta.push_str(text(language, Key::PlaylistInQueue));
-                }
-                frame
-                    .text(&meta)
-                    .size(type_scale::LABEL)
-                    .color(if current {
-                        p.accent_ink
-                    } else {
-                        p.text_secondary
-                    })
-                    .ellipsis()
-                    .show();
-                frame.row().gap(space::XS).items_center().show(|frame| {
-                    let mut button = |id, glyph, key, tone| {
-                        kit::icon_button(
-                            frame,
-                            id,
-                            text(language, key),
-                            app_icons.get(glyph),
-                            button_size,
-                            icon_size::MD,
-                            tone,
-                        )
-                        .clicked
-                    };
-                    if track_count > 0 {
-                        let (glyph, key) = if pause {
-                            (Glyph::Pause, Key::Pause)
+                    if !description.is_empty() {
+                        frame
+                            .text(description)
+                            .size(type_scale::BODY)
+                            .color(p.text_secondary)
+                            .ellipsis()
+                            .show();
+                    }
+                    frame
+                        .text(&meta)
+                        .size(type_scale::LABEL)
+                        .color(if current {
+                            p.accent_ink
                         } else {
-                            (Glyph::Play, Key::Play)
-                        };
-                        toggle = button("playlist-play", glyph, key, Tone::Primary);
-                    }
-                    if playing_track.is_some() {
-                        add = if included {
-                            button(
-                                "playlist-included",
-                                Glyph::Check,
-                                Key::TrackInPlaylist,
-                                Tone::Active,
-                            )
-                        } else {
-                            button(
-                                "playlist-add-current",
-                                Glyph::Plus,
-                                Key::AddCurrentTrack,
-                                Tone::Filled,
-                            )
-                        };
-                    }
-                    for (id, glyph, key, action) in [
-                        (
-                            "playlist-description-edit",
-                            Glyph::Edit,
-                            Key::EditDescription,
-                            Action::Description(playlist_id),
-                        ),
-                        (
-                            "playlist-cover",
-                            Glyph::Image,
-                            Key::ChangeCover,
-                            Action::Cover(playlist_id),
-                        ),
-                        (
-                            "playlist-delete",
-                            Glyph::Trash,
-                            Key::DeletePlaylist,
-                            Action::Delete(playlist_id),
-                        ),
-                    ] {
-                        if button(id, glyph, key, Tone::Filled) {
-                            *open = Some(action);
-                        }
-                    }
+                            p.text_secondary
+                        })
+                        .ellipsis()
+                        .show();
+                    frame.spacer(if spacious { space::SM } else { space::XS });
+                    frame
+                        .row()
+                        .gap(if compact { space::XS } else { space::SM })
+                        .items_center()
+                        .show(|frame| {
+                            if track_count > 0 {
+                                let (glyph, key) = transport_icon(pause);
+                                let label =
+                                    text(language, if current { key } else { Key::PlayAll });
+                                toggle = if compact {
+                                    kit::icon_button(
+                                        frame,
+                                        "playlist-play",
+                                        label,
+                                        app_icons.get(glyph),
+                                        control::SM,
+                                        icon_size::MD,
+                                        Tone::Primary,
+                                    )
+                                } else {
+                                    kit::button_with_min_width(
+                                        frame,
+                                        "playlist-play",
+                                        label,
+                                        Some(app_icons.get(glyph)),
+                                        Tone::Primary,
+                                        playlist::DETAIL_PLAY_WIDTH,
+                                    )
+                                }
+                                .clicked;
+                            }
+                            let mut button = |id, glyph, key, active| {
+                                kit::frameless_icon_button(
+                                    frame,
+                                    id,
+                                    text(language, key),
+                                    app_icons.get(glyph),
+                                    control::SM,
+                                    icon_size::LG,
+                                    active,
+                                )
+                            };
+                            if track_count > 1 {
+                                shuffle = button(
+                                    "playlist-shuffle",
+                                    Glyph::Shuffle,
+                                    Key::ShuffleAll,
+                                    false,
+                                )
+                                .clicked;
+                            }
+                            if playing_track.is_some() {
+                                add = if included {
+                                    button(
+                                        "playlist-included",
+                                        Glyph::Check,
+                                        Key::TrackInPlaylist,
+                                        true,
+                                    )
+                                } else {
+                                    button(
+                                        "playlist-add-current",
+                                        Glyph::Plus,
+                                        Key::AddCurrentTrack,
+                                        false,
+                                    )
+                                }
+                                .clicked;
+                            }
+                            more = Some(button(
+                                "playlist-more",
+                                Glyph::More,
+                                Key::PlaylistActions,
+                                false,
+                            ));
+                        });
                 });
-            });
         });
-    if go_back {
-        app.close_playlist_detail();
-        return;
+    if let Some(anchor) = more {
+        *open = playlist_actions(frame, app_icons, language, playlist_id, anchor);
+    }
+    if shuffle {
+        app.shuffle_selected_playlist();
     }
     if toggle {
-        app.toggle_selected_playlist();
+        app.toggle_playlist(playlist_id);
     }
     if add && included {
         app.set_toast(text(language, Key::TrackInPlaylist).to_owned(), false);
@@ -771,7 +1040,7 @@ fn playlist_detail(
             width: crate::ui_widgets::tokens::track_table::DURATION,
         },
     ];
-    let table_height = (height - header_height - space::LG).max(control::XS);
+    let table_height = (height - header_height - collection::TOOLBAR_GAP).max(control::XS);
     let tracks = app.selected_playlist_tracks();
     frame.size_next(width, table_height);
     let highlight = app.playlist_highlight_row();
@@ -782,6 +1051,7 @@ fn playlist_detail(
         &columns,
         tracks.len(),
         TableOpts {
+            initial_scroll: 0.0,
             right_pressed: app.table_right_pressed(),
             show_header: true,
             title_column: 0,
@@ -821,25 +1091,26 @@ fn playlist_grid(
     width: f32,
     viewport_height: f32,
     galleries: Galleries<'_>,
+    language: Language,
+    scroll: &mut f32,
 ) {
     let grid_width = (width - CONTENT_PAD).max(1.0);
     let card_count = app.playlists().len();
     // Reserve space for a full row even when the collection has only one card.
     let (columns, slot) = kit::columns_for(grid_width, playlist::CARD_MIN, space::MD, usize::MAX);
     let card = slot.min(playlist::CARD_MAX);
-    let size = ((card - collection::INSET * 2.0) / RECORD_WIDTH_RATIO).max(1.0);
-    let row_height = size + collection::CARD_PAD_Y * 2.0 + space::MD + control::XS;
+    let size = card_cover_size(card);
+    let playback = playback_mark(app);
+    let row_height = size + collection::CARD_PAD_Y * 2.0 + space::SM + control::SM;
     let row_step = row_height + space::MD;
     let total_rows = card_count.div_ceil(columns);
-    let scroll_y = frame
-        .scroll_offset("playlist-cover-gallery")
-        .map_or(0.0, |(_, y)| y)
-        .clamp(
-            0.0,
-            (total_rows as f32 * row_step - space::MD + kit::COLLECTION_SCROLL_INSETS.bottom
-                - viewport_height)
-                .max(0.0),
-        );
+    let offset = frame.scroll_offset("playlist-cover-gallery");
+    let scroll_y = offset.map_or(*scroll, |(_, y)| y).clamp(
+        0.0,
+        (total_rows as f32 * row_step - space::MD + kit::COLLECTION_SCROLL_INSETS.bottom
+            - viewport_height)
+            .max(0.0),
+    );
     let first_row = (scroll_y / row_step).floor() as usize;
     let visible_rows = (viewport_height.max(row_step) / row_step).ceil() as usize;
     let start_row = first_row.saturating_sub(1).min(total_rows);
@@ -847,6 +1118,7 @@ fn playlist_grid(
     let visible = &app.playlists()[start_row * columns..(end_row * columns).min(card_count)];
     let playlist_artwork = galleries.playlist_covers(app, visible.iter().map(|list| list.id));
     let mut open_action = None;
+    let mut play_action = None;
 
     frame
         .scroll_area("playlist-cover-gallery")
@@ -867,7 +1139,19 @@ fn playlist_grid(
                         frame.row().height(row_height).gap(space::MD).show(|frame| {
                             for playlist in row {
                                 let id = format!("playlist-card-{}", playlist.id);
-                                if playlist_card(
+                                let transport =
+                                    app.playlist_has_available_tracks(playlist.id).then(|| {
+                                        let current = app.playlist_is_current(playlist.id);
+                                        let (glyph, key) = transport_icon(
+                                            current && app.playback_state.is_active(),
+                                        );
+                                        RecordControl {
+                                            glyph,
+                                            label: text(language, key),
+                                            playback: playback.when(current),
+                                        }
+                                    });
+                                let (response, toggle) = playlist_card(
                                     frame,
                                     app_icons,
                                     &id,
@@ -875,9 +1159,11 @@ fn playlist_grid(
                                     playlist_artwork.texture(playlist.id),
                                     card,
                                     size,
-                                )
-                                .clicked
-                                {
+                                    transport,
+                                );
+                                if toggle {
+                                    play_action = Some(playlist.id);
+                                } else if response.clicked {
                                     open_action = Some(playlist.id);
                                 }
                             }
@@ -888,7 +1174,81 @@ fn playlist_grid(
                     }
                 });
         });
-    if let Some(playlist_id) = open_action {
+    remember_scroll(frame, "playlist-cover-gallery", scroll, offset.is_none());
+    if let Some(id) = play_action {
+        app.toggle_playlist(id);
+    } else if let Some(playlist_id) = open_action {
         app.open_playlist(playlist_id);
     }
+}
+
+#[test]
+fn record_target_stays_on_the_vinyl_and_accepts_keyboard_play() {
+    use optics_ui::{Input, Ui, key};
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
+    let viewport = (320., 320.);
+    let mut idle = Input::new(viewport, 1. / 60.);
+    idle.set_cursor(300., 300.);
+    for (width, reduced) in [(playlist::CARD_MIN, false), (playlist::CARD_MAX, true)] {
+        let size = card_cover_size(width);
+        ui.set_reduced_motion(reduced);
+        let mut render = |input: &Input, playback| {
+            let mut result = None;
+            ui.frame(input, |frame| {
+                kit::begin_tooltip_frame();
+                result = Some(playlist_card(
+                    frame,
+                    &icons,
+                    "mix",
+                    "Mix",
+                    None,
+                    width,
+                    size,
+                    Some(RecordControl {
+                        glyph: Glyph::Play,
+                        label: "Play",
+                        playback,
+                    }),
+                ));
+            });
+            let snapshot = ui.snapshot().unwrap();
+            ui.activate(&snapshot).unwrap();
+            assert!(ui.stats().overflow.is_empty());
+            let bounds = snapshot
+                .accessibility_nodes()
+                .into_iter()
+                .find(|n| n.name.as_deref() == Some("Play"))
+                .unwrap()
+                .bounds;
+            (result.unwrap(), bounds)
+        };
+        let (_, target) = render(&idle, kit::PlaybackMark::None);
+        assert_eq!((target.w, target.h), (control::MD, control::MD));
+        assert!(target.x >= collection::INSET + size);
+        assert!(target.x + target.w <= width - collection::INSET);
+        assert!((target.y + target.h * 0.5 - collection::CARD_PAD_Y - size * 0.5).abs() < 1.);
+        let mut hover = Input::new(viewport, 1. / 60.);
+        hover.set_cursor(size * 0.5, size * 0.5);
+        for _ in 0..12 {
+            assert_eq!(render(&hover, kit::PlaybackMark::None).1, target);
+        }
+        hover.set_cursor(target.x + target.w * 0.5, target.y + target.h * 0.5);
+        assert_eq!(render(&hover, kit::PlaybackMark::Playing(250)).1, target);
+        assert_eq!(render(&idle, kit::PlaybackMark::Paused).1, target);
+        let mut tab = Input::new(viewport, 1. / 60.);
+        tab.set_cursor(300., 300.).push_key(key::TAB, true, false);
+        render(&tab, kit::PlaybackMark::None);
+        render(&idle, kit::PlaybackMark::None);
+        render(&tab, kit::PlaybackMark::None);
+        render(&idle, kit::PlaybackMark::None);
+        let mut enter = Input::new(viewport, 1. / 60.);
+        enter
+            .set_cursor(300., 300.)
+            .push_key(key::RETURN, true, false);
+        let ((open, toggle), bounds) = render(&enter, kit::PlaybackMark::None);
+        assert_eq!(bounds, target);
+        assert!(toggle && !open.clicked);
+    }
+    icons.unregister(&mut ui);
 }

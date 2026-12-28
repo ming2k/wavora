@@ -236,7 +236,12 @@ impl App {
 
     /// Open an album's detail page.
     pub fn open_album(&mut self, key: &str) {
-        self.selected_album = Some(key.to_owned());
+        let origin = if self.view == View::Recent {
+            View::Recent
+        } else {
+            View::Albums
+        };
+        self.selected_album = Some((key.to_owned(), origin));
         self.view = View::Albums;
     }
 
@@ -247,8 +252,8 @@ impl App {
     #[must_use]
     pub fn selected_album(&self) -> Option<&AlbumSummary> {
         self.selected_album
-            .as_deref()
-            .and_then(|key| self.album(key))
+            .as_ref()
+            .and_then(|(key, _)| self.album(key))
     }
 
     /// Play `key`'s tracks in disc order, starting at `start`.

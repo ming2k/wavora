@@ -38,5 +38,6 @@ missing_errors_doc = "allow"
 implicit_hasher = "allow"
 
 [dev-dependencies]
+rusqlite.workspace = true
 tempfile = "3"
 wavora-media = { workspace = true, features = ["test-audio"] }

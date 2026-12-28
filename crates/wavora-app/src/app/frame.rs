@@ -124,6 +124,22 @@ impl App {
         }
     }
 
+    fn stage_rate(&self) -> StageRate {
+        if !self.stage_port_visible() || self.lyrics_sheet_animating() {
+            return StageRate::Native;
+        }
+        StageRate::for_motion(self.vfx_motion(), self.playback_state.is_playing())
+    }
+
+    /// The host uses a one-shot deadline instead of spinning at display rate.
+    #[must_use]
+    pub fn stage_wake_delay(&self) -> Option<Duration> {
+        self.stage_port_visible()
+            .then(|| self.visual_clock.next_wake())
+            .flatten()
+            .map(|delay| delay.saturating_sub(self.last_frame.elapsed()))
+    }
+
     /// Whether any time-driven host content is still in flight this frame.
     ///
     /// Gates the *cadence*: while true, `App::tick` keeps re-arming the host
@@ -135,7 +151,10 @@ impl App {
     #[must_use]
     pub fn animation_pending(&self) -> bool {
         let on_stage_page = self.stage_port_visible();
-        if on_stage_page && let Ok(visual) = self.visuals.read() {
+        if on_stage_page
+            && self.stage_rate() == StageRate::Native
+            && let Ok(visual) = self.visuals.read()
+        {
             // A viewport change (entering/leaving/moving the stage) or live
             // stage animation requires active-rate frames; off-stage playback
             // wakes on demand via AudioController's wakeup callback instead of
@@ -244,7 +263,7 @@ impl App {
             text_input_focused: self.text_input_focused,
             queue_panel_progress: self.queue_panel_progress,
             visual_frame_changed: self.visual_frame_changed,
-            ui_frame_changed: false,
+            ui_frame_changed: self.lyrics_index.changed,
             streaming: false,
         }
     }
@@ -334,12 +353,10 @@ impl App {
         streaming: bool,
         ui_frame_changed: bool,
     ) -> PresentationDecision {
-        FrameSignals {
-            ui_frame_changed,
-            streaming,
-            ..self.frame_signals()
-        }
-        .decision()
+        let mut signals = self.frame_signals();
+        signals.ui_frame_changed |= ui_frame_changed;
+        signals.streaming = streaming;
+        signals.decision()
     }
 
     /// Wheel-step delta of the current frame (captured in [`App::tick`]).
@@ -467,6 +484,7 @@ impl App {
             self.handle_audio_event(event);
         }
 
+        self.poll_lyrics_rebuild();
         self.poll_playback_io();
         self.update_transport_advance();
 
@@ -484,18 +502,8 @@ impl App {
             self.reset_lyrics_scroll_anchor();
         }
         let (display_width, display_height) = self.display_size;
-        // Visuals animate whenever audio is playing — the backdrop is the
-        // app's identity on every tab, not just the Visual Stage. With
-        // `lazy_visuals` unset they also keep drifting while paused.
-        // Previously the audio features were zeroed on every non-Visuals
-        // tab during playback, leaving a near-black static backdrop that
-        // read as "the effects are off".
-        // The perception pipeline stays live whenever audio plays — the
-        // envelopes, metric ballistics, and preset transitions are the
-        // app's audio awareness and must not stall on whatever page is
-        // showing. Whether that motion *presents* is a separate question:
-        // effects render only inside the Visual Stage viewport, so off the
-        // stage nothing visible animates and the host can go fully idle.
+        // Independent controls and input keep their normal cadence even when
+        // shader motion is limited or frozen.
         let on_stage_page = self.stage_port_visible();
         self.sync_audio_analysis();
         let in_settings_vfx =
@@ -508,9 +516,11 @@ impl App {
             0.0
         };
         let stage_on_screen = on_stage_page && effective_reveal > 0.0;
-        let stage_animating = stage_presentation_active(on_stage_page, effective_reveal);
+        let rate = self.stage_rate();
+        let stage_animating =
+            stage_presentation_active(on_stage_page, effective_reveal) && rate != StageRate::Still;
         let mut visual_frame_changed = false;
-        let animation_pending = if let Some(stage_dt) = self.visual_clock.advance(dt) {
+        let animation_pending = if let Some(stage_dt) = self.visual_clock.advance_at(dt, rate) {
             if let Ok(mut visual) = self.visuals.write() {
                 // `playing` here drives *presentation* motion (GPU VFX clock,
                 // meter ballistics). The measured features flow into the
@@ -541,8 +551,9 @@ impl App {
                     .read()
                     .is_ok_and(|visual| stage_animating || visual.needs_animation_frame())
         };
-        self.visual_frame_changed = visual_frame_changed;
-        if animation_pending
+        self.visual_frame_changed = visual_frame_changed
+            || (stage_on_screen && self.transport_advanced && !self.playback_state.is_playing());
+        if (animation_pending && rate == StageRate::Native)
             || queue_animation_pending
             || lyrics_sheet_pending
             || fullscreen_chrome_pending
@@ -790,6 +801,34 @@ mod tests {
         assert!(!app.lyrics_sheet_open());
         assert!(!app.lyrics_sheet_settled_open());
         assert!(app.lyrics_sheet_visible());
+    }
+
+    #[test]
+    fn paused_stage_uses_deadlines_only_in_balanced_mode() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let mut app = App::new(
+            crate::AppConfig::default(),
+            PersistenceStore::in_dir(sandbox.path()),
+            &[],
+            wavora_visuals::SharedVisualState::default(),
+        )
+        .unwrap();
+        app.open_lyrics_sheet_immediate();
+        app.tick();
+        assert!(app.stage_wake_delay().is_some());
+        assert!(!app.animation_pending());
+
+        app.set_vfx_motion(crate::VfxMotion::Eco);
+        app.tick();
+        app.tick();
+        assert!(app.stage_wake_delay().is_none());
+        assert!(!app.animation_pending());
+        assert!(!app.visual_frame_changed());
+
+        app.set_vfx_motion(crate::VfxMotion::Smooth);
+        app.tick();
+        assert!(app.stage_wake_delay().is_none());
+        assert!(app.animation_pending());
     }
 
     #[test]
@@ -1218,7 +1257,7 @@ mod tests {
         });
         assert!(app.live_audio_features().spectrum[0] > 0.5);
 
-        app.set_settings_category(SettingsCategory::System);
+        app.set_settings_category(SettingsCategory::Interface);
         assert!(!app.audio_analysis_needed());
         assert!(!app.audio.is_analysis_enabled());
         app.handle_audio_event(AudioEvent::Analysis {

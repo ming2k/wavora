@@ -7,6 +7,7 @@
 //! place.
 
 use optics_ui::{Color, Shadow, Style, Theme};
+use wavora_app::StageTextEdge;
 
 use super::tokens::{radius, space, type_scale};
 
@@ -51,6 +52,7 @@ impl Appearance {
 pub struct Palette {
     pub appearance: Appearance,
     live_backdrop: bool,
+    text_edge: StageTextEdge,
     /// Window ground the shell panels sit on.
     pub canvas: Color,
     /// Shell panels: the content card and the player card.
@@ -181,6 +183,7 @@ impl Palette {
                 Self {
                     appearance,
                     live_backdrop: false,
+                    text_edge: StageTextEdge::None,
                     canvas: rgb([224, 229, 236]),
                     surface: rgb(surface),
                     surface_card: rgb([247, 249, 252]),
@@ -213,6 +216,7 @@ impl Palette {
                 Self {
                     appearance,
                     live_backdrop: false,
+                    text_edge: StageTextEdge::None,
                     canvas: preset.surface_sunken().lerp(rgb(surface), 0.35),
                     surface: rgb(surface),
                     surface_card: rgb(card),
@@ -240,6 +244,19 @@ impl Palette {
                 }
             }
         }
+    }
+
+    /// Album metadata sits one step below the artist on the same line.
+    #[must_use]
+    pub fn album_text(&self) -> Color {
+        self.text_secondary.lerp(self.text_tertiary, 0.45)
+    }
+
+    /// Opaque so the seek track remains legible on both player surfaces.
+    #[must_use]
+    pub fn seek_track(&self, engagement: f32) -> Color {
+        self.surface
+            .lerp(self.text_tertiary, 0.9 + 0.1 * engagement)
     }
 
     /// Neutral fields lift above the panel without inheriting the artwork tint.
@@ -379,7 +396,8 @@ impl Palette {
 
     /// Scope these foreground roles to native UI on top of live shader pixels.
     #[must_use]
-    pub fn over_vfx(mut self) -> Self {
+    pub fn over_vfx(mut self, edge: StageTextEdge) -> Self {
+        self.text_edge = edge;
         self.live_backdrop = true;
         self.text_tertiary = self.on_artwork_scrim.with_alpha(195);
         self.text_secondary = self.on_artwork_scrim.with_alpha(220);
@@ -387,22 +405,37 @@ impl Palette {
         self
     }
 
-    fn stage_contour(&self, alpha: u8) -> Color {
-        if self.live_backdrop {
-            Color::rgba(6, 8, 12, alpha.min(220))
-        } else {
-            Color::TRANSPARENT
-        }
+    fn stage_contour(&self, alpha: u8) -> (f32, Color) {
+        use super::tokens::{STAGE_CONTOUR, STAGE_HALO, STAGE_THIN_CONTOUR};
+        // Optics composites eight offset glyph masks. Keep each halo sample
+        // faint so their overlap gives a soft, translucent edge.
+        let (width, opacity) = match self.text_edge {
+            StageTextEdge::None => return (0.0, Color::TRANSPARENT),
+            StageTextEdge::SoftHalo => (STAGE_HALO, 16),
+            StageTextEdge::ThinOutline => (STAGE_THIN_CONTOUR, 96),
+            StageTextEdge::HighContrast => (STAGE_CONTOUR, 220),
+        };
+        let coverage = u8::try_from((u16::from(alpha) * opacity + 127) / 255).unwrap_or(255);
+        (width, Color::rgba(6, 8, 12, coverage))
     }
 
-    /// The contour follows glyph opacity, including the scroll-edge fade.
+    /// Menus need opaque, neutral feedback over elevated surfaces. Keep the
+    /// global washes transparent for controls that paint their own states.
+    #[must_use]
+    pub fn menu_style(&self) -> Style {
+        Style::new()
+            .with_bg_hover(self.surface_control.lerp(self.surface_selected, 0.5))
+            .with_bg_pressed(self.surface_selected)
+    }
+
     #[must_use]
     pub fn stage_style(&self, ink: Color) -> Style {
+        let (width, color) = self.stage_contour(ink.a());
         Style::new()
             .with_fg(ink)
             .with_padding(0.0)
-            .with_outline_width(super::tokens::STAGE_CONTOUR)
-            .with_outline_color(self.stage_contour(ink.a()))
+            .with_outline_width(width)
+            .with_outline_color(color)
     }
 
     #[must_use]
@@ -446,12 +479,14 @@ impl Palette {
     #[must_use]
     pub fn elevation_stage_cover(&self, lift: f32) -> Shadow {
         let t = lift.clamp(0.0, 1.0);
-        let offset_y = 10.0 + 6.0 * t;
-        let blur = 26.0 + 14.0 * t;
-        let spread = -2.0 - 2.0 * t;
+        // Inset the shadow by its vertical offset so it settles below the
+        // artwork without framing the top and sides on bright backdrops.
+        let offset_y = 6.0 + 4.0 * t;
+        let blur = 14.0 + 6.0 * t;
+        let spread = -offset_y;
         let alpha = match self.appearance {
-            Appearance::Light => 34.0 + 18.0 * t,
-            Appearance::Dark => 135.0 + 45.0 * t,
+            Appearance::Light => 24.0 + 12.0 * t,
+            Appearance::Dark => 36.0 + 16.0 * t,
         }
         .round() as u8;
         Shadow {
@@ -460,34 +495,6 @@ impl Palette {
             blur,
             spread,
             color: Color::rgba(0, 0, 0, alpha),
-        }
-    }
-
-    /// Directional ambient edge bloom for one side of the floating stage album
-    /// artwork. `edge` carries `[r, g, b, intensity]` sampled from that edge;
-    /// dark/black edges (`intensity == 0`) return `Shadow::NONE` so they never
-    /// cast muddy gray halos. Negative spread keeps each edge's glow cleanly
-    /// localized to its own side without bleeding across opposite edges.
-    #[must_use]
-    pub fn stage_cover_edge_glow(&self, edge: [u8; 4], dir: (f32, f32), lift: f32) -> Shadow {
-        let intensity = edge[3];
-        if intensity == 0 {
-            return Shadow::NONE;
-        }
-        let t = lift.clamp(0.0, 1.0);
-        let strength = f32::from(intensity) / 255.0;
-        let alpha = (strength * (14.0 + 10.0 * t)).round().clamp(0.0, 255.0) as u8;
-        if alpha == 0 {
-            return Shadow::NONE;
-        }
-        let reach = 4.0 + 2.0 * t;
-        let blur = 16.0 + 6.0 * t;
-        Shadow {
-            offset_x: dir.0 * reach,
-            offset_y: dir.1 * reach,
-            blur,
-            spread: -8.0,
-            color: Color::rgba(edge[0], edge[1], edge[2], alpha),
         }
     }
 
@@ -829,6 +836,19 @@ mod tests {
     }
 
     #[test]
+    fn player_seek_track_separates_surface_and_progress() {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let p = Palette::new(appearance, [174, 111, 255]);
+            assert!(contrast(rgb_of(p.album_text()), rgb_of(p.surface)) >= 4.5);
+            for engagement in [0.0, 1.0] {
+                let track = rgb_of(p.seek_track(engagement));
+                assert!(contrast(track, rgb_of(p.surface)) >= 3.0);
+                assert!(contrast(track, rgb_of(p.text)) >= 3.0);
+            }
+        }
+    }
+
+    #[test]
     fn tonal_roles_keep_contrast_through_hover_and_press() {
         for seed in [
             [0; 3],
@@ -956,14 +976,22 @@ mod tests {
     fn stage_contours_protect_glyphs_without_tinting_the_backdrop() {
         for appearance in [Appearance::Light, Appearance::Dark] {
             let p = Palette::new(appearance, [174, 111, 255]);
-            assert_eq!(p.stage_contour(255), Color::TRANSPARENT);
+            assert_eq!(p.stage_contour(255), (0.0, Color::TRANSPARENT));
             assert!(contrast(rgb_of(p.stage_ink(255)), rgb_of(p.curtain_base())) >= 7.0);
-            let live = p.over_vfx();
+            assert_eq!(
+                p.over_vfx(StageTextEdge::default()).stage_contour(255),
+                (0.0, Color::TRANSPARENT)
+            );
+            let halo = p.over_vfx(StageTextEdge::SoftHalo).stage_contour(255);
+            let thin = p.over_vfx(StageTextEdge::ThinOutline).stage_contour(255);
+            let live = p.over_vfx(StageTextEdge::HighContrast);
+            assert!(halo.1.a() > 0 && halo.1.a() < thin.1.a());
+            assert!(thin.0 > 0.0 && thin.0 < live.stage_contour(255).0);
             assert_eq!(live.curtain_base(), p.curtain_base());
-            assert_eq!(live.stage_contour(0).a(), 0);
-            assert!(live.stage_contour(100).a() < live.stage_contour(255).a());
+            assert_eq!(live.stage_contour(0).1.a(), 0);
+            assert!(live.stage_contour(100).1.a() < live.stage_contour(255).1.a());
             for frame in [[0; 3], [128; 3], [255; 3]] {
-                let edge = composite_linear(frame, live.stage_contour(255));
+                let edge = composite_linear(frame, live.stage_contour(255).1);
                 assert!(contrast(rgb_of(live.stage_ink(255)), edge) >= 4.5);
             }
         }
@@ -1106,6 +1134,20 @@ mod tests {
     fn accent_drives_the_theme_accent() {
         let theme = Palette::new(Appearance::Dark, [112, 246, 218]).theme();
         assert_eq!(theme.accent(), Color::rgba(112, 246, 218, 255));
+    }
+
+    #[test]
+    fn menu_highlight_separates_from_the_panel_without_changing_global_washes() {
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let palette = Palette::new(appearance, [112, 246, 218]);
+            let style = palette.menu_style().raw();
+            assert_eq!(palette.theme().hover(), Color::TRANSPARENT);
+            let hover = palette.surface_control.lerp(palette.surface_selected, 0.5);
+            assert_eq!(style.bg_hover, hover.raw());
+            assert_eq!(style.bg_pressed, palette.surface_selected.raw());
+            assert!(contrast(rgb_of(hover), rgb_of(palette.surface_raised)) > 1.15);
+            assert!(contrast(rgb_of(hover), rgb_of(palette.text)) >= 4.5);
+        }
     }
 
     #[test]
