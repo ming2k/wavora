@@ -1,5 +1,6 @@
 //! Settings: grouped cards of labelled rows, one control per row.
 
+mod typography;
 use super::equalizer::{self, EffectsMutation};
 use super::kit::{self, Tone};
 use super::*;
@@ -10,6 +11,7 @@ const _: () = assert!(PAGE_PAD >= crate::ui_widgets::SCROLLBAR_RESERVE);
 
 /// Renders the settings page.
 pub(super) fn settings(
+    fonts: &mut fonts::WindowFonts,
     app: &mut App,
     frame: &mut Frame,
     app_icons: &Icons,
@@ -114,6 +116,21 @@ pub(super) fn settings(
                             text(language, Key::InterfaceDesc),
                             |frame| {
                                 interface_settings(app, frame, inner_width, language);
+                            },
+                        );
+                        section(
+                            frame,
+                            text(language, Key::Typography),
+                            text(language, Key::TypographyDesc),
+                            |frame| {
+                                typography::show(
+                                    fonts,
+                                    app,
+                                    frame,
+                                    app_icons,
+                                    inner_width,
+                                    language,
+                                );
                             },
                         );
                         section(

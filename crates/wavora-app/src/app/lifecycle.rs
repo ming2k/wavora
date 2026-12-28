@@ -170,7 +170,6 @@ impl App {
             fullscreen_chrome_hovered: false,
             table_activation: TableActivationTracker::default(),
             lyrics: None,
-            lyrics_path: None,
             lyrics_scroll_current: 0.0,
             lyrics_scroll_target: 0.0,
             lyrics_scroll_velocity: 0.0,

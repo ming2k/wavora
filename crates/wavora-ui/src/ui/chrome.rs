@@ -329,7 +329,7 @@ pub(super) fn main_content(
         Option<&optics_gfx::Device>,
         &SharedVisualState,
     )>,
-    search_buf: &mut SearchBuffers,
+    search_buf: &mut WindowUi,
     playlist_dialog: &mut PlaylistDialog,
 ) {
     let p = palette();
@@ -436,6 +436,7 @@ pub(super) fn main_content(
                 );
             }
             View::Settings => settings(
+                &mut search_buf.fonts,
                 app,
                 frame,
                 app_icons,

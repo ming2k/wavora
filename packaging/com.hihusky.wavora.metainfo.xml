@@ -64,6 +64,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.28" date="2026-12-28">
+      <description>
+        <p>Read embedded lyrics and LRC files, choose fonts for the interface, lyrics and stage, and control playback from your desktop with MPRIS.</p>
+        <p xml:lang="zh-CN">支持内嵌歌词和 LRC 文件，可为界面、歌词和舞台选择字体，并通过 MPRIS 从桌面控制播放。</p>
+      </description>
+    </release>
     <release version="0.0.27" date="2026-12-28">
       <description>
         <p>Preview the playback time while dragging and seek on release. Wavora now explains where to put missing lyrics files and aligns collection scrollbars with panel edges.</p>

@@ -135,6 +135,7 @@ pub struct VfxManager {
     failure_seq: u64,
     state_revision: u64,
     gpu: Option<VfxGpuState>,
+    fonts: wavora_fonts::Resolved,
     lyric_raster: Option<AsyncLyricRasterizer>,
     last_lyric_keys: [Option<u64>; 3],
     lyric_cue_gen: u32,
@@ -186,6 +187,7 @@ impl VfxManager {
             failure_seq: 0,
             state_revision: 1,
             gpu: None,
+            fonts: wavora_fonts::Resolved::default(),
             lyric_raster: None,
             last_lyric_keys: [None; 3],
             lyric_cue_gen: 0,
@@ -193,6 +195,26 @@ impl VfxManager {
             pointer: VfxPointerTracker::default(),
             track_meta: None,
         }
+    }
+
+    /// A new mailbox isolates stale raster results even when cue keys are unchanged.
+    pub fn set_fonts(&mut self, fonts: &wavora_fonts::Resolved) {
+        fn source(face: Option<&wavora_fonts::Face>) -> Option<&wavora_fonts::Source> {
+            face.map(|f| &f.source)
+        }
+        if source(self.fonts.lyrics.as_ref()) == source(fonts.lyrics.as_ref())
+            && source(self.fonts.stage.as_ref()) == source(fonts.stage.as_ref())
+            && self.fonts.lyrics_percent == fonts.lyrics_percent
+        {
+            return;
+        }
+        self.fonts = fonts.clone();
+        self.lyric_raster = None;
+        self.last_lyric_keys = [None; 3];
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.invalidate_text();
+        }
+        self.bump_revision();
     }
 
     /// Configured XDG & dev VFX directory paths.
@@ -1204,9 +1226,9 @@ impl VfxManager {
                     .zip(cues)
                     .any(|(&hit, cue)| !hit && cue.is_some());
                 if need_any || self.lyric_raster.is_some() {
-                    let async_raster = self
-                        .lyric_raster
-                        .get_or_insert_with(AsyncLyricRasterizer::new);
+                    let async_raster = self.lyric_raster.get_or_insert_with(|| {
+                        AsyncLyricRasterizer::with_fonts(self.fonts.clone())
+                    });
                     async_raster.poll_ready();
                     let mut still_missing: Vec<&crate::vfx::abi::VfxLyricCue> =
                         Vec::with_capacity(3);
@@ -1242,7 +1264,7 @@ impl VfxManager {
             if !gpu.track_info_matches(Some(meta.key)) {
                 let async_raster = self
                     .lyric_raster
-                    .get_or_insert_with(AsyncLyricRasterizer::new);
+                    .get_or_insert_with(|| AsyncLyricRasterizer::with_fonts(self.fonts.clone()));
                 async_raster.poll_ready();
                 if let Some(raster) = async_raster.take_ready_track_info(meta.key) {
                     let _ = gpu.update_track_info_texture(
@@ -1574,4 +1596,26 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod typography_tests {
+    use super::*;
+
+    #[test]
+    fn typography_changes_invalidate_existing_cues_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manager = VfxManager::new(VfxPaths::isolated(dir.path()));
+        manager.last_lyric_keys = [Some(1), Some(2), None];
+        let revision = manager.state_revision();
+        let mut fonts = wavora_fonts::Resolved::default();
+        manager.set_fonts(&fonts);
+        assert_eq!(manager.state_revision(), revision);
+        fonts.lyrics_percent = 110;
+        manager.set_fonts(&fonts);
+        assert_eq!(manager.last_lyric_keys, [None; 3]);
+        assert_eq!(manager.state_revision(), revision + 1);
+        manager.set_fonts(&fonts);
+        assert_eq!(manager.state_revision(), revision + 1);
+    }
 }

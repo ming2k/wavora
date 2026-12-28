@@ -64,7 +64,6 @@ const STAGE_TIME_TO_TRANSPORT_GAP: f32 = space::SM;
 pub(super) const STAGE_PROGRESS_ONLY_HEIGHT: f32 =
     TIMELINE_HEIGHT + STAGE_TIMELINE_TO_TIME_GAP + STAGE_TIMELINE_TIME_ROW_H;
 const PLAYER_BUTTON_SIZE: f32 = control::SM;
-const SPEED_TRIGGER_WIDTH: f32 = 46.0;
 pub(super) const TIMELINE_HEIGHT: f32 = 16.0;
 pub(super) const STAGE_CONTROLS_HEIGHT: f32 = TIMELINE_HEIGHT
     + STAGE_TIMELINE_TO_TIME_GAP
@@ -1039,7 +1038,7 @@ pub(super) fn auxiliary_controls(
         used += playlist_button_width;
     }
 
-    let speed_width = SPEED_TRIGGER_WIDTH + space::XS;
+    let speed_width = PLAYER_BUTTON_SIZE + space::XS;
     let show_speed = show_aux_buttons && used + speed_width <= width;
 
     frame
@@ -1053,7 +1052,7 @@ pub(super) fn auxiliary_controls(
                 volume_control(app, frame, app_icons, language);
             }
             if show_speed {
-                playback_speed_button(app, frame);
+                playback_speed_button(app, frame, app_icons);
             }
             if show_aux_buttons {
                 let on_lyrics = app.lyrics_sheet_open();
@@ -1349,7 +1348,11 @@ pub(super) fn playback_speed_toast(
     );
 }
 
-pub(super) fn playback_speed_button(app: &mut App, frame: &mut Frame) -> Response {
+pub(super) fn playback_speed_button(
+    app: &mut App,
+    frame: &mut Frame,
+    app_icons: &Icons,
+) -> Response {
     const OVERLAY_WIDTH: f32 = 84.0;
     const ITEM_HEIGHT: f32 = 28.0;
 
@@ -1357,47 +1360,15 @@ pub(super) fn playback_speed_button(app: &mut App, frame: &mut Frame) -> Respons
     let language = app.language();
     let speed = app.playback_speed;
     let is_open = frame.place_is_open(SPEED_OVERLAY_ID);
-    let label = format!("{speed}");
-    let id = "##speed-control";
-    let motion = frame.motion(id);
-    // Keep the trigger neutral across all speeds (no accent highlight); the
-    // readout itself (`1.25×`) already communicates non-1× state.
-    let emphasis = if is_open { 1.0 } else { motion.hover_t };
-    let fg = p
-        .text_secondary
-        .lerp(p.text, emphasis)
-        .lerp(p.text_tertiary, motion.active_t * 0.35);
-    // Borderless tonal focus/hover style: suppress Optics' default accent focus
-    // ring border so pointer clicks and keyboard focus stay purely tonal.
-    let borderless_style = Style::default()
-        .with_accent(Color::TRANSPARENT)
-        .with_border_width(0.0)
-        .with_outline_color(Color::TRANSPARENT);
-
-    let (response, ()) = frame
-        .row()
-        .id_label(id, &label)
-        .width(SPEED_TRIGGER_WIDTH)
-        .height(PLAYER_BUTTON_SIZE)
-        .items_center()
-        .bg(Color::TRANSPARENT)
-        .style(borderless_style)
-        .show(|frame| {
-            kit::fill(frame);
-            frame
-                .text(&label)
-                .size(type_scale::CAPTION)
-                .weight(600.0)
-                .color(fg)
-                .show();
-            kit::fill(frame);
-        });
-    kit::track_tooltip(
-        id,
-        text(language, Key::PlaybackSpeed),
-        response.rect,
-        response.hovered,
-        response.clicked,
+    let label = format!("{} {speed}", text(language, Key::PlaybackSpeed));
+    let response = kit::icon_button(
+        frame,
+        "##speed-control",
+        &label,
+        app_icons.get(Glyph::Speed),
+        PLAYER_BUTTON_SIZE,
+        icon_size::MD,
+        player_toggle_tone(is_open || !speed.is_normal()),
     );
     if response.clicked {
         frame.place_toggle(SPEED_OVERLAY_ID);
@@ -1415,6 +1386,13 @@ pub(super) fn playback_speed_button(app: &mut App, frame: &mut Frame) -> Respons
 
     let mut chosen_speed: Option<PlaybackSpeed> = None;
     if frame.place_is_open(SPEED_OVERLAY_ID) {
+        // Borderless tonal focus/hover style: suppress Optics' default accent focus
+        // ring border so pointer clicks and keyboard focus stay purely tonal.
+        let borderless_style = Style::default()
+            .with_accent(Color::TRANSPARENT)
+            .with_border_width(0.0)
+            .with_outline_color(Color::TRANSPARENT);
+
         let item_width = OVERLAY_WIDTH - space::XS * 2.0;
         frame.place(
             SPEED_OVERLAY_ID,
@@ -1631,6 +1609,41 @@ mod tests {
             render(app, idle().push_key(optics_ui::key::LEFT, true, false));
             assert!(app.position_ms < advanced);
             assert_eq!(app.playback_state, wavora_domain::PlaybackState::Paused);
+        });
+    }
+
+    #[test]
+    fn timeline_back_and_forth_holds_do_not_reseek_during_playback() {
+        for_each_timeline(|app, render| {
+            app.playback_state = wavora_domain::PlaybackState::Playing;
+            app.duration_ms = 181_000;
+            let mut elapsed = 1_000;
+            render(app, &pointer(128.25, false, false, false));
+            let mut previews = Vec::new();
+            // One continuous press with long holds on both sides of the track.
+            for x in [128.25, 222.75, 125.5] {
+                render(app, &pointer(x, true, previews.is_empty(), false));
+                let preview = app.timeline_position_ms();
+                previews.push(preview);
+                for _ in 0..60 {
+                    elapsed += 32;
+                    app.position_ms = elapsed;
+                    app.seek_ratio = elapsed as f32 / app.duration_ms as f32;
+                    render(app, &pointer(x, true, false, false));
+                    assert_eq!(app.position_ms, elapsed);
+                    assert_eq!(app.timeline_position_ms(), preview);
+                }
+            }
+            assert!(previews[1] > previews[0] && previews[2] < previews[0]);
+            render(app, &pointer(125.5, false, false, true));
+            assert_eq!(app.position_ms, previews[2]);
+            for _ in 0..20 {
+                let next = app.position_ms + 32;
+                app.position_ms = next;
+                app.seek_ratio = next as f32 / app.duration_ms as f32;
+                render(app, &pointer(125.5, false, false, false));
+                assert_eq!(app.timeline_position_ms(), next);
+            }
         });
     }
 

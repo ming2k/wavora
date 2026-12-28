@@ -6,6 +6,8 @@ Amends: [ADR-0007](0007-presentation-follows-visible-change.md) for stage schedu
 and [ADR-0013](0013-unified-av-sync-and-zero-hitch-vfx-lyrics.md) for buffering
 and position reports.
 
+Extended by: [ADR-0019](0019-mpris.md) for desktop playback control.
+
 ## Decisions
 
 | Problem | Responsibility and decision | Limit or trade-off |

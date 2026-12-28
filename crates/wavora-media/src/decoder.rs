@@ -273,6 +273,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn flac_44100_seeks_resume_at_the_correct_sample_across_packet_boundaries() {
+        // The fixture has 1,200 blocks of 4,096 stereo frames. Block i contains
+        // (i, -i) as signed 16-bit PCM. No seek table, so both directions
+        // exercise the demuxer's packet search as well as our partial reads.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/seek-44100.flac");
+        let mut decoder = FileDecoder::open(&path).unwrap();
+        let format = decoder.format;
+        assert_eq!(
+            (
+                format.codec,
+                format.bits,
+                format.sample_rate,
+                format.channels
+            ),
+            ("FLAC", Some(16), 44_100, 2)
+        );
+        let mut pcm = Vec::new();
+        for second in [39, 106, 37, 37, 0] {
+            decoder.try_seek(Duration::from_secs(second)).unwrap();
+            let mut frame = second * 44_100;
+            for count in [1024, 2048, 8192] {
+                decoder.read_into(&mut pcm, count).unwrap();
+                assert_eq!(pcm.len(), count);
+                for &pair in pcm.as_chunks::<2>().0 {
+                    let marker = f32::from(i16::try_from(frame / 4096).unwrap()) / 32768.0;
+                    assert_eq!(pair, [marker, -marker], "seek {second}s, frame {frame}");
+                    frame += 1;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn decodes_opus_and_alac_including_last_partial_packet() {
         for (ext, codec) in [("opus", "Opus"), ("m4a", "ALAC")] {
             let path =

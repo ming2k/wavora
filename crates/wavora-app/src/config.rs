@@ -73,6 +73,7 @@ pub struct AppConfig {
     pub scan_policy: ScanPolicy,
     /// Light, dark, or follow the desktop.
     pub appearance: AppearancePreference,
+    pub typography: wavora_fonts::Typography,
 }
 
 impl Default for AppConfig {
@@ -93,6 +94,7 @@ impl Default for AppConfig {
             language: LanguagePreference::System,
             scan_policy: ScanPolicy::Startup,
             appearance: AppearancePreference::System,
+            typography: wavora_fonts::Typography::default(),
         }
     }
 }
@@ -100,6 +102,7 @@ impl Default for AppConfig {
 impl AppConfig {
     pub fn normalize(&mut self) {
         self.version = CONFIG_VERSION;
+        self.typography.normalize();
         self.volume = self.volume.clamp(0.0, 1.0);
         self.audio_effects = self.audio_effects.normalized();
         self.av_sync_offset_ms = self
@@ -218,6 +221,11 @@ impl PersistenceStore {
     #[must_use]
     pub fn cache_dir(&self) -> &Path {
         &self.cache_dir
+    }
+
+    #[must_use]
+    pub fn fonts_dir(&self) -> PathBuf {
+        self.data_dir.join("fonts")
     }
 
     #[must_use]
@@ -412,6 +420,31 @@ mod tests {
                 .unwrap()
                 .get("playlist_display")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn typography_defaults_and_persists_independent_roles() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PersistenceStore::in_dir(dir.path());
+        fs::write(
+            store.config_path(),
+            br#"{"typography":{"interface_percent":999}}"#,
+        )
+        .unwrap();
+        let (mut config, recovery) = store.load_resilient().unwrap();
+        assert!(recovery.is_none());
+        assert_eq!(config.typography.interface_percent, 110);
+        assert_eq!(config.typography.lyrics, wavora_fonts::Source::Interface);
+        config.typography.lyrics = wavora_fonts::Source::Installed("Test-Regular".into());
+        config.typography.stage = wavora_fonts::Source::Imported {
+            digest: "0".repeat(64),
+            index: 3,
+        };
+        store.save(&config).unwrap();
+        assert_eq!(
+            store.load_resilient().unwrap().0.typography,
+            config.typography
         );
     }
 

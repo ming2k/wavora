@@ -33,9 +33,7 @@ pub use library::{
     acoustic_fingerprints_match, is_supported_audio, mime_type_for_extension,
     mime_types_for_extension,
 };
-pub use lyrics::{
-    LoadedLyrics, LyricsLoadError, has_sidecar_lyrics, load_sidecar_lyrics, lyric_sidecar_paths,
-};
+pub use lyrics::{LoadedLyrics, LyricsFormat, LyricsOrigin, load_lyrics, lyric_sidecar_paths};
 pub use scan::{ScanRoot, ScanScope};
 pub use stretcher::{MAX_SPEED, MIN_SPEED, TimeStretcher};
 pub use uri::{file_uri_to_path, path_to_file_uri};

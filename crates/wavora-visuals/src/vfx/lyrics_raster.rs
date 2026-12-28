@@ -2,7 +2,7 @@
 //!
 //! Renders a [`VfxLyricCue`] (main line + optional translation) onto a fixed
 //! offscreen RGBA8 canvas using `cosmic-text` (full Unicode, CJK, and `BiDi`
-//! shaping via system fonts). Each pixel encodes:
+//! shaping via the resolved Wavora families and system fallback). Each pixel encodes:
 //! - `A`: crisp anti-aliased glyph coverage (`0..=255`)
 //! - `R`: premultiplied normalized syllable start time (`0..=255`)
 //! - `G`: premultiplied normalized syllable end time (`0..=255`)
@@ -49,8 +49,46 @@ pub struct RasterizedTrackInfo {
     pub rgba: Vec<u8>,
 }
 
-/// Reusable system-font text rasterizer (initialized lazily on first lyric cue).
+// Alias the exact face, including its collection index. Family names can
+// collide with installed copies or other members of a user collection.
+fn register(
+    system: &mut FontSystem,
+    face: Option<&wavora_fonts::Face>,
+    alias: &'static str,
+) -> Family<'static> {
+    let Some(face) = face else {
+        return Family::SansSerif;
+    };
+    let db = system.db_mut();
+    let ids = db.load_font_source(cosmic_text::fontdb::Source::Binary(face.data.clone()));
+    let mut found = false;
+    for id in ids {
+        if let Some(mut info) = db.face(id).cloned()
+            && info.index == face.index
+        {
+            info.families = vec![(
+                alias.into(),
+                cosmic_text::fontdb::Language::English_UnitedStates,
+            )];
+            info.style = cosmic_text::fontdb::Style::Normal;
+            db.push_face_info(info);
+            found = true;
+        }
+        db.remove_face(id);
+    }
+    if found {
+        Family::Name(alias)
+    } else {
+        Family::SansSerif
+    }
+}
+
+/// Reusable text rasterizer (initialized lazily on first lyric cue).
 pub struct VfxLyricRasterizer {
+    lyric_family: Family<'static>,
+    stage_sans: Option<Family<'static>>,
+    stage_family: Family<'static>,
+    scale: f32,
     font_system: FontSystem,
     swash_cache: SwashCache,
 }
@@ -62,11 +100,41 @@ impl Default for VfxLyricRasterizer {
 }
 
 impl VfxLyricRasterizer {
-    /// Creates a rasterizer backed by the host's installed system fonts.
+    /// Creates a rasterizer with the offline defaults.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_fonts(&wavora_fonts::Resolved::default())
+    }
+
+    fn with_fonts(fonts: &wavora_fonts::Resolved) -> Self {
+        let mut font_system = FontSystem::new();
+        let lyric_family = register(&mut font_system, fonts.lyrics.as_ref(), "Wavora Lyrics");
+        let stage_family = register(&mut font_system, fonts.stage.as_ref(), "Wavora Stage");
+        let stage_sans = fonts
+            .stage
+            .as_ref()
+            .filter(|face| face.source == wavora_fonts::Source::Display)
+            .map(|_| {
+                if fonts
+                    .lyrics
+                    .as_ref()
+                    .is_some_and(|face| face.source == wavora_fonts::Source::Bundled)
+                {
+                    lyric_family
+                } else {
+                    register(
+                        &mut font_system,
+                        Some(&wavora_fonts::Face::bundled()),
+                        "Wavora Sans",
+                    )
+                }
+            });
         Self {
-            font_system: FontSystem::new(),
+            stage_sans,
+            font_system,
+            lyric_family,
+            stage_family,
+            scale: f32::from(fonts.lyrics_percent) / 100.,
             swash_cache: SwashCache::new(),
         }
     }
@@ -83,13 +151,13 @@ impl VfxLyricRasterizer {
             .translation
             .as_deref()
             .is_some_and(|t| !t.trim().is_empty());
-        let main_font_size = if has_translation { 104.0 } else { 124.0 };
+        let main_font_size = if has_translation { 104.0 } else { 124.0 } * self.scale;
         let main_line_height = main_font_size * 1.24;
         let pad_x = 80.0_f32;
         let text_width = (width as f32) - pad_x * 2.0;
 
         let role_u8 = norm_to_u8(cue.role);
-        let base_attrs = Attrs::new().family(Family::SansSerif).weight(Weight::BOLD);
+        let base_attrs = Attrs::new().family(self.lyric_family).weight(Weight::BOLD);
 
         let mut main_buf = Buffer::new(
             &mut self.font_system,
@@ -129,10 +197,10 @@ impl VfxLyricRasterizer {
         let mut trans_buf = if let Some(trans) =
             cue.translation.as_deref().filter(|t| !t.trim().is_empty())
         {
-            let trans_size = 60.0_f32;
+            let trans_size = 60.0_f32 * self.scale;
             let trans_lh = trans_size * 1.25;
             let trans_attrs = Attrs::new()
-                .family(Family::SansSerif)
+                .family(self.lyric_family)
                 .weight(Weight::MEDIUM)
                 .color(Color::rgba(0, 255, 128, 255));
             let mut buf = Buffer::new(&mut self.font_system, Metrics::new(trans_size, trans_lh));
@@ -203,6 +271,11 @@ impl VfxLyricRasterizer {
         let height = TRACK_INFO_TEX_HEIGHT;
         let mut rgba = vec![0_u8; (width * height * 4) as usize];
 
+        let family = |value: &str| {
+            self.stage_sans
+                .filter(|_| wavora_fonts::display_needs_sans(value))
+                .unwrap_or(self.stage_family)
+        };
         let title = meta.title.trim();
         let artist = meta.artist.trim();
         let album = meta
@@ -233,7 +306,7 @@ impl VfxLyricRasterizer {
             None
         } else {
             let attrs = Attrs::new()
-                .family(Family::SansSerif)
+                .family(family(title))
                 .weight(Weight::BOLD)
                 .color(title_color);
             let mut buf = Buffer::new(&mut self.font_system, Metrics::new(title_size, title_lh));
@@ -256,7 +329,7 @@ impl VfxLyricRasterizer {
             None
         } else {
             let attrs = Attrs::new()
-                .family(Family::SansSerif)
+                .family(family(artist))
                 .weight(Weight::SEMIBOLD)
                 .color(artist_color);
             let mut buf = Buffer::new(&mut self.font_system, Metrics::new(artist_size, artist_lh));
@@ -277,7 +350,7 @@ impl VfxLyricRasterizer {
         let album_color = Color::rgba(0, 0, 255, 255);
         let mut album_buf = album.map(|album_str| {
             let attrs = Attrs::new()
-                .family(Family::SansSerif)
+                .family(family(album_str))
                 .weight(Weight::MEDIUM)
                 .color(album_color);
             let mut buf = Buffer::new(&mut self.font_system, Metrics::new(album_size, album_lh));
@@ -462,13 +535,17 @@ impl AsyncLyricRasterizer {
     /// Spawns a dedicated background thread for off-thread text rasterization.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_fonts(wavora_fonts::Resolved::default())
+    }
+
+    pub(super) fn with_fonts(fonts: wavora_fonts::Resolved) -> Self {
         let mailbox = Arc::new((Mutex::new(RasterMailbox::default()), Condvar::new()));
         let worker_mailbox = Arc::clone(&mailbox);
         let (done_tx, done_rx) = mpsc::channel::<RasterDone>();
         let worker = thread::Builder::new()
             .name("wavora-lyric-raster".to_owned())
             .spawn(move || {
-                let mut rasterizer = VfxLyricRasterizer::new();
+                let mut rasterizer = VfxLyricRasterizer::with_fonts(&fonts);
                 let (lock, cvar) = &*worker_mailbox;
                 loop {
                     enum Job {
@@ -700,5 +777,26 @@ impl Drop for AsyncLyricRasterizer {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod typography_tests {
+    use super::*;
+    #[test]
+    fn typography_aliases_resolve_to_distinct_faces() {
+        let raster = VfxLyricRasterizer::new();
+        assert_eq!(raster.lyric_family, Family::Name("Wavora Lyrics"));
+        assert_eq!(raster.stage_sans, Some(raster.lyric_family));
+        assert_eq!(raster.stage_family, Family::Name("Wavora Stage"));
+        let db = raster.font_system.db();
+        let query = |family| {
+            db.query(&cosmic_text::fontdb::Query {
+                families: &[family],
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        assert_ne!(query(raster.lyric_family), query(raster.stage_family));
     }
 }

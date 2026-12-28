@@ -259,6 +259,8 @@ pub fn run() -> Result<(), UiError> {
         let _ = Application::post(|| {});
     };
     app.set_wakeup_callback(wake_ui);
+    #[cfg(target_os = "linux")]
+    let mpris = crate::mpris::Session::start(&app, wake_ui);
     if let Some(view) = requested_view {
         app.view = view;
     }
@@ -354,7 +356,7 @@ pub fn run() -> Result<(), UiError> {
     let log_presents = std::env::var_os("WAVORA_LOG_PRESENTS").is_some_and(|v| v != "0");
     let mut present_log = log_presents.then(PresentLog::new);
 
-    let mut search_buf = crate::ui::SearchBuffers::new(&app.search);
+    let mut search_buf = crate::ui::WindowUi::new(&app.search);
     let mut playlist_dialog = crate::ui::PlaylistDialog::default();
 
     let mut gestures = crate::ui::window_chrome::Gestures::default();
@@ -366,7 +368,6 @@ pub fn run() -> Result<(), UiError> {
         .on_start(move |host: StartHost| {
             let mut ui = host.ui();
             start_icons.set(Icons::register(&mut ui));
-            crate::ui::fonts::register_stage_fonts(&mut ui);
             *start_device.borrow_mut() = Some(host.optics_gfx_device());
             true
         })
@@ -374,8 +375,7 @@ pub fn run() -> Result<(), UiError> {
             let mut ui = host.ui();
             stop_icons.get().unregister(&mut ui);
             stop_icons.set(Icons::EMPTY);
-            crate::ui::fonts::reset_stage_fonts();
-            stop_audio.stop();
+            let _ = stop_audio.stop();
             stop_artwork.borrow_mut().release();
             stop_playlist_artwork.borrow_mut().release();
             stop_queue_artwork.borrow_mut().release();
@@ -493,6 +493,12 @@ pub fn run() -> Result<(), UiError> {
                 }
             }
             app.tick();
+            #[cfg(target_os = "linux")]
+            let remote_input = mpris
+                .as_ref()
+                .is_some_and(|session| session.dispatch(&mut app));
+            #[cfg(not(target_os = "linux"))]
+            let remote_input = false;
             frame.set_language(Some(app.language.bcp47()));
             crate::ui::style::set_system_prefers_dark(Application::prefers_dark());
             let is_lyrics_settled = app.lyrics_sheet_settled_open();
@@ -628,6 +634,10 @@ pub fn run() -> Result<(), UiError> {
             if let Some(path) = app.take_path_clipboard_request() {
                 frame.copy(&path);
             }
+            #[cfg(target_os = "linux")]
+            if let Some(session) = &mpris {
+                session.publish(&app);
+            }
             let ui_animating = crate::ui::take_ui_animations_pending();
             let ui_frame_dirty = crate::ui::take_ui_frame_dirty();
             let streaming = app.animation_pending() || frame.anim_pending() || ui_animating;
@@ -636,7 +646,7 @@ pub fn run() -> Result<(), UiError> {
             }
             let decision = app.presentation_decision(
                 streaming,
-                window_changed || artwork_changed || ui_animating || ui_frame_dirty,
+                window_changed || artwork_changed || ui_animating || ui_frame_dirty || remote_input,
             );
             match decision {
                 PresentationDecision::Present => {

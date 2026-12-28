@@ -19,6 +19,7 @@ The project ID is `com.hihusky.wavora`.
 | `config.json` | `$XDG_CONFIG_HOME/wavora/` | User preferences |
 | `library.sqlite3` | `$XDG_DATA_HOME/wavora/` | Music catalog, playlists, favorites, playback state |
 | `playlist-covers/<playlist-id>.png` | `$XDG_DATA_HOME/wavora/` | Custom playlist covers, stored separately from the catalog |
+| `fonts/<digest>` | `$XDG_DATA_HOME/wavora/` | Imported font files named by BLAKE3 digest |
 | `artwork/<ab>/<hash>.jpg` | `$XDG_CACHE_HOME/wavora/` | Regenerable content-addressed thumbnails up to 384px per side |
 
 Favorites, playlists, and the most-recently-played track live in the
@@ -40,11 +41,31 @@ history, and session recovery are keyed on durable track identities.
 | `language` | `enum` | `system` | `system` \| `english` \| `simplified-chinese` |
 | `scan_policy` | `enum` | `startup` | `startup` or `manual` |
 | `appearance` | `enum` | `system` | `system`, `light` or `dark` |
+| `typography` | `object` | Bundled interface, inherited lyrics, display stage | Font sources and independent interface and lyric scales (below) |
 | `playback_speed` | `enum` | `normal` | `half`, `three-quarters`, `normal`, `one-and-quarter`, `one-and-half`, `double` |
 | `time_stretch_mode` | `enum` | `music` | `music` (phase vocoder) \| `speech` (WSOLA) \| `tape` (varispeed) |
 | `audio_effects` | `object` | Bypassed flat EQ | Master enable switch, 15-band equalizer (`preset`, `preamp_db`, `bands_db`), `stereo_width` (`0.0`–`2.0`), and soft-knee `limiter` |
 | `av_sync_offset_ms` | `i32` | `0` | Manual A/V & lyric sync calibration offset in milliseconds (`-400`–`600`) |
 | `vfx` | `object` | Built-in shader | `active_pack_id`, `render_scale`, `smoothing`, `spectrum_tilt`, `spectrum_spatial_smooth`, `onset_sensitivity`, and per-pack `pack_params` (including built-in `__builtin__` tuning) |
+
+The `typography` object defaults to the following values.
+
+```json
+{
+  "interface": "bundled",
+  "lyrics": "interface",
+  "stage": "display",
+  "interface_percent": 100,
+  "lyrics_percent": 100
+}
+```
+
+Each role accepts `"bundled"` (Noto Sans SC), `"display"` (Cormorant Garamond),
+`"system"`, `{"installed":"PostScriptName"}` or
+`{"imported":{"digest":"<64 lowercase hex digits>","index":0}}`.
+Lyrics and stage can inherit `"interface"`. Interface scale is clamped to
+90–110% and lyric scale to 80–120%. Missing fonts fall back to Noto Sans SC
+while retaining the saved choice. See [ADR-0018](../adr/0018-typography.md).
 
 When `scan_policy` is `manual`, Wavora skips the automatic startup scan of
 saved folders and loose tracks. Folder watches, explicitly supplied paths and
@@ -61,7 +82,7 @@ Catalog compatibility is checked separately. Wavora initializes a new
 database at schema v2 and rejects other nonzero versions, including v1.
 Keep the original database and use a compatible release to access it.
 For a backup, close Wavora and copy the whole data directory, including
-`playlist-covers/`. Playlist exports omit local descriptions and images.
+`playlist-covers/` and `fonts/`. Playlist exports omit local descriptions and images.
 
 If `config.json` is corrupted, Wavora renames it to `config.json.invalid` (or
 `config.json.invalid.<N>`) and starts with default preferences. This prevents

@@ -566,11 +566,11 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/lyrics/Coastline.flac");
         let uri =
             wavora_media::path_to_file_uri(&audio_path.canonicalize().expect("playable demo file"));
-        let loaded = wavora_media::load_sidecar_lyrics(&uri)
+        let loaded = wavora_media::load_lyrics(&uri, |_| Ok(()))
             .expect("load lyrics")
             .expect("lyrics document exists");
 
-        let doc = loaded.document;
+        let doc = loaded.content.timeline().unwrap();
         assert_eq!(doc.cues.len(), 8);
 
         assert_eq!(

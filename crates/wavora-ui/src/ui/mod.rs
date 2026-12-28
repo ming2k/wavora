@@ -312,16 +312,18 @@ pub struct StageHost<'a> {
     pub input: &'a optics_ui::Input,
 }
 
-/// Album searches stay independent of the shared Songs/Favorites filter.
-pub struct SearchBuffers {
+/// Persistent buffers and font handles owned by one window.
+pub struct WindowUi {
+    fonts: fonts::WindowFonts,
     pub(crate) tracks: TextBuf,
     pub(crate) albums: TextBuf,
 }
 
-impl SearchBuffers {
+impl WindowUi {
     #[must_use]
     pub fn new(track_query: &str) -> Self {
         Self {
+            fonts: fonts::WindowFonts::default(),
             tracks: TextBuf::new(256, track_query),
             albums: TextBuf::new(256, ""),
         }
@@ -339,9 +341,15 @@ pub fn build(
     window: optics_window::WindowState,
     galleries: Galleries<'_>,
     stage_host: Option<StageHost<'_>>,
-    search_buf: &mut SearchBuffers,
+    search_buf: &mut WindowUi,
     playlist_dialog: &mut PlaylistDialog,
 ) -> Option<WindowAction> {
+    search_buf.fonts.sync(app);
+    let _fonts = search_buf
+        .fonts
+        .registry
+        .enter(frame, &search_buf.fonts.resolved);
+    frame.set_text_scale(f32::from(app.typography().interface_percent) / 100.);
     let vfx_accent = stage_host
         .as_ref()
         .and_then(|host| host.renderer.vfx().active_accent());
@@ -381,6 +389,11 @@ pub fn build(
     let controls = window_chrome::cluster(window, width);
 
     let mut stage_host = stage_host;
+    if let Some(host) = stage_host.as_mut() {
+        host.renderer
+            .vfx_mut()
+            .set_fonts(&search_buf.fonts.resolved);
+    }
     if let Some(host) = stage_host.as_mut() {
         if !host.renderer.vfx().has_active_overlay() {
             // Free 100% of offscreen post-process resources when overlay is off.
@@ -482,6 +495,12 @@ pub fn build(
             .map_or_else(wavora_visuals::vfx::ResolvedPresentation::default, |host| {
                 host.renderer.vfx().resolved_presentation()
             });
+        // Custom GPU lyrics require a timeline. Keep untimed text readable.
+        if app.plain_lyrics().is_some()
+            && presentation.lyrics.style == wavora_visuals::vfx::LyricsStyle::Custom
+        {
+            presentation.lyrics.style = wavora_visuals::vfx::LyricsStyle::Scroll;
+        }
         // A live shader can be much darker than the shell. Use light glyphs
         // with a dark contour over it, retaining the theme for the bare sheet.
         let stage_palette = palette.over_vfx();
@@ -591,6 +610,7 @@ pub fn build(
                             optics_ui::sys::optics_ui_text_scale(frame.as_raw().cast_const())
                         };
                         compositor.capture(
+                            &search_buf.fonts.resolved,
                             device,
                             host.input,
                             width,

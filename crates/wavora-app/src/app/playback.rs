@@ -2,8 +2,137 @@
 //! the audio worker event stream.
 
 use super::*;
+use wavora_domain::SkipDirection;
+
+/// An immutable sample of the transport clock, independent of lyric offsets
+/// and uncommitted pointer previews.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TransportClock {
+    position_ms: u64,
+    position_synced_at: Instant,
+    duration_ms: u64,
+    playback_state: PlaybackState,
+    playback_speed: PlaybackSpeed,
+}
+
+impl TransportClock {
+    /// Display-rate interpolated raw transport playhead in milliseconds (before
+    /// applying user `av_sync_offset_ms`). Used internally for hardware clock
+    /// re-anchoring and jitter absorption.
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    pub fn position_ms(&self) -> u64 {
+        if self.playback_state != PlaybackState::Playing {
+            return self.position_ms;
+        }
+        let elapsed_secs = Instant::now()
+            .saturating_duration_since(self.position_synced_at)
+            .as_secs_f64();
+        let scaled_ms = (elapsed_secs * 1000.0 * f64::from(self.playback_speed.as_f32())).round();
+        let extra_ms = (scaled_ms.max(0.0) as u64).min(App::MAX_SMOOTH_EXTRAPOLATION_MS);
+        let extrapolated = self.position_ms.saturating_add(extra_ms);
+        if self.duration_ms > 0 {
+            extrapolated.min(self.duration_ms)
+        } else {
+            extrapolated
+        }
+    }
+}
 
 impl App {
+    /// Bound extrapolation between output polls if the audio pipeline stalls.
+    pub(super) const MAX_SMOOTH_EXTRAPOLATION_MS: u64 = 250;
+
+    #[must_use]
+    pub fn transport_clock(&self) -> TransportClock {
+        TransportClock {
+            position_ms: self.position_ms,
+            position_synced_at: self.position_synced_at,
+            duration_ms: self.duration_ms,
+            playback_state: self.playback_state,
+            playback_speed: self.playback_speed,
+        }
+    }
+
+    pub(crate) fn raw_smooth_position_ms(&self) -> u64 {
+        self.transport_clock().position_ms()
+    }
+
+    /// Selection and timeline generations. A seek changes only the latter.
+    #[must_use]
+    pub const fn transport_epochs(&self) -> (u64, u64) {
+        (self.load_epoch, self.position_epoch)
+    }
+
+    #[must_use]
+    pub fn can_seek(&self) -> bool {
+        self.loaded_uri.is_some() && self.duration_ms > 0 && self.current_track().is_some()
+    }
+
+    #[must_use]
+    pub fn can_skip(&self, direction: SkipDirection) -> bool {
+        self.playback_queue.can_skip(self.playback_mode, direction)
+    }
+
+    /// Preserve transport state on explicit queue navigation. An inactive
+    /// selection loads lazily on Play, so browsing cannot start audio or
+    /// record a play in history.
+    pub fn skip_track(&mut self, direction: SkipDirection) {
+        let Some(id) = self.select_adjacent(direction) else {
+            return;
+        };
+        if self.playback_state.is_active() {
+            self.play_track(id);
+        } else if let Some(&index) = self.track_index.get(&id) {
+            let state = self.playback_state;
+            self.stop_playback();
+            self.playback_state = state;
+            self.current_index = Some(index);
+            self.duration_ms = self.tracks[index].duration_ms;
+            self.request_playback_io(false);
+        }
+    }
+
+    fn select_adjacent(&mut self, direction: SkipDirection) -> Option<TrackId> {
+        let id = match direction {
+            SkipDirection::Next => self.playback_queue.next(self.playback_mode),
+            SkipDirection::Previous => self.playback_queue.previous(self.playback_mode),
+        }?;
+        self.derived.invalidate_queue();
+        Some(id)
+    }
+
+    pub fn stop_playback(&mut self) {
+        self.load_epoch = self.audio.stop();
+        self.position_epoch = self.load_epoch;
+        self.loaded_uri = None;
+        self.continuation = None;
+        self.diagnostics = None;
+        self.audio_features = AudioFeatures::default();
+        self.timeline_drag = TimelineDrag::Cancelled;
+        self.playback_state = PlaybackState::Stopped;
+        self.position_ms = 0;
+        self.position_synced_at = Instant::now();
+        self.seek_ratio = 0.0;
+        self.transport_changed = true;
+    }
+
+    pub fn play(&mut self) {
+        if !self.playback_state.is_active() {
+            self.resume_or_play_recent();
+        }
+    }
+
+    pub fn pause(&self) {
+        if self.playback_state.is_active() {
+            self.audio.pause();
+        }
+    }
+
     #[must_use]
     pub fn playback_diagnostics(&self) -> Option<&wavora_media::PlaybackDiagnostics> {
         self.diagnostics.as_ref()
@@ -51,12 +180,13 @@ impl App {
                 };
             }
             AudioEvent::State { epoch, state } => {
-                if epoch < self.load_epoch {
+                // A queue selection can be parked paused without a pipeline.
+                // Its teardown acknowledgement belongs to the discarded audio.
+                if self.loaded_uri.is_none() || epoch < self.load_epoch {
                     return;
                 }
                 if state == PlaybackState::Playing
                     && self.playback_state == PlaybackState::Buffering
-                    && self.loaded_uri.is_some()
                 {
                     self.request_playback_io(true);
                 }
@@ -85,7 +215,7 @@ impl App {
                 } else {
                     // A queue edit raced PCM already downstream. Discard it
                     // and resolve the edited successor through normal EOS.
-                    self.audio.stop();
+                    let _ = self.audio.stop();
                     self.advance_after_end();
                 }
             }
@@ -364,15 +494,14 @@ impl App {
             return;
         }
         if self.playback_state.is_active() {
-            self.audio.pause();
+            self.pause();
         } else {
             self.audio.play();
         }
     }
 
     pub fn next(&mut self) {
-        if let Some(track_id) = self.playback_queue.next(self.playback_mode) {
-            self.derived.invalidate_queue();
+        if let Some(track_id) = self.select_adjacent(SkipDirection::Next) {
             self.play_track(track_id);
         }
     }
@@ -382,8 +511,7 @@ impl App {
             self.seek_to_ms(0);
             return;
         }
-        if let Some(track_id) = self.playback_queue.previous(self.playback_mode) {
-            self.derived.invalidate_queue();
+        if let Some(track_id) = self.select_adjacent(SkipDirection::Previous) {
             self.play_track(track_id);
         } else {
             self.seek_to_ms(0);
@@ -395,16 +523,11 @@ impl App {
             self.derived.invalidate_queue();
             self.play_track(track_id);
         } else {
-            self.playback_state = PlaybackState::Stopped;
+            // Retire the finished epoch before late output samples arrive.
+            // Natural completion keeps the playhead at the end until replay.
+            self.stop_playback();
             self.position_ms = self.duration_ms;
             self.seek_ratio = 1.0;
-            self.transport_changed = true;
-            // Release the finished pipeline. A later seek must not reactivate
-            // a track after the queue has already accepted its terminal EOS.
-            self.audio.stop();
-            self.continuation = None;
-            self.timeline_drag = TimelineDrag::Cancelled;
-            self.loaded_uri = None;
         }
     }
 

@@ -1330,6 +1330,32 @@ mod watcher_event_tests {
     }
 
     #[test]
+    fn embedded_lyrics_load_through_playback_worker_without_sidecar_or_history() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let path = sandbox.path().join("song.flac");
+        let bytes = include_bytes!("../../../wavora-media/tests/fixtures/lyric.flac");
+        std::fs::write(&path, bytes).unwrap();
+        let mut app = test_app(sandbox.path());
+        app.insert_track(scanned_track(path.to_str().unwrap(), "Song", 1).track);
+        app.current_index = Some(0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.playback_io.wake_with(move || {
+            let _ = tx.send(());
+        });
+        app.open_lyrics_sheet();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        app.poll_playback_io();
+        assert!(
+            matches!(app.lyrics_origin(), Some(wavora_media::LyricsOrigin::Embedded { audio, .. }) if audio == &path)
+        );
+        assert!(app.lyrics_path().is_none());
+        assert_eq!(app.active_lyric_cues_at(10), [0]);
+        assert_eq!(app.lyrics_text().unwrap().lines().next(), Some("海风"));
+        assert_eq!(app.recent.len(), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
     fn opening_lyrics_distinguishes_missing_invalid_and_new_sidecars() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = test_app(dir.path());
@@ -1359,6 +1385,18 @@ mod watcher_event_tests {
         assert!(app.toast.is_none());
         assert_eq!(app.lyrics_path(), Some(sidecar.as_path()));
         assert_eq!(app.lyrics().unwrap().cues[0].texts[0].text, "Found");
+        assert_eq!(app.lyrics_text().as_deref(), Some("Found"));
+        std::fs::write(&sidecar, minimal_ttml("Updated")).unwrap();
+        app.refresh_current_lyrics();
+        assert_eq!(app.lyrics_text().as_deref(), Some("Found"));
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        app.poll_playback_io();
+        assert_eq!(app.lyrics_text().as_deref(), Some("Updated"));
+        std::fs::remove_file(&sidecar).unwrap();
+        app.refresh_current_lyrics();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        app.poll_playback_io();
+        assert!(app.lyrics_text().is_none());
         assert_eq!(app.recent.len(), 0, "lyrics refresh must not record a play");
     }
 
@@ -1485,5 +1523,6 @@ mod watcher_event_tests {
         let loaded = app.lyrics().expect("latest lyrics loaded");
         assert_eq!(loaded.cues.len(), 1);
         assert_eq!(loaded.cues[0].texts[0].text, "Second lyrics");
+        assert_eq!(app.lyrics_text().as_deref(), Some("Second lyrics"));
     }
 }

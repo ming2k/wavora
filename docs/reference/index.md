@@ -9,8 +9,8 @@ interfaces, stored data, and runtime behavior.
 - [Non-Functional Reference](nonfunctional.md) lists the constants,
   guards, and acceptance criteria behind performance, reliability,
   security, portability, and maintainability requirements.
-- [Lyrics Format](lyrics-format.md) specifies the W3C TTML (`.ttml`) synchronized
-  local-lyrics sidecar format.
+- [Lyrics Format](lyrics-format.md) describes embedded tags, TTML and LRC
+  sidecars, candidate selection and timing.
 - [Track Identity Reference](track-identity.md) lists track reconciliation,
   persistence, duplicate, and playback rules.
 - [UI Design Reference](ui-design.md) lists semantic surface roles, Z-axis

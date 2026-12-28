@@ -73,8 +73,8 @@ floating **Track Info** popover.)
 
 ## 4. Try Synchronized Lyrics
 
-Place a W3C TTML sidecar next to an audio file (for example
-`Song.flac.ttml` or `Song.ttml` beside `Song.flac`) and open the **Lyrics**
+Open a song with [embedded lyrics](../reference/lyrics-format.md) or place
+`Song.flac.ttml` or `Song.lrc` beside `Song.flac`. Open the **Lyrics**
 view (or run `wavora --lyrics`). From the repository root, try the instrumental demo with
 timed English and Chinese captions.
 

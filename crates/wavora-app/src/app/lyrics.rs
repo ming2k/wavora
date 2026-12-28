@@ -1,16 +1,79 @@
-//! Sidecar lyrics: loading, active-cue resolution and offset adjustment.
+//! Lyrics: loading, active-cue resolution and offset adjustment.
 use super::*;
+use std::sync::Arc;
+use wavora_media::LyricsOrigin;
+
+/// Keep the source and its bounded metadata projection in one generation.
+pub(super) struct CurrentLyrics {
+    pub(super) track: Option<TrackId>,
+    content: LyricsContent,
+    origin: Option<LyricsOrigin>,
+    text: Option<Arc<str>>,
+}
+
+impl CurrentLyrics {
+    pub(super) fn new(
+        track: Option<TrackId>,
+        content: LyricsContent,
+        origin: Option<LyricsOrigin>,
+    ) -> Self {
+        // Metadata is retransmitted in full, including on unrelated tag edits.
+        const MAX_METADATA_BYTES: usize = 256 * 1024;
+        let text = content
+            .plain_text(MAX_METADATA_BYTES)
+            .filter(|text| !text.contains('\0'))
+            .map(|text| Arc::from(text.as_ref()));
+        Self {
+            track,
+            content,
+            origin,
+            text,
+        }
+    }
+}
 
 impl App {
     #[must_use]
     pub fn lyrics(&self) -> Option<&LyricsDocument> {
-        self.lyrics.as_ref()
+        self.lyrics.as_ref()?.content.timeline()
+    }
+
+    #[must_use]
+    pub fn plain_lyrics(&self) -> Option<&str> {
+        match &self.lyrics.as_ref()?.content {
+            LyricsContent::Plain(text) => Some(text),
+            LyricsContent::Timed(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn lyrics_origin(&self) -> Option<&wavora_media::LyricsOrigin> {
+        self.lyrics.as_ref()?.origin.as_ref()
+    }
+
+    /// Text-only metadata for both timed and untimed lyrics.
+    #[must_use]
+    pub fn lyrics_text(&self) -> Option<Arc<str>> {
+        let lyrics = self.lyrics.as_ref()?;
+        if lyrics.track != Some(self.current_track()?.id) {
+            return None;
+        }
+        lyrics.text.clone()
     }
 
     pub fn set_lyrics(&mut self, document: Option<LyricsDocument>) {
+        self.set_lyrics_content(document.map(|doc| LyricsContent::Timed(Box::new(doc))));
+    }
+
+    pub fn set_lyrics_content(&mut self, document: Option<LyricsContent>) {
         self.playback_io.invalidate_lyrics();
-        self.lyrics = document;
-        self.lyrics_path = None;
+        let track = self.current_track().map(|t| t.id);
+        self.replace_lyrics(document.map(|content| CurrentLyrics::new(track, content, None)));
+    }
+
+    pub(super) fn replace_lyrics(&mut self, lyrics: Option<CurrentLyrics>) {
+        self.lyrics = lyrics;
+        self.transport_changed = true;
         self.lyrics_scroll_current = 0.0;
         self.lyrics_scroll_target = 0.0;
         self.reset_lyrics_scroll_anchor();
@@ -18,12 +81,11 @@ impl App {
 
     #[must_use]
     pub fn lyrics_path(&self) -> Option<&Path> {
-        self.lyrics_path.as_deref()
+        match self.lyrics_origin()? {
+            wavora_media::LyricsOrigin::Sidecar(path) => Some(path),
+            wavora_media::LyricsOrigin::Embedded { .. } => None,
+        }
     }
-
-    /// Maximum forward extrapolation (in ms) between `GStreamer` position polls.
-    /// Keeps lyric animations silky at 60–144 fps without drifting if audio stalls.
-    const MAX_SMOOTH_EXTRAPOLATION_MS: u64 = 250;
 
     /// Crisp fade-in attack window (in ms) for lyric cue emphasis so perceptual
     /// brightness inflection lands right on the first vocal syllable (ADR-0014 `INV-SYNC-05`).
@@ -35,32 +97,6 @@ impl App {
     /// Eye-Voice Span anticipatory scroll lead-in (in ms) before the next cue
     /// starts, applied uniformly to both contiguous and gapped cues (ADR-0014 `INV-SYNC-05`).
     const ANTICIPATION_MS: u64 = 220;
-
-    /// Display-rate interpolated raw transport playhead in milliseconds (before
-    /// applying user `av_sync_offset_ms`). Used internally for hardware clock
-    /// re-anchoring and jitter absorption.
-    #[must_use]
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )]
-    pub(crate) fn raw_smooth_position_ms(&self) -> u64 {
-        if self.playback_state != PlaybackState::Playing {
-            return self.position_ms;
-        }
-        let elapsed_secs = Instant::now()
-            .saturating_duration_since(self.position_synced_at)
-            .as_secs_f64();
-        let scaled_ms = (elapsed_secs * 1000.0 * f64::from(self.playback_speed.as_f32())).round();
-        let extra_ms = (scaled_ms.max(0.0) as u64).min(Self::MAX_SMOOTH_EXTRAPOLATION_MS);
-        let extrapolated = self.position_ms.saturating_add(extra_ms);
-        if self.duration_ms > 0 {
-            extrapolated.min(self.duration_ms)
-        } else {
-            extrapolated
-        }
-    }
 
     /// Display-rate interpolated **audible** playhead position in milliseconds,
     /// shifted by `av_sync_offset_ms * playback_speed` (converting wall-clock
@@ -86,8 +122,7 @@ impl App {
 
     #[must_use]
     pub fn active_lyric_cues_at(&self, position_ms: u64) -> Vec<usize> {
-        self.lyrics
-            .as_ref()
+        self.lyrics()
             .map_or_else(Vec::new, |lyrics| lyrics.active_cue_indices(position_ms))
     }
 
@@ -104,7 +139,7 @@ impl App {
         clippy::cast_precision_loss
     )]
     pub fn anchor_lyric_cue_at(&self, position_ms: u64) -> Option<usize> {
-        let doc = self.lyrics.as_ref()?;
+        let doc = self.lyrics()?;
         if doc.cues.is_empty() {
             return None;
         }
@@ -138,7 +173,7 @@ impl App {
         if !self.lyrics_sheet_visible() || self.playback_state != PlaybackState::Playing {
             return false;
         }
-        let Some(doc) = self.lyrics.as_ref() else {
+        let Some(doc) = self.lyrics() else {
             return false;
         };
         let pos = self.smooth_position_ms();
@@ -425,7 +460,7 @@ mod tests {
 
         let sandbox = tempfile::tempdir().unwrap();
         let mut app = test_app(sandbox.path());
-        app.lyrics = Some(LyricsDocument {
+        app.set_lyrics(Some(LyricsDocument {
             offset_ms: 0,
             media: None,
             metadata: LyricsMetadata::default(),
@@ -464,7 +499,7 @@ mod tests {
                     }],
                 },
             ],
-        });
+        }));
 
         // Before first cue -> anchors to cue 0.
         assert_eq!(app.anchor_lyric_cue_at(1_000), Some(0));
@@ -487,7 +522,7 @@ mod tests {
         app.duration_ms = 60_000;
         app.position_ms = 10_000;
         app.playback_state = PlaybackState::Paused;
-        app.lyrics = Some(LyricsDocument {
+        app.set_lyrics(Some(LyricsDocument {
             offset_ms: 0,
             media: None,
             metadata: LyricsMetadata::default(),
@@ -526,7 +561,7 @@ mod tests {
                     }],
                 },
             ],
-        });
+        }));
 
         // Contiguous cues: 500 ms before boundary stays on cue 0; 150 ms before boundary
         // (within 220 ms Eye-Voice Span anticipation) pre-glides to cue 1.

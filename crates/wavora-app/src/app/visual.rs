@@ -320,4 +320,17 @@ impl App {
             self.mark_persistence_dirty();
         }
     }
+
+    #[must_use]
+    pub fn typography(&self) -> &wavora_fonts::Typography {
+        &self.config.typography
+    }
+
+    pub fn set_typography(&mut self, mut value: wavora_fonts::Typography) {
+        value.normalize();
+        if self.config.typography != value {
+            self.config.typography = value;
+            self.mark_persistence_dirty();
+        }
+    }
 }

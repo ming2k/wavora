@@ -1,13 +1,13 @@
 //! Playlist selection stays on the UI thread. An ordered worker owns its
-//! SQLite connection, loads sidecar lyrics without waiting on SQLite write
+//! SQLite connection, loads lyrics without waiting on SQLite write
 //! locks, and commits every accepted play in order.
+use super::lyrics::CurrentLyrics;
 use super::*;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
     mpsc,
 };
-use wavora_media::LoadedLyrics;
 
 type Wake = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
 struct Request {
@@ -20,7 +20,7 @@ struct Request {
 }
 
 type History = Result<(Vec<Track>, Vec<MostPlayedTrack>), CatalogError>;
-type LyricsResult = Result<Option<LoadedLyrics>, String>;
+type LyricsResult = Result<Option<CurrentLyrics>, String>;
 
 struct Response {
     serial: u64,
@@ -38,23 +38,34 @@ pub(super) struct PlaybackIo {
     hint_for: Option<TrackId>,
 }
 
-fn load(catalog: &Catalog, request: &Request) -> Result<Option<LoadedLyrics>, String> {
-    let Some(loaded) = load_sidecar_lyrics(&request.uri).map_err(|e| e.to_string())? else {
-        return Ok(None);
-    };
-    let signature = if loaded.document.pcm_signature_binding().is_some() {
-        catalog
-            .audio_signature(request.id)
-            .map_err(|e| e.to_string())?
-            .map(|s| helpers::hex_bytes(&s))
-    } else {
-        None
-    };
-    loaded
-        .document
-        .validate_media_binding(request.duration_ms, signature.as_deref())
-        .map_err(|e| e.to_string())?;
-    Ok(Some(loaded))
+fn load(catalog: &Catalog, request: &Request) -> LyricsResult {
+    let signature = std::cell::OnceCell::new();
+    load_lyrics(&request.uri, |doc| {
+        let binding = if doc.pcm_signature_binding().is_some() {
+            signature
+                .get_or_init(|| {
+                    catalog
+                        .audio_signature(request.id)
+                        .map(|bytes| bytes.map(|s| helpers::hex_bytes(&s)))
+                        .map_err(|e| e.to_string())
+                })
+                .as_ref()
+                .map_err(Clone::clone)?
+                .as_deref()
+        } else {
+            None
+        };
+        doc.validate_media_binding(request.duration_ms, binding)
+            .map_err(|e| e.to_string())
+    })
+    .map(|result| {
+        result.map(|loaded| {
+            for diagnostic in loaded.diagnostics {
+                eprintln!("Skipping lyrics candidate: {diagnostic}");
+            }
+            CurrentLyrics::new(Some(request.id), loaded.content, Some(loaded.origin))
+        })
+    })
 }
 
 impl PlaybackIo {
@@ -78,9 +89,9 @@ impl PlaybackIo {
                     }
                 };
                 for request in rx {
-                    // Load sidecar lyrics first (purely read-only under WAL) so
+                    // Load lyrics first (purely read-only under WAL) so
                     // lyric display never stalls behind a SQLite write lock.
-                    // Skip sidecar I/O when a newer track selection has already
+                    // Skip lyrics I/O when a newer track selection has already
                     // invalidated this request's serial.
                     let lyrics = (worker_serial.load(Ordering::Acquire) == request.serial)
                         .then(|| load(&catalog, &request));
@@ -168,7 +179,17 @@ impl App {
     }
 
     pub(super) fn request_playback_io(&mut self, record: bool) {
-        self.set_lyrics(None);
+        // Keep a same-track refresh atomic. A selection change must never
+        // expose the previous song while the worker is reading the next one.
+        self.playback_io.invalidate_lyrics();
+        if record
+            || self
+                .lyrics
+                .as_ref()
+                .is_some_and(|l| l.track != self.current_track().map(|t| t.id))
+        {
+            self.replace_lyrics(None);
+        }
         let Some(track) = self.current_track() else {
             return;
         };
@@ -192,6 +213,7 @@ impl App {
             .send(request)
             .is_err()
         {
+            self.replace_lyrics(None);
             self.set_toast(
                 text(self.language, Key::UpdatePlaybackHistoryFailed).to_owned(),
                 true,
@@ -240,19 +262,19 @@ impl App {
             }
             let requested = self.playback_io.hint_for.take() == Some(response.id);
             match lyrics {
-                Ok(Some(loaded)) => {
-                    self.lyrics = Some(loaded.document);
-                    self.lyrics_path = Some(loaded.path);
-                    self.transport_changed = true;
+                Ok(content) => {
+                    if content.is_none() && requested && self.lyrics_sheet_open {
+                        self.set_toast(text(self.language, Key::LyricsMissing).to_owned(), false);
+                    }
+                    self.replace_lyrics(content);
                 }
-                Ok(None) if requested && self.lyrics_sheet_open => {
-                    self.set_toast(text(self.language, Key::LyricsMissing).to_owned(), false);
+                Err(e) => {
+                    self.replace_lyrics(None);
+                    self.set_toast(
+                        format!("{}: {e}", text(self.language, Key::LyricsLoadFailed)),
+                        true,
+                    );
                 }
-                Ok(None) => {}
-                Err(e) => self.set_toast(
-                    format!("{}: {e}", text(self.language, Key::LyricsLoadFailed)),
-                    true,
-                ),
             }
         }
     }

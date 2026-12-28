@@ -12,10 +12,13 @@ file from the [latest release](https://github.com/ming2k/wavora/releases/latest)
 The archive includes statically linked Optics. The system must provide
 libopus, Vulkan 1.3, Wayland and GStreamer 1.20+ with an audio sink.
 
-The interface and lyrics rely on system font coverage. If Chinese lyrics
-render as boxes, run `fc-list :lang=zh family`. An empty result means
-Fontconfig cannot find a Chinese font. Install a family such as Noto Sans
-CJK SC (`fonts-noto-cjk` on Ubuntu) and restart Wavora.
+The default interface and lyrics include Latin and Simplified Chinese coverage.
+Under Settings → System → Typography, select a face by its PostScript name or
+import a local TTF, OTF or TTC file. Imports stay in the application data
+directory under `fonts/`. Removing a collection deletes its managed copy
+and resets all roles using that file. Resetting typography alone keeps imports.
+If glyphs are missing in a custom font, choose Noto Sans SC or install a
+system font for the script and restart. See [ADR-0018](../adr/0018-typography.md).
 
 For Compose key sequences, install your distribution's XKB Compose tables.
 If startup logs `XKB-679`, check for the locale data under

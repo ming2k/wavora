@@ -19,6 +19,7 @@ svgtypes.workspace = true
 thiserror.workspace = true
 wavora-app.workspace = true
 wavora-domain.workspace = true
+wavora-fonts.workspace = true
 wavora-i18n.workspace = true
 wavora-library.workspace = true
 wavora-media.workspace = true
@@ -45,3 +46,9 @@ cast_precision_loss = "allow"
 
 [build-dependencies]
 optics-build.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+async-channel = "2.5"
+zruntime = { version = "0.2", features = ["helper"] }
+futures-lite = "2.6"
+mpris-server = "0.11"

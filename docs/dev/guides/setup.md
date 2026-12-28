@@ -3,7 +3,7 @@
 ## Build from a clean checkout
 
 Use Rust 1.92 or newer, GCC 15 or Clang 19 with C23 `#embed`, Meson 1.8+,
-Ninja, pkg-config and libclang. For Optics, choose the verified source
+Ninja, pkg-config, Python 3.11+ and libclang. For Optics, choose the verified source
 archive or install `slangc` to compile from Git. Install development packages for
 Vulkan, Wayland, XKB, libopus, GStreamer, PipeWire, systemd and the font stack.
 The [CI workflow](../../../.github/workflows/ci.yml) lists Ubuntu packages.
@@ -61,6 +61,7 @@ cargo build --workspace --release --locked
 scripts/package-release.sh
 ```
 
+CI also runs the [MPRIS wire test](../../adr/0019-mpris.md#verification) on a private bus.
 CI uses native x86-64 and ARM64 Ubuntu runners with Clang 19 and Mesa
 software Vulkan. Both runners require the compute test to create a device.
 The packaging script checks that the ELF machine matches `uname -m`,

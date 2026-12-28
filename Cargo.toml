@@ -4,6 +4,7 @@ members = [
     "crates/wavora-app",
     "crates/wavora-audio-analysis",
     "crates/wavora-domain",
+    "crates/wavora-fonts",
     "crates/wavora-i18n",
     "crates/wavora-library",
     "crates/wavora-media",
@@ -13,7 +14,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.0.27"
+version = "0.0.28"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
@@ -66,6 +67,7 @@ walkdir = "2.5.0"
 wavora-app = { path = "crates/wavora-app" }
 wavora-audio-analysis = { path = "crates/wavora-audio-analysis" }
 wavora-domain = { path = "crates/wavora-domain" }
+wavora-fonts = { path = "crates/wavora-fonts" }
 wavora-i18n = { path = "crates/wavora-i18n" }
 wavora-library = { path = "crates/wavora-library" }
 wavora-media = { path = "crates/wavora-media" }

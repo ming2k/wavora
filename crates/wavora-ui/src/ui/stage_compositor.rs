@@ -115,6 +115,7 @@ pub struct StageCompositor {
     scale: f32,
     icons: Icons,
     ui: Ui,
+    fonts: super::fonts::Registry,
 }
 
 impl StageCompositor {
@@ -122,9 +123,9 @@ impl StageCompositor {
     #[allow(unsafe_code)]
     pub(crate) fn new(device: &Device) -> Option<Self> {
         let mut ui = unsafe { Ui::with_device(device.as_raw().cast()) }.ok()?;
-        let _ = crate::ui::fonts::register_stage_fonts_on(&mut ui);
         let icons = Icons::register(&mut ui);
         Some(Self {
+            fonts: super::fonts::Registry::default(),
             canvas: None,
             surface: None,
             capture_image: None,
@@ -196,6 +197,7 @@ impl StageCompositor {
     #[allow(unsafe_code)]
     pub(crate) fn capture(
         &mut self,
+        fonts: &wavora_fonts::Resolved,
         device: &Device,
         input: &Input,
         logical_width: f32,
@@ -233,6 +235,7 @@ impl StageCompositor {
         );
         let stage_icons = self.icons;
         self.ui.frame(&stage_input, |stage_frame| {
+            let _fonts = self.fonts.enter(stage_frame, fonts);
             build(stage_frame, &stage_icons);
         });
         let cursor_hint = self.ui.cursor_hint();

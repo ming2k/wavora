@@ -17,6 +17,7 @@ serde.workspace = true
 toml.workspace = true
 wavora-audio-analysis.workspace = true
 wavora-domain.workspace = true
+wavora-fonts.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

@@ -1,6 +1,6 @@
 # Project Layout
 
-Wavora uses a flat 9-crate Cargo workspace. Every library package is named
+Wavora uses a flat Cargo workspace. Every library package is named
 `wavora-<role>` and lives directly under `crates/`; the root package `wavora`
 is the minimal binary launcher.
 
@@ -15,17 +15,18 @@ crates/
   wavora-app              headless App state, ordered playback I/O, config schema, debounced persistence
   wavora-audio-analysis   backend-independent PCM spectrum, pitch, loudness, bands, transients
   wavora-domain           pure domain models: TrackId, PlaybackMode, PlaybackSpeed, TimeStretchMode, AudioEffects, EqualizerPreset, ArtworkThumbnail, LyricsDocument
+  wavora-fonts            bundled assets, managed font catalog and semantic typography roles
   wavora-i18n             locale resolution and English / Simplified Chinese copy tables
   wavora-library          SQLite WAL catalog, epoch reconciliation, playlists, favorites, history, artwork_hash references
-  wavora-media            file URIs, Symphonia/libopus decode, queue preroll, multi-mode stretcher (Music/Speech/Tape), real-time DSP (dsp.rs), GStreamer output, PipeWire/BlueZ5 latency tracking, scanner, notify watcher, Chromaprint, thumbnails, TTML loader
-  wavora-ui               Optics host loop (runner), artwork worker and GPU texture caches, page views & product widgets (ui/, ui/kit.rs), theme & design tokens (ui_widgets/)
+  wavora-media            file URIs, Symphonia/libopus decode, queue preroll, multi-mode stretcher (Music/Speech/Tape), real-time DSP (dsp.rs), GStreamer output, PipeWire/BlueZ5 latency tracking, scanner, notify watcher, Chromaprint, thumbnails, sidecar and embedded lyric selection
+  wavora-ui               Optics host loop (runner), MPRIS session, artwork worker and GPU texture caches, page views & product widgets (ui/, ui/kit.rs), theme & design tokens (ui_widgets/)
   wavora-visuals          unified GPU VFX pack runtime (vfx/), built-in Chroma Wave shader, optics-gfx renderer
 tests/
   optics_pin.rs           enforces Optics release-tag and 9-package Cargo.lock parity (ADR-0005)
   playlist_cli.rs         end-to-end tests for headless library and playlist CLI commands
 assets/
   brand/                  Bounce brand mark SVGs (full and small-size variants)
-  fonts/                  bundled UI/display font assets (`cormorant-garamond`)
+  fonts/                  bundled UI/display font assets (`noto-sans-sc`, `cormorant-garamond`)
   icons/                  outline and solid SVG icons (+ tools/icons/generate.py)
 examples/
   lyrics/                 CC0 audio and W3C TTML sidecar examples
@@ -33,7 +34,7 @@ packaging/
   com.hihusky.wavora.desktop
   com.hihusky.wavora.metainfo.xml
   com.hihusky.wavora.svg
-  icons/hicolor/          pre-rendered PNG app icons (16x16–256x256)
+  icons/hicolor/          pre-rendered PNG app icons (16x16–512x512)
 scripts/
   check-nfr-sync.sh       two-way guard between code constants and docs/reference/nonfunctional.md
   check-packaging-sync.sh guard between SUPPORTED_AUDIO_MIME_TYPES and .desktop MimeType=

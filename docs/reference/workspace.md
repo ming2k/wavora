@@ -12,15 +12,17 @@ wavora (binary)
   └─> wavora-ui
        ├─> wavora-app (headless business logic)
        │    ├─> wavora-domain
+       │    ├─> wavora-fonts
        │    ├─> wavora-i18n
        │    ├─> wavora-library ──> wavora-domain
        │    │                  └─> wavora-media
        │    ├─> wavora-media ──> wavora-domain
        │    │                └─> wavora-audio-analysis
        │    └─> wavora-visuals ──> wavora-domain
+       │                       ├─> wavora-fonts
        │                       ├─> wavora-audio-analysis
        │                       └─> optics-gfx
-       ├─> wavora-domain, wavora-i18n, wavora-library, wavora-media
+       ├─> wavora-domain, wavora-fonts, wavora-i18n, wavora-library, wavora-media
        ├─> wavora-visuals
        └─> Optics host / UI / gfx (`optics-app`, `optics-window`, `optics-ui`, `optics-gfx`)
 ```
@@ -36,12 +38,13 @@ and pure domain aggregates live in `wavora-domain` rather than an ambiguous "cor
 |-------|----------------|
 | `wavora` | GUI launcher, headless command dispatch and playlist exchange formats |
 | `wavora-app` | Headless application state, player orchestration, catalog coordination, queue operations, and persistence |
-| `wavora-ui` | Presentation surfaces, page composition, theme tokens, product widgets, and Optics window loop |
+| `wavora-ui` | Presentation surfaces, page composition, theme tokens, product widgets, Optics window loop and MPRIS session |
+| `wavora-fonts` | Offline font assets, system discovery, managed imports and role resolution shared by both renderers |
 | `wavora-domain` | Pure domain models: track identity, playback queue and mode semantics, audio effects & equalizer schema, lyrics schema and timing validation |
 | `wavora-audio-analysis` | Backend-independent PCM spectrum, pitch, loudness, band, and transient features |
 | `wavora-i18n` | System-locale resolution, language preferences, keys, and localized copy tables |
 | `wavora-library` | SQLite catalog, media identity, fingerprint-based reconciliation, favorites, history, missing-file records, and playlists |
-| `wavora-media` | File URIs, asynchronous scanning, bounded cover decoding and thumbnail storage, audio decoding, real-time DSP effects chain, acoustic fingerprint generation, bounded lyrics sidecar loading, analysis scheduling, and native output |
+| `wavora-media` | File URIs, asynchronous scanning, bounded cover decoding and thumbnail storage, audio decoding, real-time DSP effects chain, acoustic fingerprint generation, embedded and sidecar lyric parsing, analysis scheduling, and native output |
 | `wavora-visuals` | Built-in `Chroma Wave` GPU shader, VFX pack discovery, shader compilation, lyric textures, audio conditioning, and Optics GFX composition |
 
 ## Headless and UI Separation
@@ -61,7 +64,7 @@ The workspace cleanly splits UI presentation and business logic:
 | Optics host thread | `optics-ui` UI, input, application state, and command dispatch | Decoder internals and filesystem traversal |
 | Audio worker | Decoder, output pipeline, seek coordination, and audible transition timing | UI, gfx, and application-state locks |
 | Preroll worker | Open and prime one compatible successor | Output device and queue cursor |
-| Playback I/O worker | Ordered history updates on its own SQLite connection and sidecar validation | Queue selection and output timing |
+| Playback I/O worker | Ordered history updates on its own SQLite connection and lyric selection and validation | Queue selection and output timing |
 | Library worker | Streaming traversal, metadata, duration, and PCM-signature observations | UI and gfx |
 | Media catalog | Track identity, availability, playlists, favorites, history, and restart selection | UI layout and audio-output state |
 | Visual renderer | GPU resources, scene passes and stage textures prepared during UI build | Decoder state and catalog writes |

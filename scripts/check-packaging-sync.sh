@@ -65,31 +65,32 @@ if [ "$declared" != "$expected" ]; then
     fail "the .desktop MimeType list and SUPPORTED_AUDIO_MIME_TYPES differ"
 fi
 
-version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$manifest_file" | head -n1)"
-if [ -z "$version" ]; then
-    fail_meta "could not read the workspace version from $manifest_file"
-fi
-if ! grep -q "<release version=\"$version\"" "$metainfo_file"; then
-    fail_meta "metainfo is missing <release version=\"$version\">"
-fi
+python3 - "$manifest_file" "$metainfo_file" "${1:-}" "$(wc -l <<<"$expected")" <<'PYTHON'
+from pathlib import Path
+import sys
+import tomllib
+import xml.etree.ElementTree as ET
 
-mapfile -t screenshot_urls < <(grep -oE 'https://raw\.githubusercontent\.com/ming2k/wavora/[^/<]+/packaging/screenshots/[^<]+' "$metainfo_file")
-if (( ${#screenshot_urls[@]} == 0 )); then
-    fail_meta "metainfo declares no screenshots"
-fi
-for url in "${screenshot_urls[@]}"; do
-    case "$url" in
-        "https://raw.githubusercontent.com/ming2k/wavora/main/packaging/screenshots/"* | \
-        "https://raw.githubusercontent.com/ming2k/wavora/v$version/packaging/screenshots/"*)
-            ;;
-        *)
-            fail_meta "screenshot URL must reference the main branch or v$version: $url"
-            ;;
-    esac
-    shot="${url##*/}"
-    if [ ! -f "$repo_root/packaging/screenshots/$shot" ]; then
-        fail_meta "screenshot URL references a missing local file: $shot"
-    fi
-done
+manifest, metainfo, binary_version, mime_count = sys.argv[1:]
+version = tomllib.loads(Path(manifest).read_text())["workspace"]["package"]["version"]
+if binary_version and binary_version != version:
+    sys.exit(f"packaging sync: binary version {binary_version} differs from workspace {version}")
 
-echo "packaging sync: OK ($(echo "$expected" | wc -l | tr -d ' ') MIME types, ${#screenshot_urls[@]} screenshots, release $version)"
+root = ET.parse(metainfo)
+versions = [entry.get("version") for entry in root.findall("releases/release")]
+if versions[:1] != [version] or versions.count(version) != 1:
+    sys.exit(f"packaging sync: expected one leading AppStream release for {version}")
+
+images = root.findall("screenshots/screenshot/image")
+if not images:
+    sys.exit("packaging sync: metainfo declares no screenshots")
+directory = Path(metainfo).parent / "screenshots"
+for image in images:
+    url = (image.text or "").strip()
+    name = url.rsplit("/", 1)[-1]
+    if not any(url == f"https://raw.githubusercontent.com/ming2k/wavora/{ref}/packaging/screenshots/{name}"
+               for ref in ("main", f"v{version}")) or not (directory / name).is_file():
+        sys.exit(f"packaging sync: invalid or missing screenshot {url!r}")
+
+print(f"packaging sync: OK ({mime_count} MIME types, {len(images)} screenshots, release {version})")
+PYTHON

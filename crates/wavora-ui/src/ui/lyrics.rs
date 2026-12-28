@@ -287,7 +287,7 @@ pub(super) fn resolve_stage_wide_split_layout(
 }
 
 fn has_active_lyrics_content(app: &App) -> bool {
-    app.lyrics().is_some_and(|doc| !doc.cues.is_empty())
+    app.plain_lyrics().is_some() || app.lyrics().is_some_and(|doc| !doc.cues.is_empty())
 }
 
 /// Clean stage subtitle: artist name only (no middle-dot `· album` clutter),
@@ -314,6 +314,12 @@ fn stage_text_line(
     color: Color,
     centered: bool,
 ) {
+    let roles = super::fonts::roles();
+    let family = if roles.display_stage && wavora_fonts::display_needs_sans(value) {
+        roles.sans
+    } else {
+        family
+    };
     let mut b = frame
         .text(value)
         .family(family)
@@ -1196,7 +1202,7 @@ fn render_stage_track_widget(
         Align::Start
     };
     if serif {
-        let display_font = super::fonts::stage_display_font();
+        let display_font = super::fonts::roles().stage;
         let (title_size, subtitle_size) = if in_tight_context {
             (20.0, 14.0)
         } else {
@@ -1826,6 +1832,77 @@ fn render_compact_lyrics_layout(
         });
 }
 
+/// Keep native wheel scrolling independent of the transport. Only materialize
+/// visible lines and overscan so long lyrics cannot exhaust the UI node arena.
+fn render_reader(
+    frame: &mut Frame,
+    id: &str,
+    text: &str,
+    rect: Rect,
+    text_width: f32,
+    compact: bool,
+) {
+    let p = palette();
+    let size = super::fonts::roles().scale
+        * (if compact {
+            MAIN_COMPACT_IDLE_SIZE
+        } else {
+            MAIN_IDLE_SIZE
+        });
+    let scroll_y = frame.scroll_offset(id).map_or(0.0, |(_, y)| y);
+    #[cfg(test)]
+    LAST_OPTICS_SCROLL_Y.with(|cell| cell.set(Some(scroll_y)));
+    frame
+        .scroll_area(id)
+        .width(rect.w)
+        .height(rect.h)
+        .show(|frame| {
+            frame
+                .column()
+                .width(rect.w)
+                .padding_xy(space::MD, space::LG)
+                .gap(0.0)
+                .cross(Align::Start)
+                .show(|frame| {
+                    let mut top = space::LG;
+                    let mut spacer = 0.0;
+                    for line in text.split('\n') {
+                        let h = measure_wrapped_text_height(frame, line, size, 1.14, text_width)
+                            + CUE_ROW_PAD_Y;
+                        if top + h < scroll_y - rect.h
+                            || top > scroll_y + rect.h * 2.0
+                            || line.trim().is_empty()
+                        {
+                            spacer += h;
+                        } else {
+                            if spacer > 0.0 {
+                                frame.spacer(spacer);
+                                spacer = 0.0;
+                            }
+                            frame
+                                .column()
+                                .width(text_width)
+                                .min_height(h)
+                                .show(|frame| {
+                                    frame
+                                        .text(line)
+                                        .size(size)
+                                        .weight(600.0)
+                                        .style(p.stage_style(p.stage_ink(u8::MAX)))
+                                        .wrap(true)
+                                        .max_width(text_width)
+                                        .show();
+                                });
+                        }
+                        top += h;
+                    }
+                    if spacer > 0.0 {
+                        frame.spacer(spacer);
+                    }
+                });
+        });
+}
+
 /// Pure visual lyrics stage (Apple Music-inspired):
 /// - Active lyric is always smoothly centered vertically (`50%`) via a
 ///   critically damped spring inside `frame.scroll_area("lyrics-scroll")`,
@@ -1833,10 +1910,23 @@ fn render_compact_lyrics_layout(
 ///   so the stage stays completely borderless and scrollbar-free.
 /// - Normal default cursor at rest; switches to vertical drag cursor while
 ///   pressed/dragging.
-/// - No hover highlight, no click-to-seek, no wheel scrolling — exclusively
-///   direct borderless drag-to-snap (release snaps to nearest cue and seeks
-///   to its start timestamp).
+/// - Timed lines support direct click and drag-to-snap. Plain text uses
+///   native scrolling and never participates in seek gestures.
 fn render_lyrics_stream(
+    app: &mut App,
+    frame: &mut Frame,
+    stream_rect: Rect,
+    floating_chrome: StageFloatingChromeGeometry,
+) {
+    let previous = frame.text_family();
+    frame.set_text_scale(1.);
+    frame.set_text_family(super::fonts::roles().lyrics);
+    render_stream_content(app, frame, stream_rect, floating_chrome);
+    frame.set_text_family(previous);
+    frame.set_text_scale(f32::from(app.typography().interface_percent) / 100.);
+}
+
+fn render_stream_content(
     app: &mut App,
     frame: &mut Frame,
     stream_rect: Rect,
@@ -1844,9 +1934,6 @@ fn render_lyrics_stream(
 ) {
     let width = stream_rect.w;
     let height = stream_rect.h;
-    let position_ms = app.smooth_position_ms();
-    let active = app.active_lyric_cues_at(position_ms);
-    let anchor_idx = app.anchor_lyric_cue_at(position_ms);
     let compact = width < 440.0;
     let max_text_width = if app.stage_fullscreen() {
         FULLSCREEN_MAX_LYRICS_WIDTH
@@ -1854,10 +1941,17 @@ fn render_lyrics_stream(
         WIDE_MAX_LYRICS_WIDTH
     };
     let text_width = (width - space::MD * 2.0).clamp(180.0, max_text_width);
+    if let Some(text) = app.plain_lyrics() {
+        let id = format!("lyrics-reader-{:?}", app.current_track().map(|t| t.id));
+        render_reader(frame, &id, text, stream_rect, text_width, compact);
+        return;
+    }
+    let position_ms = app.smooth_position_ms();
+    let active = app.active_lyric_cues_at(position_ms);
+    let anchor_idx = app.anchor_lyric_cue_at(position_ms);
     let row_width = width.max(180.0);
 
     let Some((
-        offset_ms,
         cue_heights,
         cue_tops,
         cue_centers,
@@ -1895,14 +1989,7 @@ fn render_lyrics_stream(
         let total_h = running + bottom_pad;
         let act_center = anchor_idx.and_then(|idx| centers.get(idx).copied());
         Some((
-            document.offset_ms,
-            heights,
-            tops,
-            centers,
-            act_center,
-            top_pad,
-            bottom_pad,
-            total_h,
+            heights, tops, centers, act_center, top_pad, bottom_pad, total_h,
         ))
     })()
     else {
@@ -1911,7 +1998,6 @@ fn render_lyrics_stream(
 
     let max_scroll_y = (total_scroll_height - height).max(0.0);
 
-    // Direct borderless drag-to-seek only (no click-to-seek, no wheel scroll).
     // Suppress starting a drag while the curtain is actively mid-flight or when
     // the pointer is targeting a visible floating stage control.
     let (px, py) = app.pointer_pos();
@@ -1922,38 +2008,33 @@ fn render_lyrics_stream(
         && rect_contains(stream_rect, px, py)
         && !floating_chrome.hit_contains(px, py, chrome_opacity, frame.reduced_motion());
 
-    let mut drag_released_snap = false;
     if app.pointer_left_pressed() && pointer_in_stream {
         app.begin_lyrics_drag(py, app.lyrics_scroll_current);
     }
+    let mut selected = None;
     if app.lyrics_drag_active() {
         if app.pointer_left_down() {
             frame.set_cursor_hint(CursorHint::Grabbing);
             app.update_lyrics_drag(py, max_scroll_y);
-        } else {
-            drag_released_snap = app.end_lyrics_drag();
+        } else if app.end_lyrics_drag() {
+            // A drag previews a position. Select the line nearest the focus.
+            let focal = app.lyrics_scroll_current + height * LYRICS_FOCAL_RATIO;
+            selected = cue_centers
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| (*a - focal).abs().total_cmp(&(*b - focal).abs()))
+                .map(|(i, _)| i);
+        } else if app.pointer_left_released() && pointer_in_stream {
+            // A click must hit an actual row, excluding both end spacers.
+            let y = app.lyrics_scroll_current + py - stream_rect.y;
+            selected = cue_tops
+                .partition_point(|&top| top <= y)
+                .checked_sub(1)
+                .filter(|&i| y < cue_tops[i] + cue_heights[i]);
         }
     }
-
-    // On drag release, immediately jump to the nearest cue's start timestamp
-    // and let the critically damped spring snap that cue to exact center.
-    let mut seek_target: Option<u64> = None;
-    let mut snap_center_y = anchor_center_y;
-    if drag_released_snap {
-        let focal_content_y = app.lyrics_scroll_current + height * LYRICS_FOCAL_RATIO;
-        if let Some((nearest_idx, &nearest_center)) =
-            cue_centers.iter().enumerate().min_by(|(_, a), (_, b)| {
-                (*a - focal_content_y)
-                    .abs()
-                    .total_cmp(&(*b - focal_content_y).abs())
-            })
-            && let Some(cue) = app.lyrics().and_then(|doc| doc.cues.get(nearest_idx))
-        {
-            seek_target = Some(cue.start_ms.saturating_add_signed(offset_ms));
-            snap_center_y = Some(nearest_center);
-        }
-    }
-
+    let seek_target = selected.and_then(|i| app.lyrics()?.effective_cue_start_ms(i));
+    let snap_center_y = selected.map(|i| cue_centers[i]).or(anchor_center_y);
     app.update_lyrics_scroll(snap_center_y, height, max_scroll_y, LYRICS_FOCAL_RATIO);
     let scroll_y = app.lyrics_scroll_current;
     let focal_content_y = scroll_y + height * LYRICS_FOCAL_RATIO;
@@ -2181,16 +2262,18 @@ fn measure_cue_height(
     text_width: f32,
     compact: bool,
 ) -> f32 {
-    let main_max = if compact {
-        MAIN_COMPACT_ACTIVE_SIZE
-    } else {
-        MAIN_ACTIVE_SIZE
-    };
-    let trans_max = if compact {
-        TRANS_COMPACT_ACTIVE_SIZE
-    } else {
-        TRANS_ACTIVE_SIZE
-    };
+    let main_max = super::fonts::roles().scale
+        * (if compact {
+            MAIN_COMPACT_ACTIVE_SIZE
+        } else {
+            MAIN_ACTIVE_SIZE
+        });
+    let trans_max = super::fonts::roles().scale
+        * (if compact {
+            TRANS_COMPACT_ACTIVE_SIZE
+        } else {
+            TRANS_ACTIVE_SIZE
+        });
     let mut h = CUE_ROW_PAD_Y * 2.0;
     let mut blocks = 0usize;
     if let Some(original) = cue.original_text() {
@@ -2251,7 +2334,7 @@ pub(super) fn lyric_cue_texts(
     let main_alpha = (base_main_alpha + (255.0 - base_main_alpha) * weight) * edge_fade;
     let trans_alpha = (base_trans_alpha + (192.0 - base_trans_alpha) * weight) * edge_fade;
 
-    let main_size = main_idle + (main_active - main_idle) * weight;
+    let main_size = super::fonts::roles().scale * (main_idle + (main_active - main_idle) * weight);
     let main_weight = 600.0 + 140.0 * weight;
 
     if let Some(original) = cue.original_text() {
@@ -2265,7 +2348,8 @@ pub(super) fn lyric_cue_texts(
             .show();
     }
 
-    let trans_size = trans_idle + (trans_active - trans_idle) * weight;
+    let trans_size =
+        super::fonts::roles().scale * (trans_idle + (trans_active - trans_idle) * weight);
     let trans_color = p.stage_ink(trans_alpha.clamp(0.0, 255.0) as u8);
 
     for text_variant in cue.texts.iter().filter(|text| text.kind != "original") {

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.28] - 2026-12-28
+
+### Added
+
+- Read embedded lyrics and LRC sidecars alongside TTML. Follow timed words
+  and lines or scroll through plain text.
+- Choose interface, lyric and stage fonts from bundled, installed or imported
+  faces. Noto Sans SC provides offline Simplified Chinese support.
+- Control playback over MPRIS from the desktop session. Clients can read
+  track metadata, the local file URI and cached cover URI.
+
+### Fixed
+
+- Late audio position updates can no longer move the playhead away from
+  the end of a finished queue.
+
 ## [0.0.27] - 2026-12-28
 
 ### Changed
@@ -473,7 +489,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.27...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.28...HEAD
+[0.0.28]: https://github.com/ming2k/wavora/releases/tag/v0.0.28
 [0.0.27]: https://github.com/ming2k/wavora/releases/tag/v0.0.27
 [0.0.26]: https://github.com/ming2k/wavora/releases/tag/v0.0.26
 [0.0.25]: https://github.com/ming2k/wavora/releases/tag/v0.0.25

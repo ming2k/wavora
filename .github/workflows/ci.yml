@@ -75,7 +75,7 @@ jobs:
           test "$(uname -m)" = "${{ matrix.arch }}"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang-19 libclang-19-dev ninja-build pkg-config \
+            dbus-daemon libglib2.0-bin build-essential clang-19 libclang-19-dev ninja-build pkg-config \
             libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers \
             libwayland-dev libxkbcommon-dev wayland-protocols \
             libopus-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
@@ -125,6 +125,11 @@ jobs:
         run: |
           cargo nextest run --frozen --profile ci --workspace --all-targets
           cargo test --doc --frozen --workspace
+
+      - name: Verify desktop controls on a private session bus
+        run: |
+          dbus-run-session -- env WAVORA_PRIVATE_BUS=1 cargo nextest run --frozen \
+            -p wavora-ui --lib --run-ignored only -E 'test(mpris::tests::private_bus)'
 
       - name: cargo build (release, frozen)
         run: cargo build --workspace --release --frozen

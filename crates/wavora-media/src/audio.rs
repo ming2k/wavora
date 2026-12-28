@@ -292,7 +292,9 @@ enum AudioCommand {
     /// PCM queued into the sink is discarded, so audio cannot continue past
     /// the moment the command is processed. Used by teardown paths where
     /// "soon" is not acceptable (window close, fatal errors).
-    Stop,
+    Stop {
+        epoch: u64,
+    },
     Shutdown,
 }
 
@@ -573,8 +575,12 @@ impl AudioController {
     ///
     /// Sends are best-effort: the controller only fails when the worker has
     /// already exited, in which case audio is stopped anyway.
-    pub fn stop(&self) {
-        let _ = self.commands.send(AudioCommand::Stop);
+    /// Returns a generation newer than all discarded audio events.
+    #[must_use]
+    pub fn stop(&self) -> u64 {
+        let epoch = self.next_timeline_epoch();
+        let _ = self.commands.send(AudioCommand::Stop { epoch });
+        epoch
     }
 
     pub fn preview_volume(&self, volume: f32) {
@@ -917,7 +923,8 @@ fn audio_worker(
                     }
                 }
                 AudioCommand::Preview(cue) => pending_cue = Some(cue),
-                AudioCommand::Stop => {
+                AudioCommand::Stop { epoch } => {
+                    timeline_epoch = epoch;
                     pending_cue = None;
                     feedback.reset();
                     // Dropping the pipeline parks the sink at Null, discarding
@@ -2196,7 +2203,7 @@ mod tests {
         let controller = AudioController::spawn(0.0).expect("start audio controller");
         let _ = controller.load(path_to_file_uri(&path));
         wait_for_state(&controller, PlaybackState::Playing);
-        controller.stop();
+        let _ = controller.stop();
         wait_for_state(&controller, PlaybackState::Stopped);
     }
 
@@ -2781,6 +2788,48 @@ mod tests {
                 epoch: 5
             }
         ));
+    }
+
+    #[test]
+    fn flac_44100_playback_advances_after_forward_and_backward_seeks() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/seek-44100.flac");
+        let controller = AudioController::spawn(0.0).unwrap();
+        let _ = controller.load(path_to_file_uri(&path));
+        wait_for_state(&controller, PlaybackState::Playing);
+
+        for target in [39_000, 106_000, 37_000] {
+            let epoch = controller.seek(target);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut previous = target;
+            loop {
+                match controller
+                    .events
+                    .recv_deadline(deadline)
+                    .expect("FLAC playback stalled")
+                {
+                    AudioEvent::Position {
+                        position_ms,
+                        epoch: current,
+                        ..
+                    } if current == epoch => {
+                        assert!(
+                            position_ms >= previous,
+                            "seek {target}: {previous} -> {position_ms}"
+                        );
+                        assert!(
+                            position_ms < target + 3_000,
+                            "stale position {position_ms} after seek {target}"
+                        );
+                        if position_ms >= target + 250 {
+                            break;
+                        }
+                        previous = position_ms;
+                    }
+                    AudioEvent::Error { error, .. } => panic!("seek {target}: {error}"),
+                    _ => {}
+                }
+            }
+        }
     }
 
     #[test]

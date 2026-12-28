@@ -5,15 +5,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use wavora_domain::{
-    AudioEffects, EqualizerPreset, LyricsDocument, PlaybackMode, PlaybackQueue, PlaybackSpeed,
-    PlaybackState, Playlist, PlaylistId, TimeStretchMode, Track, TrackId,
+    AudioEffects, EqualizerPreset, LyricsContent, LyricsDocument, PlaybackMode, PlaybackQueue,
+    PlaybackSpeed, PlaybackState, Playlist, PlaylistId, TimeStretchMode, Track, TrackId,
 };
 use wavora_i18n::{Key, Language, LanguagePreference, text};
 use wavora_library::{Catalog, CatalogError, MostPlayedTrack, PlaylistEntry};
 use wavora_media::{
     AudioController, AudioError, AudioEvent, AudioFeatures, LibraryEvent, LibraryScanner,
-    ScanScope, ScannedTrack, file_uri_to_path, is_supported_audio, load_sidecar_lyrics,
-    path_to_file_uri,
+    ScanScope, ScannedTrack, file_uri_to_path, is_supported_audio, load_lyrics, path_to_file_uri,
 };
 use wavora_visuals::SharedVisualState;
 
@@ -258,8 +257,7 @@ pub struct App {
     /// during `ui::build` so hovered controls never fade out under the cursor.
     fullscreen_chrome_hovered: bool,
     table_activation: TableActivationTracker,
-    lyrics: Option<LyricsDocument>,
-    lyrics_path: Option<PathBuf>,
+    lyrics: Option<lyrics::CurrentLyrics>,
     pub lyrics_scroll_current: f32,
     pub lyrics_scroll_target: f32,
     lyrics_scroll_velocity: f32,
@@ -717,6 +715,7 @@ mod menu;
 mod page;
 mod persist;
 mod playback;
+pub use playback::TransportClock;
 mod playback_io;
 mod playlists;
 mod queue;

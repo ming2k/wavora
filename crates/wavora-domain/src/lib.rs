@@ -334,6 +334,12 @@ pub struct PlaybackQueue {
     random_state: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkipDirection {
+    Next,
+    Previous,
+}
+
 impl PlaybackQueue {
     #[must_use]
     pub fn new(entries: Vec<TrackId>, cursor: Option<usize>) -> Self {
@@ -584,6 +590,18 @@ impl PlaybackQueue {
         }
     }
 
+    /// Explicit skips ignore repeat-one. Inspect the cursor without consuming
+    /// shuffle history or allocating a projected queue.
+    #[must_use]
+    pub fn can_skip(&self, mode: PlaybackMode, direction: SkipDirection) -> bool {
+        match (direction, mode) {
+            (SkipDirection::Next, PlaybackMode::Shuffle) => !self.entries.is_empty(),
+            (SkipDirection::Next, _) => self.peek_on_end(PlaybackMode::Sequential).is_some(),
+            (SkipDirection::Previous, PlaybackMode::Shuffle) => !self.shuffle_history.is_empty(),
+            (SkipDirection::Previous, _) => self.cursor.is_some_and(|i| i > 0),
+        }
+    }
+
     /// Advances after an explicit Next action.
     pub fn next(&mut self, mode: PlaybackMode) -> Option<TrackId> {
         if self.entries.is_empty() {
@@ -721,6 +739,82 @@ impl PlaybackQueue {
         value ^= value << 17;
         self.random_state = value;
         value
+    }
+}
+
+/// Untimed lyrics never enter the playback timeline.
+#[derive(Debug, Clone)]
+pub enum LyricsContent {
+    Plain(String),
+    Timed(Box<LyricsDocument>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LyricsTiming {
+    Unsynced,
+    Line,
+    Segment,
+}
+
+impl LyricsContent {
+    /// Complete human-readable lyrics for text-only consumers. Validated cues
+    /// already follow playback order, including simultaneous vocal tracks.
+    /// Omit the whole value if it cannot fit the consumer's UTF-8 byte budget.
+    #[must_use]
+    pub fn plain_text(&self, max_bytes: usize) -> Option<std::borrow::Cow<'_, str>> {
+        use std::borrow::Cow;
+        match self {
+            Self::Plain(text) => {
+                (text.len() <= max_bytes && !text.trim().is_empty()).then_some(Cow::Borrowed(text))
+            }
+            Self::Timed(doc) => {
+                let mut output = String::new();
+                for cue in &doc.cues {
+                    let Some(original) = cue.original_text() else {
+                        continue;
+                    };
+                    let line = original.text.trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let separator = usize::from(!output.is_empty());
+                    if line.len().saturating_add(separator) > max_bytes - output.len() {
+                        return None;
+                    }
+                    if !output.is_empty() {
+                        output.push('\n');
+                    }
+                    output.push_str(line);
+                }
+                (!output.is_empty()).then_some(Cow::Owned(output))
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn timeline(&self) -> Option<&LyricsDocument> {
+        match self {
+            Self::Timed(document) => Some(document),
+            Self::Plain(_) => None,
+        }
+    }
+
+    /// Highest available precision. Individual lines can still lack segments.
+    #[must_use]
+    pub fn timing(&self) -> LyricsTiming {
+        match self {
+            Self::Plain(_) => LyricsTiming::Unsynced,
+            Self::Timed(doc)
+                if doc
+                    .cues
+                    .iter()
+                    .flat_map(|cue| &cue.texts)
+                    .any(|text| !text.segments.is_empty()) =>
+            {
+                LyricsTiming::Segment
+            }
+            Self::Timed(_) => LyricsTiming::Line,
+        }
     }
 }
 
@@ -1945,6 +2039,13 @@ mod tests {
         };
 
         lyrics.validate().expect("valid lyrics");
+        let content = LyricsContent::Timed(Box::new(lyrics.clone()));
+        let expected = "First\n背景\nSecond";
+        assert_eq!(
+            content.plain_text(expected.len()).as_deref(),
+            Some(expected)
+        );
+        assert!(content.plain_text(expected.len() - 1).is_none());
         assert_eq!(lyrics.active_cue_indices(1_099), [] as [usize; 0]);
         assert_eq!(lyrics.active_cue_indices(1_100), vec![0]);
         assert_eq!(lyrics.active_cue_indices(1_600), vec![0, 1]);

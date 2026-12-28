@@ -2,7 +2,7 @@
 
 Wavora is a local-first music player for Linux, written in Rust on the
 [Optics](https://github.com/ming2k/optics) graphics stack, with durable
-library identities, synchronized TTML lyrics, pitch-preserving playback speed
+library identities, embedded and sidecar lyrics, pitch-preserving playback speed
 control, and an audio-reactive visual stage. Start with the
 [README](../README.md) for the project overview and release downloads.
 

@@ -11,6 +11,16 @@ the [UI Design Reference](../reference/ui-design.md). For the durable decision
 record behind borderless surfaces and Z-axis elevation, see
 [ADR-0009](../adr/0009-borderless-tonal-ui-and-elevation.md).
 
+## Typography
+
+Interface, lyrics and stage titles have independent typeface roles.
+Use the interface role for controls and ordinary metadata. Lyrics inherit
+that role by default. Apply the lyric role during both measurement and
+painting, including translations and plain text. Use the stage role for
+editorial titles. Preserve the size hierarchy in `tokens::type_scale` and
+the active cue emphasis across theme changes.
+[ADR-0018](../adr/0018-typography.md) describes coverage and fallback.
+
 ## Core Philosophy
 
 ### 1. Tonal Surfaces Over Lines

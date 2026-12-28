@@ -33,7 +33,7 @@ Use `cargo test --doc --workspace` only when verifying documentation tests.
 
 ## 2. Test Layout
 
-Tests follow crate boundaries across the 9-crate workspace:
+Tests follow crate boundaries across the workspace:
 
 | Scope | Location | Rule |
 | :--- | :--- | :--- |

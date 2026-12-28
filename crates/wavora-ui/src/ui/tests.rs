@@ -297,7 +297,7 @@ fn home_and_collection_pages_share_content_alignment() {
     let icons = Icons::register(&mut ui);
     let root = tempfile::tempdir().unwrap();
     let mut app = populated_library_app(root.path());
-    let mut search = SearchBuffers::new("");
+    let mut search = WindowUi::new("");
     let mut dialog = PlaylistDialog::default();
     let (w, h) = (900., 600.);
     let input = &Input::new((w, h), 1. / 60.);
@@ -387,7 +387,7 @@ fn track_lists_reveal_the_bottom_inset_after_the_last_row() {
     let root = tempfile::tempdir().unwrap();
     let mut app = populated_library_app(root.path());
     app.view = View::Library;
-    let mut search = SearchBuffers::new("");
+    let mut search = WindowUi::new("");
     let mut dialog = PlaylistDialog::default();
     let mut render = |app: &mut App, input: &Input| {
         let size = input.display_size();
@@ -455,7 +455,7 @@ fn album_search_filters_cards_without_changing_song_search() {
     let mut app = populated_library_app(root.path());
     app.view = View::Albums;
     app.set_search("Song 4");
-    let mut search = SearchBuffers::new(&app.search);
+    let mut search = WindowUi::new(&app.search);
     let mut dialog = PlaylistDialog::default();
     let mut render = |app: &mut App, input: &Input| {
         let (w, h) = input.display_size();
@@ -606,7 +606,7 @@ fn player_controls_have_distinct_ids_and_render_all_buttons() {
                 PlayerIcon::Next,
                 text(Language::English, Key::NextTrack),
             );
-            playback_speed_button(&mut app, frame);
+            playback_speed_button(&mut app, frame, &app_icons);
             player_icon_button(frame, &app_icons, PlayerIcon::VolumeHigh, "Volume");
         });
         playback_speed_toast(&app, frame, 800.0, 600.0, Language::English);
@@ -617,6 +617,7 @@ fn player_controls_have_distinct_ids_and_render_all_buttons() {
 #[test]
 fn playback_speed_popover_keeps_stable_trigger_width_and_renders_cleanly() {
     let mut ui = Ui::headless().expect("create headless ui");
+    let app_icons = Icons::register(&mut ui);
     let dir = tempfile::tempdir().expect("create tempdir");
     let root = dir.path();
     let store = PersistenceStore::in_dir(root);
@@ -630,12 +631,8 @@ fn playback_speed_popover_keeps_stable_trigger_width_and_renders_cleanly() {
 
     let size = (960.0, 640.0);
     let input = Input::new(size, 1.0 / 60.0);
-    let mut widths = Vec::new();
-
-    // Trigger width must remain invariant across every speed readout (`1×` vs `1.25×`)
-    // so adjacent player-bar icons never jitter when cycling speed.
-    for &speed in &PlaybackSpeed::ALL {
-        app.set_playback_speed(speed);
+    let step = |ui: &mut Ui, app: &mut App, open: bool| {
+        let mut popover_open = false;
         let mut trigger_w = 0.0;
         ui.frame(&input, |frame| {
             frame.column().width(size.0).height(size.1).show(|frame| {
@@ -647,40 +644,33 @@ fn playback_speed_popover_keeps_stable_trigger_width_and_renders_cleanly() {
                     .items_center()
                     .show(|frame| {
                         kit::fill(frame);
-                        let resp = playback_speed_button(&mut app, frame);
+                        if open {
+                            frame.place_open(super::player::SPEED_OVERLAY_ID);
+                        }
+                        let resp = playback_speed_button(app, frame, &app_icons);
+                        popover_open = frame.place_is_open(super::player::SPEED_OVERLAY_ID);
                         trigger_w = resp.rect.w;
                     });
             });
         });
+        let snapshot = ui.snapshot().expect("snapshot speed control");
+        ui.activate(&snapshot).expect("activate speed control");
+        (trigger_w, popover_open)
+    };
+
+    // Responses report bounds from the previously activated layout.
+    step(&mut ui, &mut app, false);
+    for &speed in &PlaybackSpeed::ALL {
+        app.set_playback_speed(speed);
+        let (trigger_w, _) = step(&mut ui, &mut app, false);
         assert!(
             ui.stats().overflow.is_empty(),
             "speed {speed} trigger overflowed"
         );
-        widths.push(trigger_w);
+        assert_eq!(trigger_w, control::SM, "speed {speed} should match volume");
     }
-    assert!(
-        widths.windows(2).all(|w| (w[0] - w[1]).abs() < 0.01),
-        "speed trigger width must stay fixed across all speeds, got {widths:?}"
-    );
 
-    // Open the single-column speed popover and verify clean layout without overflow.
-    let mut popover_open = false;
-    ui.frame(&input, |frame| {
-        frame.column().width(size.0).height(size.1).show(|frame| {
-            kit::fill(frame);
-            frame
-                .row()
-                .width(size.0)
-                .height(PLAYER_HEIGHT)
-                .items_center()
-                .show(|frame| {
-                    kit::fill(frame);
-                    frame.place_open(super::player::SPEED_OVERLAY_ID);
-                    playback_speed_button(&mut app, frame);
-                    popover_open = frame.place_is_open(super::player::SPEED_OVERLAY_ID);
-                });
-        });
-    });
+    let (_, popover_open) = step(&mut ui, &mut app, true);
     assert!(popover_open);
     assert!(
         ui.stats().overflow.is_empty(),
@@ -760,7 +750,7 @@ fn playlist_row_context_menu_edits_the_clicked_row_and_keeps_header_stable() {
         assert!(app.add_track_to_playlist(id, app.tracks()[index].id));
     }
     app.play_selected_playlist_row(1);
-    let mut search = SearchBuffers::new("");
+    let mut search = WindowUi::new("");
     let mut dialog = PlaylistDialog::default();
     let covers = RefCell::new(ArtworkGallery::default());
     let mut render = |app: &mut App, input: &Input| {
@@ -1520,7 +1510,7 @@ fn main_content_routes_settings_vfx_view() {
     app.view = View::Settings;
     app.set_settings_category(SettingsCategory::Vfx);
 
-    let mut search_buf = SearchBuffers::new("");
+    let mut search_buf = WindowUi::new("");
     let mut pl_buf = PlaylistDialog::default();
     ui.frame(&input, |frame| {
         let empty_playlists = RefCell::new(ArtworkGallery::default());
@@ -1575,7 +1565,7 @@ fn settings_shell_preserves_gutters_across_tabs_and_viewports() {
         App::new(config, store, &[], SharedVisualState::default()).expect("create test app");
 
     app.view = View::Settings;
-    let mut search = SearchBuffers::new("");
+    let mut search = WindowUi::new("");
     let mut playlist = PlaylistDialog::default();
     let empty = RefCell::new(ArtworkGallery::default());
     let albums = RefCell::new(ArtworkGallery::default());
@@ -2529,8 +2519,6 @@ fn lyrics_elastic_stage_renders_without_overflow_across_placements() {
 
     let mut ui = Ui::headless().expect("headless ui");
     let app_icons = Icons::register(&mut ui);
-    let display_font = fonts::register_stage_fonts(&mut ui);
-    assert!(matches!(display_font, optics_ui::FontFamily::Custom(_)));
     let sandbox = tempfile::tempdir().expect("create UI sandbox");
     let root = sandbox.path();
     let store = PersistenceStore::in_dir(root);
@@ -2821,7 +2809,7 @@ fn lyrics_curtain_suppresses_frame_scrollbar_theme_and_restores_when_closed() {
     let playlist_gallery = RefCell::new(ArtworkGallery::default());
     let queue_gallery = ArtworkGallery::default();
     let album_gallery = RefCell::new(ArtworkGallery::default());
-    let mut search_buf = SearchBuffers::new("");
+    let mut search_buf = WindowUi::new("");
     let mut playlist_buf = PlaylistDialog::default();
     let input = optics_ui::Input::new((1280.0, 800.0), 1.0 / 60.0);
 
@@ -2918,7 +2906,6 @@ fn lyrics_stream_scrolls_optics_viewport_on_seek_and_supports_direct_pointer_dra
 
     let mut ui = Ui::headless().expect("headless ui");
     let app_icons = Icons::register(&mut ui);
-    fonts::register_stage_fonts(&mut ui);
     let sandbox = tempfile::tempdir().unwrap();
     let root = sandbox.path();
     let store = PersistenceStore::in_dir(root);
@@ -3041,6 +3028,14 @@ fn lyrics_stream_scrolls_optics_viewport_on_seek_and_supports_direct_pointer_dra
         "releasing upward drag must seek to a later cue (before={before_pos}, after={})",
         app.position_ms
     );
+
+    // A click above the center selects the earlier line without dragging.
+    let after_drag = app.position_ms;
+    app.set_pointer_state((820., 240.), true, true, false);
+    run_frame(&mut app);
+    app.set_pointer_state((820., 240.), false, false, true);
+    run_frame(&mut app);
+    assert!(app.position_ms < after_drag);
 
     app_icons.unregister(&mut ui);
 }
@@ -3224,7 +3219,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
         albums: &albums,
         device: None,
     };
-    let mut search_buf = SearchBuffers::new("");
+    let mut search_buf = WindowUi::new("");
     let mut playlist_dialog = PlaylistDialog::default();
     let (w, h) = (1_280.0, 800.0);
     let input = Input::new((w, h), 1.0 / 60.0);
@@ -3373,7 +3368,7 @@ fn mid_flight_lyrics_curtain_occludes_itself_dismisses_above_and_moves_chrome_un
         albums: &albums,
         device: None,
     };
-    let mut search_buf = SearchBuffers::new("");
+    let mut search_buf = WindowUi::new("");
     let mut playlist_dialog = PlaylistDialog::default();
     let (w, h) = (1_280.0, 800.0);
 
@@ -3783,7 +3778,17 @@ fn sfx_settings_renders_cleanly_across_column_breakpoint() {
         let sfx_input = Input::new((w, h), 1.0 / 60.0);
         for language in [Language::English, Language::SimplifiedChinese] {
             ui.frame(&sfx_input, |frame| {
-                settings(&mut app, frame, &app_icons, w, h, language, None, None);
+                settings(
+                    &mut fonts::WindowFonts::default(),
+                    &mut app,
+                    frame,
+                    &app_icons,
+                    w,
+                    h,
+                    language,
+                    None,
+                    None,
+                );
             });
             assert!(
                 ui.stats().overflow.is_empty(),
@@ -3852,6 +3857,7 @@ fn sfx_settings_readouts_switch_and_choices_update_their_own_parameters() {
     let mut render = |input: &Input| {
         ui.frame(input, |frame| {
             settings(
+                &mut fonts::WindowFonts::default(),
                 &mut app,
                 frame,
                 &app_icons,
@@ -4180,7 +4186,6 @@ fn fullbleed_floating_lyrics_allows_top_edge_drag_while_excluding_floating_butto
 
     let mut ui = Ui::headless().expect("headless ui");
     let app_icons = Icons::register(&mut ui);
-    fonts::register_stage_fonts(&mut ui);
     let sandbox = tempfile::tempdir().expect("create UI sandbox");
     let root = sandbox.path();
     let store = PersistenceStore::in_dir(root);
@@ -4281,7 +4286,6 @@ fn hidden_lyrics_overlay_suppresses_scroll_stream_and_keeps_dock() {
 
     let mut ui = Ui::headless().expect("headless ui");
     let app_icons = Icons::register(&mut ui);
-    fonts::register_stage_fonts(&mut ui);
     let sandbox = tempfile::tempdir().expect("create UI sandbox");
     let root = sandbox.path();
     let store = PersistenceStore::in_dir(root);
@@ -4565,7 +4569,17 @@ fn settings_reset_controls_render_cleanly_across_languages_and_viewports() {
         let input = Input::new((w, h), 1.0 / 60.0);
         for language in [Language::English, Language::SimplifiedChinese] {
             ui.frame(&input, |frame| {
-                settings(&mut app, frame, &app_icons, w, h, language, None, None);
+                settings(
+                    &mut fonts::WindowFonts::default(),
+                    &mut app,
+                    frame,
+                    &app_icons,
+                    w,
+                    h,
+                    language,
+                    None,
+                    None,
+                );
             });
             assert!(
                 ui.stats().overflow.is_empty(),
@@ -4581,7 +4595,15 @@ fn settings_reset_controls_render_cleanly_across_languages_and_viewports() {
     for language in [Language::English, Language::SimplifiedChinese] {
         ui.frame(&vis_input, |frame| {
             settings(
-                &mut app, frame, &app_icons, 1_280.0, 800.0, language, None, None,
+                &mut fonts::WindowFonts::default(),
+                &mut app,
+                frame,
+                &app_icons,
+                1_280.0,
+                800.0,
+                language,
+                None,
+                None,
             );
         });
         assert!(
@@ -4684,7 +4706,7 @@ fn lyrics_curtain_covers_window_controls_and_owns_their_input() {
     let mut ui = Ui::headless().unwrap();
     ui.set_scale(1.5);
     let icons = Icons::register(&mut ui);
-    let mut search = SearchBuffers::new("");
+    let mut search = WindowUi::new("");
     let mut playlist = PlaylistDialog::default();
     let galleries = Galleries {
         current: None,
@@ -4817,6 +4839,108 @@ fn lyrics_curtain_covers_window_controls_and_owns_their_input() {
             );
             app.observe_stage_fullscreen(state.can_fullscreen);
             assert_eq!(app.stage_fullscreen(), state.can_fullscreen);
+        }
+    }
+    icons.unregister(&mut ui);
+}
+
+#[test]
+fn plain_lyrics_scroll_without_seeking_or_emitting_a_vfx_window() {
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
+    let sandbox = tempfile::tempdir().unwrap();
+    let mut app = App::new(
+        AppConfig::default(),
+        PersistenceStore::in_dir(sandbox.path()),
+        &[],
+        SharedVisualState::default(),
+    )
+    .unwrap();
+    app.open_lyrics_sheet_immediate();
+    app.set_lyrics_content(Some(wavora_domain::LyricsContent::Plain(
+        "海风\n\nAnother verse\n".repeat(100),
+    )));
+    app.position_ms = 1234;
+    assert!(app.anchor_lyric_cue_at(1234).is_none());
+    assert_eq!(app.active_lyric_cues_at(1234), [] as [usize; 0]);
+    assert!(build_vfx_lyric_frame(&app).is_none());
+    let mut draw = |app: &mut App, delta| {
+        let mut input = Input::new((1280., 800.), 1.0 / 60.0);
+        input.set_cursor(820., 400.).set_scroll_pixels(0., delta);
+        ui.frame(&input, |frame| {
+            lyrics::lyrics(
+                app,
+                frame,
+                &icons,
+                1280.,
+                800.,
+                Language::English,
+                None,
+                wavora_visuals::vfx::ResolvedPresentation::default(),
+            );
+        });
+        let snap = ui.snapshot().unwrap();
+        ui.activate(&snap).unwrap();
+        lyrics::last_optics_scroll_y().unwrap()
+    };
+    draw(&mut app, 0.);
+    draw(&mut app, -240.);
+    app.set_pointer_state((820., 400.), true, true, false);
+    let y = draw(&mut app, 0.);
+    assert!(y > 0.);
+    assert!(!app.lyrics_drag_active());
+    assert_eq!(app.position_ms, 1234);
+    icons.unregister(&mut ui);
+}
+
+#[test]
+fn typography_expanded_picker_fits_both_locales_at_maximum_scale() {
+    let mut ui = Ui::headless().unwrap();
+    let icons = Icons::register(&mut ui);
+    let sandbox = tempfile::tempdir().unwrap();
+    let mut app = App::new(
+        AppConfig::default(),
+        PersistenceStore::in_dir(sandbox.path()),
+        &[],
+        SharedVisualState::default(),
+    )
+    .unwrap();
+    app.set_settings_category(SettingsCategory::System);
+    app.set_typography(wavora_fonts::Typography {
+        interface_percent: 110,
+        lyrics_percent: 120,
+        ..Default::default()
+    });
+    let mut fonts = fonts::WindowFonts::default();
+    fonts.sync(&app);
+    let picker = fonts.picker.as_mut().unwrap();
+    picker.open = Some(1);
+    picker.imports = vec![(
+        wavora_fonts::Source::Imported {
+            digest: "a".repeat(64),
+            index: 0,
+        },
+        "Extremely Long Font Name ".repeat(8),
+    )];
+    picker.removing = Some("a".repeat(64));
+    picker.installed = vec![(
+        wavora_fonts::Source::Installed("Test".into()),
+        "Test".into(),
+    )];
+    for w in [480., 960.] {
+        for language in [Language::English, Language::SimplifiedChinese] {
+            ui.frame(&Input::new((w, 800.), 1. / 60.), |frame| {
+                let _scope = fonts.registry.enter(frame, &fonts.resolved);
+                frame.set_text_scale(1.1);
+                settings(
+                    &mut fonts, &mut app, frame, &icons, w, 800., language, None, None,
+                );
+            });
+            assert!(
+                ui.stats().overflow.is_empty(),
+                "{w} {language:?} {:?}",
+                ui.stats().overflow
+            );
         }
     }
     icons.unregister(&mut ui);

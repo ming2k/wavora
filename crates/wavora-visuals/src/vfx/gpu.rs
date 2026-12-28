@@ -647,6 +647,11 @@ impl VfxGpuState {
         migrate_lyric_slots(&mut self.lyric_slots, desired_keys)
     }
 
+    pub(super) fn invalidate_text(&mut self) {
+        self.lyric_slots = [None, None, None];
+        self.track_info_slot = None;
+    }
+
     /// Whether slot `0=prev, 1=curr, 2=next` currently holds an uploaded GPU
     /// lyric texture (false while awaiting asynchronous rasterization).
     #[must_use]

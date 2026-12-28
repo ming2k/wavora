@@ -103,7 +103,7 @@ GStreamer decoder plugins.
 --workspace` contains no HTTP/TLS client). All state lives under XDG
 directories; nothing leaves the machine. No telemetry, no crash reporting.
 
-**Unsafe code.** All nine packages deny unsafe code by default. Review
+**Unsafe code.** All workspace packages deny unsafe code by default. Review
 local exceptions at the native boundaries, including image dimensions,
 buffer lengths and ownership of handles passed to Optics.
 
@@ -116,19 +116,19 @@ over-claiming. The Opus and ALAC tests decode real containers and verify the sam
 GStreamer 1.20 or newer for output (see README for the build matrix). X11
 is not supported.
 
-**Internationalization.** Wavora supports English and Simplified Chinese. External packs supply their own names and descriptions. CJK
-glyph coverage comes from font fallback, not bundled fonts.
+**Internationalization.** Wavora supports English and Simplified Chinese. External packs supply their own names and descriptions. The [offline defaults](../adr/0018-typography.md) cover Latin and Simplified Chinese. Other scripts and emoji can depend on system fallback.
 
-**Data format compatibility.** Synchronized lyrics use the W3C TTML
-standard (`.ttml`) with Apple Music timed text profile compatibility.
+**Data format compatibility.** [Local lyrics](lyrics-format.md) can be
+embedded or supplied as TTML or LRC sidecars. Timed formats share a validated
+timeline. Plain text has no synthesized timing.
 
 ## Maintainability
 
-**Workspace layering.** The binary and eight library crates follow the
+**Workspace layering.** The binary and its libraries follow the
 dependency graph in the [Workspace Reference](workspace.md).
 
 **Drift guards.** Two compile-free sync guards run in CI (`sync-guards` job) and as a pre-commit hook:
-- `scripts/check-packaging-sync.sh` — desktop MIME registration vs code;
+- `scripts/check-packaging-sync.sh` — desktop MIME registration, AppStream version and screenshot files;
 - `scripts/check-nfr-sync.sh` — this page's Constant Anchors table vs code.
 
 **Documentation governance.** Three routing gates (time/audience/cognitive

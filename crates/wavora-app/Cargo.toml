@@ -13,6 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 wavora-domain.workspace = true
+wavora-fonts.workspace = true
 wavora-i18n.workspace = true
 wavora-library.workspace = true
 wavora-media.workspace = true

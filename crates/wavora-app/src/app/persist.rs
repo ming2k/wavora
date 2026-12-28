@@ -15,6 +15,11 @@ impl App {
     }
 
     #[must_use]
+    pub fn fonts_dir(&self) -> PathBuf {
+        self.persistence_store.fonts_dir()
+    }
+
+    #[must_use]
     pub fn artwork_cache_dir(&self) -> PathBuf {
         self.persistence_store.artwork_cache_dir()
     }

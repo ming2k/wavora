@@ -31,6 +31,8 @@ if [[ "$tag" != "v$version" ]]; then
     exit 1
 fi
 
+bash scripts/check-packaging-sync.sh "$version"
+
 name="wavora-$tag-$arch-linux"
 root=$(mktemp -d "$target_dir/package.XXXXXXXX")
 trap 'rm -rf "$root"' EXIT
@@ -38,22 +40,6 @@ STAGE_DIR="$root/$name"
 
 install -Dm644 packaging/com.hihusky.wavora.metainfo.xml \
     "$STAGE_DIR/share/metainfo/com.hihusky.wavora.metainfo.xml"
-python3 - "$STAGE_DIR/share/metainfo/com.hihusky.wavora.metainfo.xml" "$version" <<'PYTHON'
-from datetime import date
-import sys
-import xml.etree.ElementTree as ET
-
-path, version = sys.argv[1:]
-tree = ET.parse(path)
-releases = tree.find("releases")
-if releases is None:
-    sys.exit("Missing AppStream releases element")
-if not any(entry.get("version") == version for entry in releases.findall("release")):
-    releases.insert(0, ET.Element("release", version=version, date=date.today().isoformat()))
-ET.indent(tree)
-tree.write(path, encoding="utf-8", xml_declaration=True)
-PYTHON
-
 install -Dm755 "$binary" "$STAGE_DIR/bin/wavora"
 install -Dm644 packaging/com.hihusky.wavora.desktop \
   "$STAGE_DIR/share/applications/com.hihusky.wavora.desktop"
@@ -68,8 +54,10 @@ for file in README.md README.zh.md; do
   # The source docs live outside the archive. Link to the matching release.
   sed "s|](docs/|](https://github.com/ming2k/wavora/blob/$tag/docs/|g" "$file" > "$STAGE_DIR/$file"
 done
-install -Dm644 assets/fonts/cormorant-garamond/OFL.txt \
-  "$STAGE_DIR/share/licenses/wavora/cormorant-garamond/OFL.txt"
+families=(cormorant-garamond noto-sans-sc)
+for family in "${families[@]}"; do
+  install -Dm644 "assets/fonts/$family/OFL.txt" "$STAGE_DIR/share/licenses/wavora/$family/OFL.txt"
+done
 
 archive="$name.tar.gz"
 tar -C "$root" --owner=0 --group=0 --sort=name -czf "$root/$archive" "$name"
@@ -79,6 +67,10 @@ mkdir "$root/check"
 tar -C "$root/check" -xzf "$root/$archive"
 unpacked="$root/check/$name/bin/wavora"
 cmp "$binary" "$unpacked"
+cmp packaging/com.hihusky.wavora.metainfo.xml "$root/check/$name/share/metainfo/com.hihusky.wavora.metainfo.xml"
+for family in "${families[@]}"; do
+  cmp "assets/fonts/$family/OFL.txt" "$root/check/$name/share/licenses/wavora/$family/OFL.txt"
+done
 test "$("$unpacked" --version)" = "wavora $version"
 "$unpacked" --help > "$root/help"
 grep -Fq "wavora playlist" "$root/help"

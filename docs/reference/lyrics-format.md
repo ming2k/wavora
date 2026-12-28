@@ -1,47 +1,83 @@
-# Wavora Timed Lyrics (W3C TTML)
+# Lyrics in Wavora
 
-Wavora adopts the **W3C Timed Text Markup Language (TTML)** standard as its canonical
-sidecar format for synchronized lyrics. Wavora's implementation is directly aligned
-with the **Apple Music Timed Text / Syllable Lyrics profile**, providing support
-for syllable-level word timing, multiple vocal tracks (lead and backing vocals),
-and multi-language translations without relying on proprietary formats.
+Wavora reads local lyrics in the background when a track loads. Audio files
+are opened read-only. No network lookup, tag writing or library rescan is needed.
 
-Its canonical filename suffix is `.ttml`.
+## Sources
 
-## File discovery
+| Location | Recognized input |
+| --- | --- |
+| Beside `Signal.flac` | `Signal.flac.ttml`, `Signal.ttml`, `Signal.flac.lrc`, `Signal.lrc` |
+| FLAC, Ogg Vorbis and Opus | Vorbis comments named `LYRICS`, `SYNCEDLYRICS`, `UNSYNCEDLYRICS` or `LYRICS_TTML` |
+| MP3 | ID3v2 `USLT`, `SYLT` and user text frames with the lyric names above |
+| M4A (AAC or ALAC) | MP4 `©lyr` |
 
-For an audio track such as `Signal.flac`, Wavora checks sidecar files in the following order:
+Text fields can hold plain text, LRC, Enhanced LRC or TTML. Wavora detects
+timing from the payload, even for `USLT`. The custom `LYRICS_TTML` field
+specifically requires TTML. Sidecars use UTF-8. Each sidecar or decoded text
+candidate is limited to 4 MiB. ID3 SYLT supports millisecond and MPEG frame
+clocks, Latin-1, UTF-8 and UTF-16. Line breaks separate lines, and multiple
+timestamps within a line define segments.
 
-1. `Signal.flac.ttml` (collision-safe form, prioritizes full filename)
-2. `Signal.ttml` (stem form)
+## Selection and playback
 
-The first existing file is loaded. Files must use UTF-8 and must not exceed 4 MiB.
+Each candidate must pass parsing, timeline validation and applicable media
+binding checks. A failure leaves the remaining candidates eligible. Wavora
+keeps diagnostics for rejected candidates and reports a load error if none
+succeed. A missing lyric is distinct from a broken one.
 
-## Architecture
+1. Prefer timed segments, then timed lines, then plain text.
+2. At equal precision, prefer TTML for its vocal tracks and translations.
+3. On a further tie, prefer a sidecar, then the full audio filename over
+   the stem. Equivalent embedded candidates keep their tag order.
 
-Wavora decodes standard TTML documents directly into its high-performance in-memory
-domain representation (`LyricsDocument`). This decouples external industry-standard
-exchange formats from internal GPU-accelerated rendering and analysis.
+The media layer supplies `LyricsContent` and source information. Timed
+formats share one `LyricsDocument`, playback clock and GPU lyric window.
+Click a timed line to seek, or drag and release to select the centered line.
+Plain text preserves paragraphs and scrolls freely without generating
+timestamps, active lines, seeks or synchronized shader input.
+
+## Desktop lyrics over MPRIS
+
+On Linux, clients on your session bus can read the selected track’s lyrics
+even when the lyrics view is closed. With Wavora running, use this command
+after the lyrics load.
+
+```sh
+playerctl -p wavora metadata xesam:asText
+```
+
+The field contains plain text. Timed tracks include original lines in playback
+order, including backing vocals and repeats. Explicitly tagged translations
+and romanizations are excluded. Wavora keeps unlabelled parallel lines.
+Desktop clients decide whether to display the text.
+
+The field is absent while a new track loads, when no usable lyrics exist,
+or when the complete text exceeds Wavora’s 256 KiB export limit.
+The in-app lyrics view still uses the full selected source.
+See [ADR-0019](../adr/0019-mpris.md).
+
+## LRC and Enhanced LRC
 
 ```text
-┌────────────────────────────────────────┐
-│  W3C TTML File (.ttml / Apple Music)   │
-└───────────────────┬────────────────────┘
-                    │ quick-xml TTML parser
-                    ▼
-┌────────────────────────────────────────┐
-│  Wavora In-Memory Timed Text Model     │
-│  - Logical Tracks (Lead, Backing)      │
-│  - Timed Cues (start_ms, end_ms)       │
-│  - Text Variants (original, translated)│
-│  - Word Segments (karaoke animation)   │
-└───────────────────┬────────────────────┘
-                    │
-                    ▼
-┌────────────────────────────────────────┐
-│  Active-Cue Calculation & UI Rendering │
-└────────────────────────────────────────┘
+[ti:Sea breeze]
+[offset:+100]
+[00:01.20][00:05.20]Repeated line
+[00:08.00]<00:08.00>Sea <00:08.50>breeze<00:09.00>
+[00:10.00]
 ```
+
+Fractions have one to three decimal places. A positive LRC offset advances
+lyrics in milliseconds. Multiple leading timestamps repeat a line. An empty
+timed line ends the previous line for an instrumental break. Simultaneous
+lines remain separate. Inline timestamps are absolute. A final empty marker
+closes the last segment. Missing ends use the next line or a four-second
+fallback at the end of the timeline.
+
+## TTML
+
+Wavora reads a subset of W3C TTML and Apple Music timed text, including
+timed spans, backing vocals and translations.
 
 ## Complete examples
 

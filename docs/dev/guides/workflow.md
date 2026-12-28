@@ -36,13 +36,14 @@ CI runs these checks. The pre-commit hook also checks packaging and NFR anchors.
 
 | Check | Command | Covers |
 | :--- | :--- | :--- |
-| Packaging sync | `bash scripts/check-packaging-sync.sh` | Desktop `MimeType=` matches `SUPPORTED_AUDIO_MIME_TYPES` (compile-free) |
+| Packaging sync | `bash scripts/check-packaging-sync.sh` | Desktop MIME types, leading AppStream version and screenshot URLs (Python 3.11+) |
 | NFR anchor sync | `bash scripts/check-nfr-sync.sh` | `docs/reference/nonfunctional.md` Constant Anchors match source (compile-free) |
 | Icon sync | Regenerate SVGs in a temporary directory and compare both variants | Generated glyphs match checked-in assets |
-| Formatting | `cargo fmt --all --check` | Rust formatting across all 9 crates |
+| Formatting | `cargo fmt --all --check` | Rust formatting across the workspace |
 | Lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | Pedantic Clippy + `unsafe_code = "deny"` |
 | Optics pin | `cargo nextest run --locked --test optics_pin` | Single release tag, `features = ["static"]`, 9-package lockfile parity |
 | Unit & integration tests | `cargo nextest run --locked --profile ci --workspace --all-targets` | Full workspace test suite |
+| Desktop controls | [Private D-Bus test](../../adr/0019-mpris.md#verification) | MPRIS methods, signals and name release in an isolated session |
 | Doc tests | `cargo test --doc --locked --workspace` | Inline Rust documentation examples |
 | Release build & static link | `cargo build --workspace --release --locked` + `scripts/package-release.sh` | Checks native libraries, verifies the release tag when supplied and packages the tested binary |
 

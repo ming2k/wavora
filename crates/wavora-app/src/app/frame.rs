@@ -853,10 +853,17 @@ mod tests {
         app.edit_timeline(0.25);
         assert_eq!(app.timeline_position_ms(), 30_000);
         app.handle_audio_event(AudioEvent::EndOfStream { epoch });
+        let stopped = app.position_epoch;
+        assert_ne!(stopped, epoch);
+        app.handle_audio_event(AudioEvent::Position {
+            epoch,
+            position_ms: 119_900,
+            duration_ms: 120_000,
+        });
         // The native widget can still report motion until the button is released.
         app.edit_timeline(0.5);
         app.set_pointer_state((0.0, 0.0), false, false, true);
-        assert_eq!(app.position_epoch, epoch);
+        assert_eq!(app.position_epoch, stopped);
         assert_eq!(app.timeline_position_ms(), app.duration_ms);
         assert_eq!(app.playback_state, PlaybackState::Stopped);
         assert!(app.loaded_uri.is_none());

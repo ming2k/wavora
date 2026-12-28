@@ -312,7 +312,12 @@ REPEAT = (
 outline("repeat", REPEAT)
 outline("repeat-one", REPEAT + p("M10.8 10.3 12.3 9.5v5.2"))
 
-SPEAKER = "M3 10a1.5 1.5 0 0 1 1.5-1.5h2.3L11 5v14l-4.2-3.5H4.5A1.5 1.5 0 0 1 3 14z"
+# Round both the throat and the lip of the cone in the geometry itself.
+SPEAKER = (
+    "M3 10a1.5 1.5 0 0 1 1.5-1.5H6q.7 0 1.25-.45L10 5.8"
+    "Q11.5 4.6 11.5 6.5v11q0 1.9-1.5.7l-2.75-2.25Q6.7 15.5 6 15.5"
+    "H4.5A1.5 1.5 0 0 1 3 14z"
+)
 outline("volume-high", p(SPEAKER) + p("M15 9.2a4 4 0 0 1 0 5.6") + p("M18 6.3a8 8 0 0 1 0 11.4"))
 outline("volume-low", p(SPEAKER) + p("M15 9.2a4 4 0 0 1 0 5.6"))
 outline("volume-mute", p(SPEAKER) + p("M15.5 9.5l5 5M20.5 9.5l-5 5"))

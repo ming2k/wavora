@@ -13,8 +13,11 @@ For exact crate responsibilities and dependency edges, see the
 
 The interface runs on the Optics host thread. It owns headless `App` state
 (`wavora-app`), builds the `optics-ui` tree (`wavora-ui`), and dispatches
-commands to dedicated workers. An ordered worker writes history and loads
-sidecars. The app resolves history against current track metadata and ignores
+commands to dedicated workers. The GUI owns the optional
+[MPRIS session](../adr/0019-mpris.md). Its bus worker reads snapshots and
+forwards commands to the host thread. Headless commands never register a player.
+
+An ordered worker writes history and loads local lyrics. The app resolves history against current track metadata and ignores
 lyrics for superseded requests. `App::tick` batches scan observations by
 session boundary.
 
@@ -28,7 +31,7 @@ user input ──> App state (wavora-app) ──> audio worker ──> stretcher
                     │    └── batched observations                     └─> GPU stage renderer
                     │             ▲
                     ├─> scanner and watcher workers ──> artwork cache
-                    ├─> playback I/O worker ──> history and lyric sidecars
+                    ├─> playback I/O worker ──> history and local lyrics
                     └─> settings writer ──> atomic JSON preferences
 ```
 
@@ -59,9 +62,10 @@ Closing the detail view releases those rows while the queue keeps its source.
 Row menus and selection follow the entry ID across edits. The [continuation protocol](../adr/0017-playback-pipeline.md)
 prepares one successor and commits the queue at its audible boundary.
 
-Synchronized lyrics live outside both the audio stream and catalog: the media
-layer resolves a bounded `.ttml` sidecar beside the audio file and
-`wavora-domain` validates it before display. See the
+The media layer evaluates TTML and LRC sidecars alongside embedded tags.
+It ranks valid candidates by timing precision, format and source.
+`wavora-domain` validates the shared timeline. Plain text stays scrollable
+without entering the synchronized renderer. See the
 [Lyrics Format](../reference/lyrics-format.md).
 
 ## Reactive Library, Identity, and Artwork Cache
