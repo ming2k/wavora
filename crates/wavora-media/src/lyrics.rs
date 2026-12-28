@@ -11,13 +11,13 @@ use wavora_domain::{LyricsContent, LyricsDocument, LyricsTiming};
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LyricsOrigin {
     Sidecar(PathBuf),
     Embedded { audio: PathBuf, field: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LyricsFormat {
     Plain,
     Lrc,
@@ -26,7 +26,7 @@ pub enum LyricsFormat {
     Ttml,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone)]
 pub struct LoadedLyrics {
     pub content: LyricsContent,
     pub origin: LyricsOrigin,
@@ -114,54 +114,6 @@ pub fn lyric_sidecar_paths(audio: &Path) -> Vec<PathBuf> {
         }
     }
     paths
-}
-
-/// Bump for changes to discovery, ranking, parsing, binding or the cache codec.
-pub const LYRICS_INDEX_VERSION: u32 = 1;
-
-/// Fingerprint all candidates, including absent slots. Uncertain observations
-/// bypass caching. Duration and signature are inputs to TTML validation.
-#[must_use]
-pub fn lyrics_source_key(uri: &str, duration_ms: u64, signature: &[u8; 32]) -> Option<[u8; 32]> {
-    let audio = file_uri_to_path(uri)?;
-    let mut hash = blake3::Hasher::new();
-    hash.update(uri.as_bytes())
-        .update(&duration_ms.to_le_bytes())
-        .update(signature);
-    for (slot, path) in std::iter::once(audio.clone())
-        .chain(lyric_sidecar_paths(&audio))
-        .enumerate()
-    {
-        let metadata = match path.metadata() {
-            Ok(m) if m.is_file() => m,
-            Err(e) if slot != 0 && e.kind() == std::io::ErrorKind::NotFound => {
-                hash.update(&[0]);
-                continue;
-            }
-            _ => return None,
-        };
-        let file = crate::library::file_identity(&metadata);
-        hash.update(&[1])
-            .update(&file.size_bytes.to_le_bytes())
-            .update(
-                &metadata
-                    .modified()
-                    .ok()?
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()?
-                    .as_nanos()
-                    .to_le_bytes(),
-            )
-            .update(&file.device.unwrap_or_default().to_le_bytes())
-            .update(&file.inode.unwrap_or_default().to_le_bytes());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            hash.update(&metadata.ctime().to_le_bytes())
-                .update(&metadata.ctime_nsec().to_le_bytes());
-        }
-    }
-    Some(*hash.finalize().as_bytes())
 }
 
 /// Resolve the most precise valid candidate, preferring TTML then external

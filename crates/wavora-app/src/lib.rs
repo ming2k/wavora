@@ -4,7 +4,7 @@ pub mod persistence;
 
 pub use app::{
     AlbumSummary, App, AppError, CatalogStats, DAILY_MIX_LIMIT, FrameSignals, HomeShelf,
-    LyricsRebuild, PlaybackModeToast, PlaybackSpeedToast, PresentationDecision, QueueSource,
+    IndexRebuild, PlaybackModeToast, PlaybackSpeedToast, PresentationDecision, QueueSource,
     SettingsCategory, ShortcutAction, SoundKind, TrackMenuAction, TrackMenuTarget, TransientToast,
     View, build_albums, command_line_open_stage, command_line_paths, command_line_view,
 };

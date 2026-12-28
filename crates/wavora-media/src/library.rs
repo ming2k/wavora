@@ -171,6 +171,19 @@ pub struct CachedAudioEvidence {
     pub acoustic_fingerprint: Option<AcousticFingerprint>,
 }
 
+impl CachedAudioEvidence {
+    /// Whether this entry's derived metadata or acoustic fingerprint is behind
+    /// the current indexer versions and needs a background refresh.
+    #[must_use]
+    pub fn needs_index_refresh(&self) -> bool {
+        self.metadata_version != METADATA_INDEX_VERSION
+            || self
+                .acoustic_fingerprint
+                .as_ref()
+                .is_none_or(|f| f.algorithm != ACOUSTIC_FINGERPRINT_ALGORITHM)
+    }
+}
+
 /// Path-keyed audio-evidence cache with an identity index.
 ///
 /// Reconnecting a moved file needs a lookup by `(device, inode)` — the path
@@ -310,6 +323,7 @@ pub(crate) enum LibraryCommand {
         uris: Vec<String>,
         roots: Vec<PathBuf>,
     },
+    RefreshTracks(Vec<PathBuf>),
     WatchDelta {
         scan: Vec<PathBuf>,
         removed_files: Vec<PathBuf>,
@@ -317,6 +331,8 @@ pub(crate) enum LibraryCommand {
     },
     SetAudioEvidenceCache(HashMap<PathBuf, CachedAudioEvidence>),
     SetArtworkCacheDir(PathBuf),
+    ClearArtworkCache,
+    FinishIndexRebuild,
     PruneArtworkCache {
         active_hashes: HashSet<[u8; 32]>,
         expected_generation: u64,
@@ -333,6 +349,20 @@ pub enum LibraryEvent {
         discovered: usize,
         rejected: usize,
     },
+    /// A targeted background refresh of stale catalog rows started (triggered
+    /// automatically after an index version upgrade or an interrupted rebuild).
+    IndexRefreshStarted {
+        total: usize,
+    },
+    /// Targeted background refresh finished without tombstoning unavailable
+    /// files or discovering un-imported paths.
+    IndexRefreshFinished {
+        refreshed: usize,
+        skipped: usize,
+    },
+    /// FIFO barrier signalling that every scan/refresh command queued as part
+    /// of an index rebuild or automatic backfill has completed.
+    IndexRebuildCompleted,
     Track(Box<ScannedTrack>),
     /// A file whose cached audio evidence still matches; decoding it again
     /// would not change the catalog, so only its scan presence is reported.
@@ -472,6 +502,17 @@ impl LibraryScanner {
             .send(LibraryCommand::ReconcileLooseTracks { uris, roots });
     }
 
+    /// Re-probes a targeted list of existing catalog paths whose derived
+    /// metadata or acoustic fingerprint is behind the current index version,
+    /// without walking directories or tombstoning offline files.
+    pub fn refresh_tracks(&self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.scan_generation.fetch_add(1, Ordering::AcqRel);
+        let _ = self.commands.send(LibraryCommand::RefreshTracks(paths));
+    }
+
     pub fn set_audio_evidence_cache(&self, cache: HashMap<PathBuf, CachedAudioEvidence>) {
         let _ = self
             .commands
@@ -482,6 +523,19 @@ impl LibraryScanner {
         let _ = self
             .commands
             .send(LibraryCommand::SetArtworkCacheDir(dir.into()));
+    }
+
+    /// Clears derived artwork thumbnails on disk in FIFO order ahead of
+    /// subsequent scan commands.
+    pub fn clear_artwork_cache(&self) {
+        self.scan_generation.fetch_add(1, Ordering::AcqRel);
+        let _ = self.commands.send(LibraryCommand::ClearArtworkCache);
+    }
+
+    /// Posts a FIFO completion barrier after the commands of an index rebuild
+    /// or automatic stale-row backfill.
+    pub fn finish_index_rebuild(&self) {
+        let _ = self.commands.send(LibraryCommand::FinishIndexRebuild);
     }
 
     pub fn prune_artwork_cache(&self, active_hashes: HashSet<[u8; 32]>) {
@@ -587,6 +641,20 @@ fn library_worker(
                     rejected,
                 });
             }
+            LibraryCommand::RefreshTracks(paths) => {
+                for path in &paths {
+                    rejected_watched.remove(path);
+                }
+                let _ = events.send(LibraryEvent::IndexRefreshStarted { total: paths.len() });
+                let (refreshed, skipped) = scan_paths_parallel(
+                    &paths,
+                    &audio_evidence_cache,
+                    artwork_cache.as_ref(),
+                    events,
+                    shutdown,
+                );
+                let _ = events.send(LibraryEvent::IndexRefreshFinished { refreshed, skipped });
+            }
             LibraryCommand::Scan(root) => {
                 // Manual / startup scan starts fresh with respect to previously
                 // rejected watched files so genuinely broken files are still
@@ -661,7 +729,17 @@ fn library_worker(
                     .replace(cache);
             }
             LibraryCommand::SetArtworkCacheDir(dir) => {
-                artwork_cache = Some(ArtworkDiskCache::new(dir));
+                let cache = ArtworkDiskCache::new(dir);
+                let _ = cache.ensure_format_version();
+                artwork_cache = Some(cache);
+            }
+            LibraryCommand::ClearArtworkCache => {
+                if let Some(cache) = artwork_cache.as_ref() {
+                    let _ = cache.clear();
+                }
+            }
+            LibraryCommand::FinishIndexRebuild => {
+                let _ = events.send(LibraryEvent::IndexRebuildCompleted);
             }
             LibraryCommand::PruneArtworkCache {
                 active_hashes,

@@ -1,16 +1,16 @@
 ---
 id: ADR-0020
 title: "Per-track index versions and rebuildable lyrics"
-status: accepted
+status: superseded
 date: 2026-12-28
 scope: catalog/wavora-library, media/wavora-media, app/wavora-app
-superseded_by: null
+superseded_by: ADR-0022
 negative_knowledge: true
 ---
 
 # 0020. Per-track index versions and rebuildable lyrics
 
-- Status: Accepted
+- Status: Superseded by [ADR-0022](0022-unified-versioned-library-index-and-on-demand-lyrics.md)
 - Date: 2026-12-28
 - Amends: [ADR-0002](0002-event-driven-indexing-and-drift-elimination.md) and [ADR-0012](0012-playlist-automation.md) for catalog upgrades
 - Extends: [ADR-0017](0017-playback-pipeline.md) for lyric reads

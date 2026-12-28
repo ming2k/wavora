@@ -1,4 +1,6 @@
-use crate::artwork::{ArtworkCache, ArtworkGallery, configure_artwork_store};
+use crate::artwork::{
+    ArtworkCache, ArtworkGallery, clear_resolved_artwork_hashes, configure_artwork_store,
+};
 use crate::ui::icons::Icons;
 use optics_app::{Application, Config, DevtoolsMode, StartHost, StopHost};
 use optics_ui::{MouseButton, key};
@@ -365,6 +367,7 @@ pub fn run() -> Result<(), UiError> {
     let lyrics_visible = Rc::clone(&gestures.lyrics_visible);
     let mut previous_window = optics_window::WindowState::default();
     let mut edge_cursor = optics_window::Cursor::Default;
+    let mut observed_artwork_generation = app.artwork_generation();
     Application::builder(window)
         .on_event(move |event| gestures.on_event(event))
         .on_start(move |host: StartHost| {
@@ -533,6 +536,16 @@ pub fn run() -> Result<(), UiError> {
             // exceeding the frame budget even when multiple surfaces open at once.
             let frame_sync_deadline = Instant::now() + Duration::from_millis(4);
             let mut artwork_changed = false;
+            let current_artwork_generation = app.artwork_generation();
+            if current_artwork_generation != observed_artwork_generation {
+                observed_artwork_generation = current_artwork_generation;
+                clear_resolved_artwork_hashes();
+                build_artwork.borrow_mut().invalidate();
+                build_playlist_artwork.borrow_mut().invalidate();
+                build_queue_artwork.borrow_mut().invalidate();
+                build_album_artwork.borrow_mut().invalidate();
+                artwork_changed = true;
+            }
             let artwork = {
                 let mut cache = build_artwork.borrow_mut();
                 cache.select(app.current_track().map(|track| track.uri.as_str()));

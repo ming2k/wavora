@@ -20,6 +20,10 @@ const ARTWORK_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp"];
 /// cards) without upscaling and lets the UI upload decoded pixels directly to
 /// the GPU without a runtime CPU resize pass.
 pub const THUMBNAIL_MAX_EDGE: u32 = 384;
+/// Bump whenever cached thumbnail geometry, codec, or quality changes so older
+/// on-disk thumbnails are invalidated automatically before regeneration.
+pub const ARTWORK_CACHE_VERSION: u32 = 1;
+const FORMAT_VERSION_FILE: &str = ".format-version";
 const THUMBNAIL_JPEG_QUALITY: u8 = 85;
 const MAX_DECODE_DIMENSION: u32 = 8_192;
 const MAX_DECODE_ALLOCATION: u64 = 96 * 1024 * 1024;
@@ -95,6 +99,9 @@ impl ArtworkDiskCache {
         }
         let encoded = encode_thumbnail_jpeg(raw_bytes)?;
         write_atomic(&destination, &encoded).ok()?;
+        if !self.root.join(FORMAT_VERSION_FILE).is_file() {
+            let _ = self.write_format_version(ARTWORK_CACHE_VERSION);
+        }
         Some(hash)
     }
 
@@ -102,6 +109,56 @@ impl ArtworkDiskCache {
     /// before self-healing from source media).
     pub fn remove(&self, hash: &[u8; 32]) {
         let _ = fs::remove_file(self.path_for(hash));
+    }
+
+    /// Removes every cached thumbnail and temporary file while preserving
+    /// unrelated files and symbolic links. Re-stamps the current cache format
+    /// version when the root directory exists.
+    #[must_use]
+    pub fn clear(&self) -> usize {
+        let removed = self.prune_unreferenced(&HashSet::new());
+        if self.root.is_dir() {
+            let _ = self.write_format_version(ARTWORK_CACHE_VERSION);
+        }
+        removed
+    }
+
+    /// Ensures cached thumbnails on disk match [`ARTWORK_CACHE_VERSION`].
+    ///
+    /// Existing v1 directories without a version marker are stamped in place so
+    /// upgrades without a format change reuse every thumbnail. A mismatch clears
+    /// stale thumbnails and returns `true`.
+    ///
+    /// # Errors
+    /// Returns an error if the version marker cannot be written.
+    pub fn ensure_format_version(&self) -> io::Result<bool> {
+        self.ensure_format_version_is(ARTWORK_CACHE_VERSION)
+    }
+
+    fn ensure_format_version_is(&self, expected: u32) -> io::Result<bool> {
+        if !self.root.is_dir() {
+            return Ok(false);
+        }
+        let version_path = self.root.join(FORMAT_VERSION_FILE);
+        match fs::read_to_string(&version_path) {
+            Ok(raw) if raw.trim().parse::<u32>().ok() == Some(expected) => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && expected == 1 => {
+                self.write_format_version(expected)?;
+                Ok(false)
+            }
+            _ => {
+                let _ = self.prune_unreferenced(&HashSet::new());
+                self.write_format_version(expected)?;
+                Ok(true)
+            }
+        }
+    }
+
+    fn write_format_version(&self, version: u32) -> io::Result<()> {
+        write_atomic(
+            &self.root.join(FORMAT_VERSION_FILE),
+            version.to_string().as_bytes(),
+        )
     }
 
     /// Removes cached thumbnails whose hashes are no longer in `active_hashes`,
@@ -512,5 +569,44 @@ mod tests {
         assert_eq!(removed, 1);
         assert!(cache.contains(&hash_a));
         assert!(!cache.contains(&hash_b));
+    }
+
+    #[test]
+    fn disk_cache_clears_and_tracks_format_version() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = ArtworkDiskCache::new(root.path());
+        let bytes = png_bytes(128, 128, [42, 84, 126]);
+        let hash = cache.ensure_cached(&bytes).expect("cache cover");
+        assert_eq!(
+            fs::read_to_string(root.path().join(FORMAT_VERSION_FILE)).unwrap(),
+            ARTWORK_CACHE_VERSION.to_string()
+        );
+
+        // Legacy v1 directory without marker keeps existing thumbnails and stamps v1.
+        fs::remove_file(root.path().join(FORMAT_VERSION_FILE)).unwrap();
+        assert!(!cache.ensure_format_version_is(1).unwrap());
+        assert!(cache.contains(&hash));
+        assert_eq!(
+            fs::read_to_string(root.path().join(FORMAT_VERSION_FILE)).unwrap(),
+            "1"
+        );
+
+        // Matching version is a no-op.
+        assert!(!cache.ensure_format_version_is(1).unwrap());
+        assert!(cache.contains(&hash));
+
+        // Bumping the expected format version clears stale thumbnails and restamps.
+        assert!(cache.ensure_format_version_is(2).unwrap());
+        assert!(!cache.contains(&hash));
+        assert_eq!(
+            fs::read_to_string(root.path().join(FORMAT_VERSION_FILE)).unwrap(),
+            "2"
+        );
+
+        // Explicit clear removes cached thumbnails while keeping the version marker.
+        let hash2 = cache.ensure_cached(&bytes).expect("recache");
+        assert_eq!(cache.clear(), 1);
+        assert!(!cache.contains(&hash2));
+        assert!(root.path().join(FORMAT_VERSION_FILE).is_file());
     }
 }

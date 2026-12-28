@@ -4,7 +4,7 @@ mod typography;
 use super::equalizer::{self, EffectsMutation};
 use super::kit::{self, Tone};
 use super::*;
-use wavora_app::{AppearancePreference, LyricsRebuild, SoundKind};
+use wavora_app::{AppearancePreference, IndexRebuild, SoundKind};
 
 pub(super) const PAGE_PAD: f32 = space::XL;
 const _: () = assert!(PAGE_PAD >= crate::ui_widgets::SCROLLBAR_RESERVE);
@@ -627,7 +627,6 @@ fn library_settings(
     let compact = inner_width < COMPACT_SETTINGS_WIDTH;
     library_folders_card(app, frame, app_icons, compact, language);
     library_scanning_card(app, frame, app_icons, compact, language);
-    library_lyrics_card(app, frame, app_icons, compact, language);
     section(
         frame,
         text(language, Key::LocalStorage),
@@ -636,80 +635,6 @@ fn library_settings(
     );
     kit::card(frame, |frame| {
         folders::format_gallery(frame, app_icons, inner_width, language);
-    });
-}
-
-fn library_lyrics_card(
-    app: &mut App,
-    frame: &mut Frame,
-    icons: &Icons,
-    compact: bool,
-    language: Language,
-) {
-    let status = app.lyrics_rebuild_status();
-    let busy = status.busy();
-    kit::card(frame, |frame| {
-        row(
-            frame,
-            text(language, Key::LyricsIndex),
-            text(language, Key::LyricsSources),
-            compact,
-            |frame| {
-                if busy {
-                    kit::text_strong(
-                        frame,
-                        text(language, Key::LyricsRebuilding),
-                        type_scale::LABEL,
-                        palette().accent_ink,
-                    );
-                } else if kit::button_sm(
-                    frame,
-                    "settings-rebuild-lyrics",
-                    text(language, Key::LyricsRebuild),
-                    Some(icons.get(Glyph::Refresh)),
-                    Tone::Filled,
-                )
-                .clicked
-                {
-                    app.rebuild_lyrics_index();
-                }
-            },
-        );
-        kit::text(
-            frame,
-            text(language, Key::LyricsRebuildDesc),
-            type_scale::CAPTION,
-            palette().text_secondary,
-        );
-        let detail = match status {
-            LyricsRebuild::Idle | LyricsRebuild::Queued => return,
-            LyricsRebuild::Failed => text(language, Key::LyricsRebuildFailed).to_owned(),
-            LyricsRebuild::Running { checked } => {
-                let count = format_count(checked);
-                match language {
-                    Language::English => format!("Tracks checked · {count}"),
-                    Language::SimplifiedChinese => format!("已检查 {count} 首"),
-                }
-            }
-            LyricsRebuild::Finished { checked, skipped } => {
-                let indexed = format_count(checked - skipped);
-                let skipped = format_count(skipped);
-                match language {
-                    Language::English => {
-                        format!("Rebuild complete · Indexed {indexed} · Skipped {skipped}")
-                    }
-                    Language::SimplifiedChinese => {
-                        format!("重建完成 · 已索引 {indexed} 首 · 跳过 {skipped} 首")
-                    }
-                }
-            }
-        };
-        kit::text(
-            frame,
-            &detail,
-            type_scale::CAPTION,
-            palette().text_secondary,
-        );
     });
 }
 
@@ -785,6 +710,9 @@ fn library_scanning_card(
     compact: bool,
     language: Language,
 ) {
+    let rebuild_status = app.index_rebuild_status();
+    let rebuild_busy = rebuild_status.busy();
+    let library_busy = app.scanning || rebuild_busy;
     section(
         frame,
         text(language, Key::ScanPolicy),
@@ -819,7 +747,7 @@ fn library_scanning_card(
                 text(language, Key::ManualRescanDesc),
                 compact,
                 |frame| {
-                    let label = if app.scanning {
+                    let label = if library_busy {
                         text(language, Key::Scanning)
                     } else {
                         text(language, Key::RescanLibrary)
@@ -829,21 +757,110 @@ fn library_scanning_card(
                         "settings-rescan",
                         label,
                         Some(app_icons.get(Glyph::Refresh)),
-                        if app.scanning {
+                        if library_busy {
                             Tone::Active
                         } else {
                             Tone::Filled
                         },
                     )
                     .clicked
-                        && !app.scanning
+                        && !library_busy
                     {
                         app.rescan_library();
                     }
                 },
             );
+            row(
+                frame,
+                text(language, Key::LibraryIndex),
+                text(language, Key::LibraryIndexDesc),
+                compact,
+                |frame| {
+                    if rebuild_busy {
+                        kit::text_strong(
+                            frame,
+                            text(language, Key::RebuildingIndex),
+                            type_scale::LABEL,
+                            palette().accent_ink,
+                        );
+                    } else if kit::button_sm(
+                        frame,
+                        "settings-rebuild-index",
+                        text(language, Key::RebuildIndex),
+                        Some(app_icons.get(Glyph::Refresh)),
+                        Tone::Filled,
+                    )
+                    .clicked
+                        && !library_busy
+                    {
+                        app.rebuild_library_index();
+                    }
+                },
+            );
+            if let Some(detail) = format_index_rebuild_detail(rebuild_status, language) {
+                kit::text(
+                    frame,
+                    &detail,
+                    type_scale::CAPTION,
+                    palette().text_secondary,
+                );
+            }
         },
     );
+}
+
+fn format_index_rebuild_detail(status: IndexRebuild, language: Language) -> Option<String> {
+    match status {
+        IndexRebuild::Idle => None,
+        IndexRebuild::Failed => Some(text(language, Key::IndexRebuildFailed).to_owned()),
+        IndexRebuild::Running {
+            updated,
+            total,
+            automatic,
+        } => {
+            if total == 0 {
+                return Some(text(language, Key::RebuildingIndex).to_owned());
+            }
+            let u = format_count(updated);
+            let t = format_count(total);
+            Some(match (language, automatic) {
+                (Language::English, true) => format!("Updating library index · {u} / {t}"),
+                (Language::English, false) => format!("Rebuilding index · {u} / {t}"),
+                (Language::SimplifiedChinese, true) => format!("正在更新曲库索引 · {u} / {t}"),
+                (Language::SimplifiedChinese, false) => format!("正在重建索引 · {u} / {t}"),
+            })
+        }
+        IndexRebuild::Finished {
+            updated,
+            skipped,
+            automatic,
+        } => {
+            let u = format_count(updated);
+            let s = format_count(skipped);
+            Some(match (language, automatic, skipped > 0) {
+                (Language::English, true, false) => format!("Library index updated · {u}"),
+                (Language::English, true, true) => {
+                    format!("Library index updated · {u} · Skipped {s}")
+                }
+                (Language::English, false, false) => format!("Index rebuilt · Updated {u}"),
+                (Language::English, false, true) => {
+                    format!("Index rebuilt · Updated {u} · Skipped {s}")
+                }
+                (Language::SimplifiedChinese, true, false) => {
+                    format!("曲库索引已更新 · 已更新 {u} 首")
+                }
+                (Language::SimplifiedChinese, true, true) => {
+                    format!("曲库索引已更新 · 已更新 {u} 首 · 跳过 {s} 首")
+                }
+                (Language::SimplifiedChinese, false, false) => {
+                    format!("索引重建完成 · 已更新 {u} 首")
+                }
+                (Language::SimplifiedChinese, false, true) => {
+                    format!("索引重建完成 · 已更新 {u} 首 · 跳过 {s} 首")
+                }
+            })
+        }
+    }
 }
 
 fn storage_paths(app: &mut App, frame: &mut Frame, app_icons: &Icons, language: Language) {
@@ -960,6 +977,62 @@ mod tests {
         assert_eq!(
             format_folders_summary(1, 1_977, Language::SimplifiedChinese),
             "1 个文件夹  ·  1,977 首曲目"
+        );
+    }
+
+    #[test]
+    fn index_rebuild_detail_formats_manual_and_automatic_states() {
+        assert_eq!(
+            format_index_rebuild_detail(IndexRebuild::Idle, Language::English),
+            None
+        );
+        assert_eq!(
+            format_index_rebuild_detail(
+                IndexRebuild::Running {
+                    updated: 120,
+                    total: 1_980,
+                    automatic: false,
+                },
+                Language::English
+            )
+            .as_deref(),
+            Some("Rebuilding index · 120 / 1,980")
+        );
+        assert_eq!(
+            format_index_rebuild_detail(
+                IndexRebuild::Running {
+                    updated: 5,
+                    total: 10,
+                    automatic: true,
+                },
+                Language::SimplifiedChinese
+            )
+            .as_deref(),
+            Some("正在更新曲库索引 · 5 / 10")
+        );
+        assert_eq!(
+            format_index_rebuild_detail(
+                IndexRebuild::Finished {
+                    updated: 1_980,
+                    skipped: 0,
+                    automatic: false,
+                },
+                Language::SimplifiedChinese
+            )
+            .as_deref(),
+            Some("索引重建完成 · 已更新 1,980 首")
+        );
+        assert_eq!(
+            format_index_rebuild_detail(
+                IndexRebuild::Finished {
+                    updated: 10,
+                    skipped: 2,
+                    automatic: false,
+                },
+                Language::English
+            )
+            .as_deref(),
+            Some("Index rebuilt · Updated 10 · Skipped 2")
         );
     }
 }

@@ -7,8 +7,8 @@ updates through SQLite transactions. Both files use private Unix permissions.
 
 ## File locations
 
-Wavora uses a JSON configuration file, a SQLite catalog, and regenerable
-artwork and lyric caches, located in the platform-native directories. On Linux, these
+Wavora uses a JSON configuration file, a SQLite catalog, and a regenerable
+artwork cache, located in the platform-native directories. On Linux, these
 honor the XDG Base Directory Specification. The catalog owns durable track
 relationships.
 
@@ -20,7 +20,6 @@ The project ID is `com.hihusky.wavora`.
 | `library.sqlite3` | `$XDG_DATA_HOME/wavora/` | Music catalog, playlists, favorites, playback state |
 | `playlist-covers/<playlist-id>.png` | `$XDG_DATA_HOME/wavora/` | Custom playlist covers, stored separately from the catalog |
 | `fonts/<digest>` | `$XDG_DATA_HOME/wavora/` | Imported font files named by BLAKE3 digest |
-| `lyrics-v1.sqlite3` | `$XDG_CACHE_HOME/wavora/` | Selected lyrics, local source paths and confirmed missing results |
 | `artwork/<ab>/<hash>.jpg` | `$XDG_CACHE_HOME/wavora/` | Regenerable content-addressed thumbnails up to 384px per side |
 
 Favorites, playlists, and the most-recently-played track live in the
@@ -69,9 +68,10 @@ Lyrics and stage can inherit `"interface"`. Interface scale is clamped to
 while retaining the saved choice. See [ADR-0018](../adr/0018-typography.md).
 
 When `scan_policy` is `manual`, Wavora skips the automatic startup scan of
-saved folders and loose tracks. Folder watches, explicitly supplied paths and
-**Rescan library** remain active. The retired `playlist_display` preference is
-ignored and disappears on the next save.
+saved folders and loose tracks. Folder watches, explicitly supplied paths,
+**Rescan library**, **Rebuild index**, and automatic metadata backfills for
+stale catalog index versions remain active. The retired `playlist_display`
+preference is ignored and disappears on the next save.
 
 ## Recovery and version compatibility
 
@@ -80,10 +80,11 @@ before opening the catalog and leaves the configuration untouched. Open it
 with a release that understands that version.
 
 Catalog compatibility is checked separately. Wavora initializes a new
-database at schema v3. The first writable open upgrades v2 in a transaction.
-Read-only commands can still read v2 without migrating it. Older v2-only
-releases cannot open an upgraded catalog. Wavora rejects other nonzero
-versions, including v1.
+database at schema v4. The first writable open upgrades v2 or v3 in a
+transaction, dropping any retired SQLite artwork BLOB tables and reclaiming
+their space via `VACUUM`. Read-only commands can still read v2 and v3 without
+migrating them. Older v2/v3-only releases cannot open an upgraded catalog.
+Wavora rejects other nonzero versions, including v1.
 Keep the original database and use a compatible release to access it.
 For a backup, close Wavora and copy the whole data directory, including
 `playlist-covers/` and `fonts/`. Playlist exports omit local descriptions and images.
@@ -101,7 +102,7 @@ The following environment variables influence behavior on Linux:
 | `XDG_CONFIG_HOME` | Overrides the platform configuration directory |
 | `XDG_STATE_HOME` | Overrides the platform state directory (VFX crash sentinel) |
 | `XDG_DATA_HOME` | Overrides the platform data directory |
-| `XDG_CACHE_HOME` | Overrides the platform cache directory (cover thumbnails, lyrics and compiled `vfx-spirv` cache) |
+| `XDG_CACHE_HOME` | Overrides the platform cache directory (cover thumbnails and compiled `vfx-spirv` cache) |
 | `WAVORA_VFX_DIR` | Extra visual pack root with highest priority |
 | `XDG_DATA_DIRS` | Additional system visual pack roots |
 | `XDG_MUSIC_DIR` | Default user music directory discovered once on first launch (`~/.config/user-dirs.dirs`) |

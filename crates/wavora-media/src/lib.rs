@@ -18,8 +18,8 @@ mod uri;
 mod watcher;
 
 pub use artwork::{
-    ArtworkData, ArtworkDiskCache, THUMBNAIL_MAX_EDGE, artwork_hash, decode_square_artwork,
-    load_artwork, read_artwork_bytes,
+    ARTWORK_CACHE_VERSION, ArtworkData, ArtworkDiskCache, THUMBNAIL_MAX_EDGE, artwork_hash,
+    decode_square_artwork, load_artwork, read_artwork_bytes,
 };
 pub use audio::{
     AudioController, AudioError, AudioEvent, OutputLatencySnapshot, OutputTransportProfile,
@@ -34,8 +34,8 @@ pub use library::{
     mime_types_for_extension,
 };
 pub use lyrics::{
-    LYRIC_SIDECAR_EXTENSIONS, LYRICS_INDEX_VERSION, LoadedLyrics, LyricsFormat, LyricsOrigin,
-    load_lyrics, lyric_sidecar_paths, lyrics_source_key,
+    LYRIC_SIDECAR_EXTENSIONS, LoadedLyrics, LyricsFormat, LyricsOrigin, load_lyrics,
+    lyric_sidecar_paths,
 };
 pub use scan::{ScanRoot, ScanScope};
 pub use stretcher::{MAX_SPEED, MIN_SPEED, TimeStretcher};

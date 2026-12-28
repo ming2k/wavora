@@ -37,24 +37,17 @@ Click a timed line to seek, or drag and release to select the centered line.
 Plain text preserves paragraphs and scrolls freely without generating
 timestamps, active lines, seeks or synchronized shader input.
 
-## Indexing and refresh
+## Loading and refresh
 
-Scans check lyrics in the background even when audio metadata is unchanged.
-The default startup scan fills missing or outdated entries. Manual mode waits
-for a scan, a watched audio change or playback. Playback rechecks all candidate
-paths, so adding a higher-priority sidecar also invalidates a previous result.
+Wavora reads lyrics on demand on a background worker when a track loads or when
+you open the lyrics view without lyrics loaded. Lyrics are not duplicated into
+a separate cache database, so editing a sidecar or embedded tag takes effect as
+soon as the track reloads.
 
-Use **Settings → Library → Lyrics index → Clear and rebuild** when an old
-result survives a normal scan. Wavora clears the [local index](configuration.md#file-locations),
-including cached searches that found no lyrics. It then checks all available
-catalog tracks in the background, including individually imported files.
-The current track refreshes when the sweep finishes. Audio files, sidecars,
-favorites, playlists and play counts stay intact.
-
-The indexed count includes confirmed absences. Skipped tracks could not be
-read or cached reliably and remain eligible for later scans. If Wavora closes
-during a rebuild, the next launch resumes the requested work even in manual
-scan mode. Entries already committed with matching source keys are reused.
+Rebuilding the library index (**Settings → Library → Library index → Rebuild
+index**) also refreshes the currently selected track's lyrics when the sweep
+finishes. Audio files, sidecars, favorites, playlists, and play counts stay
+intact.
 
 ## Desktop lyrics over MPRIS
 

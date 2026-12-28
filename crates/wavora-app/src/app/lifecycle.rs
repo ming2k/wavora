@@ -61,35 +61,59 @@ impl App {
         let scanner = LibraryScanner::spawn()?;
         let persistence_saver =
             crate::persistence::PersistenceSaver::spawn(persistence_store.clone())?;
-        scanner.set_audio_evidence_cache(catalog.audio_evidence_cache()?);
+        let evidence = catalog.audio_evidence_cache()?;
+        let stale_paths: Vec<PathBuf> = evidence
+            .values()
+            .filter(|entry| entry.needs_index_refresh())
+            .map(|entry| entry.path.clone())
+            .collect();
+        scanner.set_audio_evidence_cache(evidence);
         scanner.set_artwork_cache_dir(persistence_store.artwork_cache_dir());
+        let mut startup_scans_queued = false;
         if config.scan_policy == ScanPolicy::Startup {
-            let root_matchers: Vec<(PathBuf, Option<PathBuf>)> = config
-                .library_roots
-                .iter()
-                .map(|root| (root.clone(), root.canonicalize().ok()))
-                .collect();
-            let loose_uris: Vec<String> = tracks
-                .iter()
-                .filter(|track| {
-                    file_uri_to_path(&track.uri).is_some_and(|path| {
-                        !root_matchers.iter().any(|(raw, canon)| {
-                            path.starts_with(raw)
-                                || canon.as_deref().is_some_and(|c| path.starts_with(c))
-                        })
-                    })
-                })
-                .map(|track| track.uri.clone())
-                .collect();
+            let loose_uris = library::loose_track_uris(&tracks, &config.library_roots);
             if !loose_uris.is_empty() {
                 scanner.reconcile_loose_tracks(loose_uris, config.library_roots.clone());
+                startup_scans_queued = true;
             }
         }
         for root in &config.library_roots {
             scanner.watch(root);
         }
+        let startup_roots: Vec<PathBuf> = startup.paths.iter().cloned().collect();
         for path in startup.paths {
             scanner.scan(path);
+            startup_scans_queued = true;
+        }
+        let mut index_maintenance = library::IndexMaintenance::default();
+        if !stale_paths.is_empty() {
+            if config.scan_policy == ScanPolicy::Startup {
+                if !startup_scans_queued {
+                    scanner.refresh_tracks(stale_paths.clone());
+                }
+            } else {
+                // System-level index backfill runs automatically even in manual
+                // scan mode so schema/parser upgrades and interrupted rebuilds
+                // converge without discovering or tombstoning unrelated files.
+                let remaining_stale: Vec<PathBuf> = stale_paths
+                    .iter()
+                    .filter(|path| {
+                        !startup_roots.iter().any(|root| {
+                            if root.is_dir() {
+                                path.starts_with(root)
+                            } else {
+                                *path == root
+                            }
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                if !remaining_stale.is_empty() {
+                    scanner.refresh_tracks(remaining_stale);
+                }
+            }
+            index_maintenance.start(stale_paths.len(), true);
+            scanner.finish_index_rebuild();
         }
         let volume = config.volume;
         let playback_mode = config.playback_mode;
@@ -99,11 +123,8 @@ impl App {
         } else {
             View::Library
         };
-        let cache_dir = persistence_store.cache_dir();
-        let lyrics_index =
-            lyrics_index::LyricsIndex::spawn(catalog.reader()?, cache_dir.to_owned())?;
-        let playback_io =
-            playback_io::PlaybackIo::new(Catalog::open(catalog.path())?, cache_dir.to_owned())?;
+        remove_retired_lyrics_cache(persistence_store.cache_dir());
+        let playback_io = playback_io::PlaybackIo::new(Catalog::open(catalog.path())?)?;
         let audio = AudioController::spawn(volume)?;
         if !config.playback_speed.is_normal() {
             audio.set_speed(config.playback_speed.as_f32());
@@ -146,6 +167,8 @@ impl App {
             settings_category: SettingsCategory::default(),
             audio_features: AudioFeatures::default(),
             active_scans: 0,
+            index_maintenance,
+            artwork_generation: 0,
             config,
             persistence_store,
             catalog,
@@ -156,7 +179,6 @@ impl App {
             audio,
             diagnostics: None,
             playback_io,
-            lyrics_index,
             continuation: None,
             persistence_saver,
             playback_queue,
@@ -248,9 +270,14 @@ impl App {
         F: Fn() + Send + Sync + Clone + 'static,
     {
         self.playback_io.wake_with(callback.clone());
-        self.lyrics_index.wake_with(callback.clone());
         self.audio.set_wakeup_callback(callback.clone());
         self.scanner.set_wakeup_callback(callback);
+    }
+}
+
+fn remove_retired_lyrics_cache(cache_dir: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(cache_dir.join(format!("lyrics-v1.sqlite3{suffix}")));
     }
 }
 

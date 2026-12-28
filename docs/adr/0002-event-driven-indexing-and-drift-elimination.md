@@ -15,7 +15,7 @@ negative_knowledge: true
 - Deciders: Wavora Maintainers
 - Extended by: [ADR-0006](0006-catalog-commit-boundaries.md) — canonical `ScanScope` sets and bounded per-frame `LibraryPage` commits
 
-- Amended by: [ADR-0020](0020-versioned-indexes.md) for schema migration and per-track index versions
+- Amended by: [ADR-0020](0020-versioned-indexes.md) (superseded) and [ADR-0022](0022-unified-versioned-library-index-and-on-demand-lyrics.md) for schema migration, per-track index versions, and unified index rebuilds
 
 ## Context
 

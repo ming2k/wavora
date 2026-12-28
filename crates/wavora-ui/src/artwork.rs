@@ -44,6 +44,15 @@ pub fn configure_artwork_store(catalog_path: impl Into<PathBuf>, cache_dir: impl
     let _ = ARTWORK_STORE.set((catalog_path.into(), cache_dir.into()));
 }
 
+/// Drops cached `uri -> artwork_hash` fast-path resolutions after an index
+/// rebuild clears or replaces covers on disk.
+pub fn clear_resolved_artwork_hashes() {
+    resolved_hashes()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
 const ARTWORK_TEXTURE_SIZE: u32 = 320;
 const GALLERY_ARTWORK_TEXTURE_SIZE: u32 = 256;
 /// Combined upload + submit budget per gallery paint; keeps one frame from
@@ -392,6 +401,17 @@ impl<Tex> ArtworkCache<Tex> {
         changed || had_previous
     }
 
+    /// Forces the active cover to re-read from disk/catalog on the next
+    /// `prepare` pass without releasing the currently presented texture
+    /// prematurely (preserving Optics' pointer-ABA invariant).
+    pub fn invalidate(&mut self) {
+        let worker = artwork_worker();
+        if let Some((id, _, cancel)) = self.pending.take() {
+            worker.cancel(id, &cancel);
+        }
+        self.dirty = true;
+    }
+
     /// Drops the texture and cancels any in-flight decode.
     ///
     /// Called from Optics' stop hook, before the device is destroyed, so the
@@ -669,6 +689,25 @@ where
     #[cfg(test)]
     pub(crate) fn requested_count(&self) -> usize {
         self.entries.values().filter(|entry| entry.desired).count()
+    }
+
+    /// Marks every cached cover stale so changed artwork reloads on the next
+    /// `prepare` pass while retaining retired GPU handles through the frame
+    /// to avoid Optics pointer-ABA reuse.
+    pub fn invalidate(&mut self) {
+        let worker = artwork_worker();
+        for entry in self.entries.values_mut() {
+            if let Some((id, _, cancel)) = entry.pending.take() {
+                worker.cancel(id, &cancel);
+            }
+            if let Some((image, _)) = entry.texture.take() {
+                self.retired_textures.push(image);
+            }
+            entry.next_candidate = 0;
+            entry.prepared = false;
+        }
+        self.entries.retain(|_, entry| entry.desired);
+        self.sync_uploaded = false;
     }
 
     /// Drops every cached texture and cancels in-flight decodes.
@@ -1080,6 +1119,50 @@ mod tests {
         assert!(cache.prepare_with(upload, sync_decode));
         assert!(cache.texture.is_none());
         assert!(!cache.prepare_with(upload, sync_decode));
+    }
+
+    #[test]
+    fn invalidate_retires_textures_and_reloads_on_next_prepare() {
+        let mut cache: ArtworkCache<Box<[u8; 64]>> = ArtworkCache::default();
+        let sync_decode = |_uri: &str, _size: u32| Some((1, 1, vec![7, 7, 7, 255]));
+        let upload = |_w: u32, _h: u32, pixels: &[u8]| Some(Box::new([pixels[0]; 64]));
+        cache.select_uri(Some("file:///track-a.flac"));
+        assert!(cache.prepare_with(upload, sync_decode));
+        let (first_ptr, first_rev) = cache
+            .texture
+            .as_ref()
+            .map(|(tex, rev)| ((&raw const **tex) as usize, *rev))
+            .expect("initial texture");
+
+        cache.invalidate();
+        assert!(cache.prepare_with(upload, sync_decode));
+        let (second_ptr, second_rev) = cache
+            .texture
+            .as_ref()
+            .map(|(tex, rev)| ((&raw const **tex) as usize, *rev))
+            .expect("reloaded texture");
+        assert_ne!(second_ptr, first_ptr);
+        assert!(second_rev > first_rev);
+
+        let mut gallery: ArtworkGallery<u64, Box<u64>> = ArtworkGallery::default();
+        let a = [String::from("file:///a.flac")];
+        let b = [String::from("file:///b.flac")];
+        gallery.synchronize([(1, a.as_slice()), (2, b.as_slice())]);
+        gallery.entries.get_mut(&1).unwrap().texture = Some((Box::new(1), 1));
+        gallery.entries.get_mut(&1).unwrap().prepared = true;
+        gallery.entries.get_mut(&2).unwrap().texture = Some((Box::new(2), 2));
+        gallery.entries.get_mut(&2).unwrap().prepared = true;
+        // Move entry 2 off-screen (kept in LRU) while entry 1 stays visible.
+        gallery.synchronize([(1, a.as_slice())]);
+        assert!(gallery.entries.contains_key(&2));
+
+        gallery.invalidate();
+        assert!(!gallery.entries.contains_key(&2));
+        let visible = gallery.entries.get(&1).expect("visible entry retained");
+        assert!(visible.texture.is_none());
+        assert!(!visible.prepared);
+        assert_eq!(gallery.retired_textures.len(), 2);
+        gallery.release();
     }
 
     #[test]

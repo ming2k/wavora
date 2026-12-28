@@ -5,7 +5,150 @@ use super::helpers::*;
 use super::page::LibraryPage;
 use super::*;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IndexRebuild {
+    #[default]
+    Idle,
+    Running {
+        updated: usize,
+        total: usize,
+        automatic: bool,
+    },
+    Finished {
+        updated: usize,
+        skipped: usize,
+        automatic: bool,
+    },
+    Failed,
+}
+
+impl IndexRebuild {
+    #[must_use]
+    pub const fn busy(self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct IndexMaintenance {
+    pub(super) status: IndexRebuild,
+    skipped: usize,
+    failed: bool,
+    pub(super) ui_changed: bool,
+}
+
+impl IndexMaintenance {
+    pub(super) fn start(&mut self, total: usize, automatic: bool) {
+        self.status = IndexRebuild::Running {
+            updated: 0,
+            total,
+            automatic,
+        };
+        self.skipped = 0;
+        self.failed = false;
+    }
+
+    pub(super) const fn busy(&self) -> bool {
+        self.status.busy()
+    }
+
+    fn note_updated(&mut self, count: usize) -> bool {
+        if count == 0 {
+            return false;
+        }
+        if let IndexRebuild::Running { updated, total, .. } = &mut self.status {
+            *updated = updated.saturating_add(count);
+            if *updated > *total {
+                *total = *updated;
+            }
+            return true;
+        }
+        false
+    }
+
+    fn note_skipped(&mut self, count: usize) {
+        if self.busy() {
+            self.skipped = self.skipped.saturating_add(count);
+        }
+    }
+
+    fn note_failed(&mut self) {
+        if self.busy() {
+            self.failed = true;
+        }
+    }
+
+    fn complete(&mut self) -> bool {
+        let IndexRebuild::Running {
+            updated, automatic, ..
+        } = self.status
+        else {
+            return false;
+        };
+        let skipped = std::mem::take(&mut self.skipped);
+        let failed = std::mem::take(&mut self.failed);
+        self.status = if failed {
+            IndexRebuild::Failed
+        } else if automatic && updated == 0 {
+            IndexRebuild::Idle
+        } else {
+            IndexRebuild::Finished {
+                updated,
+                skipped,
+                automatic,
+            }
+        };
+        true
+    }
+}
+
+pub(super) fn loose_track_uris(tracks: &[Track], roots: &[PathBuf]) -> Vec<String> {
+    let root_matchers = normalized_roots(roots);
+    tracks
+        .iter()
+        .filter(|track| {
+            file_uri_to_path(&track.uri).is_some_and(|path| {
+                !root_matchers
+                    .iter()
+                    .any(|root| path_under_root(&path, root))
+            })
+        })
+        .map(|track| track.uri.clone())
+        .collect()
+}
+
 impl App {
+    #[must_use]
+    pub const fn index_rebuild_status(&self) -> IndexRebuild {
+        self.index_maintenance.status
+    }
+
+    #[must_use]
+    pub const fn artwork_generation(&self) -> u64 {
+        self.artwork_generation
+    }
+
+    pub(crate) fn mark_index_ui_changed(&mut self) {
+        if self.view == View::Settings && self.settings_category == SettingsCategory::Library {
+            self.index_maintenance.ui_changed = true;
+        }
+    }
+
+    pub(crate) fn note_index_tracks_updated(&mut self, count: usize) {
+        if self.index_maintenance.note_updated(count) {
+            self.mark_index_ui_changed();
+        }
+    }
+
+    fn finish_index_rebuild(&mut self) {
+        if !self.index_maintenance.complete() {
+            return;
+        }
+        self.catalog.maintenance_checkpoint();
+        self.artwork_generation = self.artwork_generation.wrapping_add(1);
+        self.refresh_current_lyrics();
+        self.mark_index_ui_changed();
+    }
     /// Drains the scanner channel and applies what it found.
     ///
     /// Events are grouped into *pages*, one per scan-session boundary, and each
@@ -40,6 +183,7 @@ impl App {
                     self.commit_page(&mut page);
                     self.active_scans = self.active_scans.saturating_add(1);
                     self.scanning = true;
+                    self.mark_index_ui_changed();
                 }
                 LibraryEvent::LooseTracksReconciled {
                     missing,
@@ -48,6 +192,23 @@ impl App {
                 } => {
                     self.commit_page(&mut page);
                     self.finish_loose_reconcile(&missing, discovered, rejected);
+                }
+                LibraryEvent::IndexRefreshStarted { total } => {
+                    self.commit_page(&mut page);
+                    self.active_scans = self.active_scans.saturating_add(1);
+                    self.scanning = true;
+                    if !self.index_maintenance.busy() {
+                        self.index_maintenance.start(total, true);
+                    }
+                    self.mark_index_ui_changed();
+                }
+                LibraryEvent::IndexRefreshFinished { refreshed, skipped } => {
+                    self.commit_page(&mut page);
+                    self.finish_index_refresh(refreshed, skipped);
+                }
+                LibraryEvent::IndexRebuildCompleted => {
+                    self.commit_page(&mut page);
+                    self.finish_index_rebuild();
                 }
                 LibraryEvent::ScanStarted(scope) => {
                     self.commit_page(&mut page);
@@ -74,8 +235,13 @@ impl App {
                 LibraryEvent::Error(message) => {
                     self.commit_page(&mut page);
                     self.catalog.abort_scan();
-                    self.active_scans = 0;
-                    self.scanning = false;
+                    if self.index_maintenance.busy() {
+                        self.index_maintenance.note_failed();
+                    } else {
+                        self.active_scans = 0;
+                        self.scanning = false;
+                    }
+                    self.mark_index_ui_changed();
                     self.set_toast(message, true);
                 }
             }
@@ -97,6 +263,7 @@ impl App {
         self.active_scans = self.active_scans.saturating_add(1);
         self.scanning = true;
         self.catalog.begin_scan(scope);
+        self.mark_index_ui_changed();
     }
 
     /// Ends one session: the catalog tombstones what the session did not see
@@ -107,6 +274,7 @@ impl App {
     fn finish_session(&mut self, scope: &ScanScope, discovered: usize, rejected: usize) {
         self.active_scans = self.active_scans.saturating_sub(1);
         self.scanning = self.active_scans > 0;
+        let in_index_rebuild = self.index_maintenance.busy();
         match self.catalog.finish_scan() {
             Ok(_) => self.reload_library(),
             Err(CatalogError::NoActiveScan) => {}
@@ -118,20 +286,22 @@ impl App {
         self.refresh_selected_playlist();
         self.refresh_playlist_previews();
         self.refresh_recent();
-        if rejected > 0 {
-            let key = if rejected == 1 {
-                Key::ScanSummarySingular
-            } else {
-                Key::ScanSummary
-            };
-            self.set_toast(format!("{rejected} {}", text(self.language, key)), true);
-        } else if discovered > 0 {
-            let key = if discovered == 1 {
-                Key::AddedTrack
-            } else {
-                Key::AddedTracks
-            };
-            self.set_toast(format!("{discovered} {}", text(self.language, key)), false);
+        if !in_index_rebuild {
+            if rejected > 0 {
+                let key = if rejected == 1 {
+                    Key::ScanSummarySingular
+                } else {
+                    Key::ScanSummary
+                };
+                self.set_toast(format!("{rejected} {}", text(self.language, key)), true);
+            } else if discovered > 0 {
+                let key = if discovered == 1 {
+                    Key::AddedTrack
+                } else {
+                    Key::AddedTracks
+                };
+                self.set_toast(format!("{discovered} {}", text(self.language, key)), false);
+            }
         }
         if self.current_index.is_none()
             && let Ok(Some(id)) = self.catalog.last_track_id()
@@ -144,6 +314,8 @@ impl App {
         {
             self.scanner.prune_artwork_cache(active_hashes);
         }
+        self.index_maintenance.note_skipped(rejected);
+        self.mark_index_ui_changed();
     }
 
     /// Ends a batched reconciliation of loose (out-of-root) tracks: drops any
@@ -157,6 +329,7 @@ impl App {
     ) {
         self.active_scans = self.active_scans.saturating_sub(1);
         self.scanning = self.active_scans > 0;
+        let in_index_rebuild = self.index_maintenance.busy();
         if !missing.is_empty() {
             let ids: Vec<_> = self
                 .tracks
@@ -181,26 +354,48 @@ impl App {
             self.refresh_playlist_previews();
             self.refresh_recent();
         }
-        if rejected > 0 {
-            let key = if rejected == 1 {
-                Key::ScanSummarySingular
-            } else {
-                Key::ScanSummary
-            };
-            self.set_toast(format!("{rejected} {}", text(self.language, key)), true);
-        } else if discovered > 0 {
-            let key = if discovered == 1 {
-                Key::AddedTrack
-            } else {
-                Key::AddedTracks
-            };
-            self.set_toast(format!("{discovered} {}", text(self.language, key)), false);
+        if !in_index_rebuild {
+            if rejected > 0 {
+                let key = if rejected == 1 {
+                    Key::ScanSummarySingular
+                } else {
+                    Key::ScanSummary
+                };
+                self.set_toast(format!("{rejected} {}", text(self.language, key)), true);
+            } else if discovered > 0 {
+                let key = if discovered == 1 {
+                    Key::AddedTrack
+                } else {
+                    Key::AddedTracks
+                };
+                self.set_toast(format!("{discovered} {}", text(self.language, key)), false);
+            }
         }
         if self.active_scans == 0
             && let Ok(active_hashes) = self.catalog.active_artwork_hashes()
         {
             self.scanner.prune_artwork_cache(active_hashes);
         }
+        self.index_maintenance.note_skipped(rejected);
+        self.mark_index_ui_changed();
+    }
+
+    fn finish_index_refresh(&mut self, refreshed: usize, skipped: usize) {
+        self.active_scans = self.active_scans.saturating_sub(1);
+        self.scanning = self.active_scans > 0;
+        if refreshed > 0 {
+            self.reload_library();
+            self.refresh_selected_playlist();
+            self.refresh_playlist_previews();
+            self.refresh_recent();
+        }
+        if self.active_scans == 0
+            && let Ok(active_hashes) = self.catalog.active_artwork_hashes()
+        {
+            self.scanner.prune_artwork_cache(active_hashes);
+        }
+        self.index_maintenance.note_skipped(skipped);
+        self.mark_index_ui_changed();
     }
 
     /// Finalizes a background filesystem-watcher batch that added or updated
@@ -799,26 +994,13 @@ impl App {
     /// convenience for everyone else): walks every root, re-decodes
     /// anything whose evidence no longer matches (new files, retags,
     /// re-encodes), and drops tracks whose files vanished. No-op while a
-    /// scan is already in flight — the scanner processes roots serially,
-    /// so a second identical request would just duplicate the walk.
+    /// scan or index rebuild is already in flight.
     pub fn rescan_library(&mut self) {
-        if self.scanning || self.active_scans > 0 {
+        if self.scanning || self.active_scans > 0 || self.index_maintenance.busy() {
             return;
         }
         let roots = self.config.library_roots.clone();
-        let root_matchers = normalized_roots(&roots);
-        let loose_uris: Vec<String> = self
-            .tracks
-            .iter()
-            .filter(|track| {
-                file_uri_to_path(&track.uri).is_some_and(|path| {
-                    !root_matchers
-                        .iter()
-                        .any(|root| path_under_root(&path, root))
-                })
-            })
-            .map(|track| track.uri.clone())
-            .collect();
+        let loose_uris = loose_track_uris(&self.tracks, &roots);
         if roots.is_empty() && loose_uris.is_empty() {
             self.set_toast(text(self.language, Key::NoFoldersToScan).to_owned(), false);
             return;
@@ -826,6 +1008,8 @@ impl App {
         if let Ok(cache) = self.catalog.audio_evidence_cache() {
             self.scanner.set_audio_evidence_cache(cache);
         }
+        self.scanning = true;
+        self.mark_index_ui_changed();
         for root in &roots {
             self.scanner.watch(root);
             self.scanner.scan(root);
@@ -833,6 +1017,64 @@ impl App {
         if !loose_uris.is_empty() {
             self.scanner.reconcile_loose_tracks(loose_uris, roots);
         }
+    }
+
+    /// Rebuilds the entire derived library index (metadata tags, container
+    /// properties, and disk cover cache) across all roots and loose tracks.
+    ///
+    /// Preserves durable `TrackId`s, playlists, favorites, playback history,
+    /// and decoded PCM/Chromaprint identity evidence so unchanged audio skips
+    /// expensive PCM decoding. Interrupted rebuilds resume automatically on
+    /// the next launch via per-track `metadata_version = 0` rows.
+    pub fn rebuild_library_index(&mut self) {
+        if self.scanning || self.active_scans > 0 || self.index_maintenance.busy() {
+            return;
+        }
+        let roots = self.config.library_roots.clone();
+        let loose_uris = loose_track_uris(&self.tracks, &roots);
+        if roots.is_empty() && loose_uris.is_empty() {
+            self.set_toast(text(self.language, Key::NoFoldersToScan).to_owned(), false);
+            return;
+        }
+        let invalidated = match self.catalog.invalidate_metadata_index() {
+            Ok(count) => count,
+            Err(error) => {
+                self.index_maintenance.status = IndexRebuild::Failed;
+                self.mark_index_ui_changed();
+                self.set_toast(
+                    format!("{}: {error}", text(self.language, Key::IndexRebuildFailed)),
+                    true,
+                );
+                return;
+            }
+        };
+        let cache = match self.catalog.audio_evidence_cache() {
+            Ok(cache) => cache,
+            Err(error) => {
+                self.index_maintenance.status = IndexRebuild::Failed;
+                self.mark_index_ui_changed();
+                self.set_toast(
+                    format!("{}: {error}", text(self.language, Key::IndexRebuildFailed)),
+                    true,
+                );
+                return;
+            }
+        };
+        self.scanner.set_audio_evidence_cache(cache);
+        self.scanner.clear_artwork_cache();
+        self.artwork_generation = self.artwork_generation.wrapping_add(1);
+        self.index_maintenance
+            .start(invalidated.max(self.tracks.len()), false);
+        self.mark_index_ui_changed();
+        for root in &roots {
+            self.scanner.watch(root);
+            self.scanner.scan(root);
+        }
+        if !loose_uris.is_empty() {
+            self.scanner.reconcile_loose_tracks(loose_uris, roots);
+        }
+        self.scanner.finish_index_rebuild();
+        self.request_animation_frame();
     }
 
     pub(crate) fn sync_library_queue(&mut self) {
@@ -1315,215 +1557,6 @@ mod watcher_event_tests {
             app.toast.as_ref().unwrap().0,
             text(app.language, Key::LyricsMissing)
         );
-    }
-
-    #[test]
-    fn lyrics_rebuild_replaces_matching_negative_hits_and_refreshes_current_track() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = PersistenceStore::in_dir(dir.path());
-        let cache = wavora_library::LyricsCache::open(store.cache_dir()).unwrap();
-        let mut app = test_app(dir.path());
-        let audio = dir.path().join("single.wav");
-        write_silent_wav(&audio, 8);
-        let sidecar = audio.with_extension("lrc");
-        let content = "[00:00.01]fresh";
-        std::fs::write(&sidecar, content).unwrap();
-        let track = app
-            .catalog
-            .reconcile(&scanned_track(audio.to_str().unwrap(), "Single", 1))
-            .unwrap();
-        let key = wavora_media::lyrics_source_key(&track.uri, track.duration_ms, &[1; 32]).unwrap();
-        // Simulate a previous parser missing the sidecar with identical file evidence.
-        assert!(
-            cache
-                .store(
-                    track.id,
-                    &key,
-                    &track.uri,
-                    track.duration_ms,
-                    &[1; 32],
-                    None
-                )
-                .unwrap()
-        );
-        assert!(cache.lookup(track.id, &key).unwrap().is_none());
-        app.catalog.set_favorite(track.id, true).unwrap();
-        app.insert_track(track.clone());
-        app.current_index = Some(0);
-        app.view = View::Settings;
-        app.settings_category = SettingsCategory::Library;
-        let version = app.catalog.data_version().unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        app.set_wakeup_callback(move || {
-            let _ = tx.send(());
-        });
-        app.rebuild_lyrics_index();
-        app.rebuild_lyrics_index();
-        assert!(app.lyrics_rebuild_status().busy());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while app.lyrics_text().is_none() {
-            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap();
-            app.poll_lyrics_rebuild();
-            app.poll_playback_io();
-        }
-        assert_eq!(
-            app.lyrics_rebuild_status(),
-            LyricsRebuild::Finished {
-                checked: 1,
-                skipped: 0
-            }
-        );
-        assert_eq!(app.lyrics_text().as_deref(), Some("fresh"));
-        assert!(cache.lookup(track.id, &key).unwrap().is_some());
-        assert!(!cache.rebuild_pending().unwrap());
-        assert_eq!(std::fs::read_to_string(sidecar).unwrap(), content);
-        assert_eq!(app.catalog.data_version().unwrap(), version);
-        assert!(app.catalog.available_tracks().unwrap()[0].favorite);
-        assert_eq!(app.catalog.recent_tracks(1).unwrap().len(), 0);
-    }
-
-    #[test]
-    fn lyrics_rebuild_resumes_in_manual_mode_and_skips_unavailable_tracks() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = PersistenceStore::in_dir(dir.path());
-        let mut cache = wavora_library::LyricsCache::open(store.cache_dir()).unwrap();
-        let config = AppConfig {
-            scan_policy: ScanPolicy::Manual,
-            ..AppConfig::default()
-        };
-        let mut app = App::new(config.clone(), store, &[], SharedVisualState::default()).unwrap();
-        for i in 1..=130u8 {
-            let path = dir.path().join(format!("{i}.wav"));
-            if i != 129 {
-                write_silent_wav(&path, 8);
-            }
-            let track = app
-                .catalog
-                .reconcile(&scanned_track(path.to_str().unwrap(), "Track", i))
-                .unwrap();
-            if i == 130 {
-                app.catalog.set_unavailable(&[track.id]).unwrap();
-            }
-        }
-        drop(app);
-        cache.begin_rebuild().unwrap();
-        let mut app = App::new(
-            config,
-            PersistenceStore::in_dir(dir.path()),
-            &[],
-            SharedVisualState::default(),
-        )
-        .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            app.poll_lyrics_rebuild();
-            if let LyricsRebuild::Finished { checked, skipped } = app.lyrics_rebuild_status() {
-                assert_eq!((checked, skipped), (129, 1));
-                break;
-            }
-            assert!(Instant::now() < deadline);
-            std::thread::yield_now();
-        }
-        assert!(!cache.rebuild_pending().unwrap());
-        assert!(!app.scanning);
-    }
-
-    #[test]
-    fn lyrics_index_backfills_unchanged_audio_and_rechecks_negative_hits() {
-        use wavora_library::LyricsCache;
-        use wavora_media::lyrics_source_key;
-        let sandbox = tempfile::tempdir().unwrap();
-        let store = PersistenceStore::in_dir(sandbox.path());
-        let cache = LyricsCache::open(store.cache_dir()).unwrap();
-        let path = sandbox.path().join("track.wav");
-        write_silent_wav(&path, 8);
-        let mut app = test_app(sandbox.path());
-        // Simulate a pre-index catalog row, with no initial playback request.
-        let track = app
-            .catalog
-            .reconcile(&scanned_track(path.to_str().unwrap(), "Old", 1))
-            .unwrap();
-        let version = app.catalog.data_version().unwrap();
-        let check = |app: &mut App| {
-            let key = lyrics_source_key(&track.uri, track.duration_ms, &[1; 32]).unwrap();
-            app.apply_library_events([LibraryEvent::TrackUnchanged {
-                uri: track.uri.clone(),
-            }]);
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while !cache.contains(track.id, &key) {
-                assert!(
-                    Instant::now() < deadline,
-                    "background cache write timed out"
-                );
-                std::thread::yield_now();
-            }
-            cache.lookup(track.id, &key).expect("cache entry")
-        };
-        assert!(check(&mut app).is_none());
-        let sidecar = path.with_extension("lrc");
-        std::fs::write(&sidecar, "[00:00.01]first").unwrap();
-        let hit = check(&mut app).unwrap();
-        assert_eq!(
-            hit.content.timeline().unwrap().cues[0].texts[0].text,
-            "first"
-        );
-        std::fs::write(path.with_extension("ttml"), minimal_ttml("better")).unwrap();
-        assert_eq!(
-            check(&mut app).unwrap().format,
-            wavora_media::LyricsFormat::Ttml
-        );
-        std::fs::remove_file(path.with_extension("ttml")).unwrap();
-        assert_eq!(
-            check(&mut app).unwrap().format,
-            wavora_media::LyricsFormat::Lrc
-        );
-        std::fs::remove_file(sidecar).unwrap();
-        assert!(check(&mut app).is_none());
-        assert_eq!(app.catalog.data_version().unwrap(), version);
-        assert_eq!(app.catalog.recent_tracks(1).unwrap().len(), 0);
-    }
-
-    #[test]
-    fn lyrics_index_playback_reuses_persisted_result_and_recovers_without_cache() {
-        use wavora_library::LyricsCache;
-        let sandbox = tempfile::tempdir().unwrap();
-        let store = PersistenceStore::in_dir(sandbox.path());
-        let audio = sandbox.path().join("track.flac");
-        std::fs::write(
-            &audio,
-            include_bytes!("../../../wavora-media/tests/fixtures/lyric.flac"),
-        )
-        .unwrap();
-        let mut catalog = Catalog::open(store.catalog_path()).unwrap();
-        let track = catalog
-            .reconcile(&scanned_track(audio.to_str().unwrap(), "Song", 1))
-            .unwrap();
-        let load = |cache: Option<&LyricsCache>| {
-            lyrics_index::playback(cache, &catalog, track.id, &track.uri, track.duration_ms)
-                .unwrap()
-                .unwrap()
-        };
-        let cache = LyricsCache::open(store.cache_dir()).unwrap();
-        let mut loaded = load(Some(&cache));
-        let key = wavora_media::lyrics_source_key(&track.uri, track.duration_ms, &[1; 32]).unwrap();
-        assert!(cache.contains(track.id, &key));
-        // A distinguishable valid cache entry proves playback skips tag parsing.
-        loaded.content = LyricsContent::Plain("cached".into());
-        cache
-            .store(
-                track.id,
-                &key,
-                &track.uri,
-                track.duration_ms,
-                &[1; 32],
-                Some(&loaded),
-            )
-            .unwrap();
-        drop(cache);
-        let reopened = LyricsCache::open(store.cache_dir()).unwrap();
-        assert!(matches!(load(Some(&reopened)).content, LyricsContent::Plain(s) if s == "cached"));
-        assert!(load(None).content.timeline().is_some());
     }
 
     #[test]

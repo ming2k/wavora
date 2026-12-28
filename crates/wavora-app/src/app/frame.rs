@@ -263,7 +263,7 @@ impl App {
             text_input_focused: self.text_input_focused,
             queue_panel_progress: self.queue_panel_progress,
             visual_frame_changed: self.visual_frame_changed,
-            ui_frame_changed: self.lyrics_index.changed,
+            ui_frame_changed: self.index_maintenance.ui_changed,
             streaming: false,
         }
     }
@@ -464,6 +464,7 @@ impl App {
         // The flag above gates on last frame's value; text widgets re-mark it
         // during this frame's build.
         self.text_input_focused = false;
+        self.index_maintenance.ui_changed = false;
         // One page, one catalog commit. The drain itself does no I/O and its
         // cost is O(events); everything that touches SQLite happens once, so a
         // frame's library work is a constant number of O(N) refreshes no matter
@@ -484,7 +485,6 @@ impl App {
             self.handle_audio_event(event);
         }
 
-        self.poll_lyrics_rebuild();
         self.poll_playback_io();
         self.update_transport_advance();
 

@@ -38,18 +38,13 @@ pub(super) struct PlaybackIo {
     hint_for: Option<TrackId>,
 }
 
-fn load(
-    catalog: &Catalog,
-    cache: Option<&wavora_library::LyricsCache>,
-    request: &Request,
-) -> LyricsResult {
-    lyrics_index::playback(
-        cache,
-        catalog,
-        request.id,
-        &request.uri,
-        request.duration_ms,
-    )
+fn load(catalog: &Catalog, request: &Request) -> LyricsResult {
+    let signature = catalog.audio_signature(request.id).ok().flatten();
+    let binding = signature.as_ref().map(|sig| helpers::hex_bytes(sig));
+    load_lyrics(&request.uri, |doc| {
+        doc.validate_media_binding(request.duration_ms, binding.as_deref())
+            .map_err(|error| error.to_string())
+    })
     .map(|result| {
         result.map(|loaded| {
             for diagnostic in loaded.diagnostics {
@@ -61,7 +56,7 @@ fn load(
 }
 
 impl PlaybackIo {
-    pub(super) fn new(mut catalog: Catalog, cache_dir: PathBuf) -> io::Result<Self> {
+    pub(super) fn new(mut catalog: Catalog) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel::<Request>();
         let (results_tx, results) = mpsc::channel();
         let wake: Wake = Arc::default();
@@ -71,7 +66,6 @@ impl PlaybackIo {
         let worker = std::thread::Builder::new()
             .name("wavora-history".into())
             .spawn(move || {
-                let cache = wavora_library::LyricsCache::open(&cache_dir).ok();
                 let wake_ui = || {
                     let callback = notify
                         .lock()
@@ -82,12 +76,12 @@ impl PlaybackIo {
                     }
                 };
                 for request in rx {
-                    // Load lyrics first using a separate cache so
-                    // lyric display never stalls behind a SQLite write lock.
+                    // Load lyrics on demand from sidecars or embedded tags
+                    // before acquiring SQLite write locks for playback history.
                     // Skip lyrics I/O when a newer track selection has already
                     // invalidated this request's serial.
                     let lyrics = (worker_serial.load(Ordering::Acquire) == request.serial)
-                        .then(|| load(&catalog, cache.as_ref(), &request));
+                        .then(|| load(&catalog, &request));
                     if let Some(lyrics) = lyrics
                         && (request.report_missing || !matches!(lyrics, Ok(None)))
                     {

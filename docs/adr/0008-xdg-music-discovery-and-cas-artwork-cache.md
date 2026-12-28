@@ -4,6 +4,7 @@
 - Date: 2026-12-16
 - Deciders: maintainer
 - Supersedes: ADR-0003
+- Amended by: [ADR-0022](0022-unified-versioned-library-index-and-on-demand-lyrics.md) for schema v4 legacy artwork table reclamation and format-versioned artwork cache invalidation
 
 > Compatibility note for current releases. The v1 upgrade described below
 > is historical. The [current catalog contract](../reference/configuration.md#recovery-and-version-compatibility)

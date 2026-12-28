@@ -217,6 +217,8 @@ pub struct App {
     pub settings_category: SettingsCategory,
     audio_features: AudioFeatures,
     active_scans: usize,
+    index_maintenance: library::IndexMaintenance,
+    artwork_generation: u64,
     config: AppConfig,
     persistence_store: PersistenceStore,
     catalog: Catalog,
@@ -226,7 +228,6 @@ pub struct App {
     scanner: LibraryScanner,
     audio: AudioController,
     playback_io: playback_io::PlaybackIo,
-    lyrics_index: lyrics_index::LyricsIndex,
     diagnostics: Option<wavora_media::PlaybackDiagnostics>,
     continuation: Option<(u64, TrackId)>,
     persistence_saver: crate::persistence::PersistenceSaver,
@@ -736,11 +737,10 @@ mod menu;
 mod page;
 mod persist;
 mod playback;
+pub use library::IndexRebuild;
 pub use playback::TransportClock;
-mod lyrics_index;
 #[cfg(test)]
-mod lyrics_upgrade_tests;
-pub use lyrics_index::LyricsRebuild;
+mod index_rebuild_tests;
 mod playback_io;
 mod playlists;
 mod queue;

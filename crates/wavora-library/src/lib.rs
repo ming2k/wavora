@@ -17,13 +17,11 @@ use wavora_media::{
     acoustic_fingerprints_match,
 };
 
-mod lyrics;
-pub use lyrics::{LyricsCache, LyricsSource};
 mod playlists;
 pub use playlists::PlaylistSnapshot;
 
 const FAVORITES_KIND: &str = "favorites";
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const EXACT_DURATION_TOLERANCE_MS: u64 = 1_500;
 const MIN_FUZZY_DURATION_TOLERANCE_MS: u64 = 3_000;
 const MAX_FUZZY_DURATION_TOLERANCE_MS: u64 = 10_000;
@@ -197,6 +195,31 @@ impl Catalog {
     /// batches remain durable so the next scan starts warm.
     pub fn abort_scan(&mut self) {
         self.active_scan = None;
+    }
+
+    /// Marks every available track's derived metadata projection as stale
+    /// (`metadata_version = 0`) while preserving durable `TrackId`s, playlists,
+    /// favorites, playback history, and decoded audio identity evidence.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the catalog cannot be updated.
+    pub fn invalidate_metadata_index(&mut self) -> Result<usize, CatalogError> {
+        let tx = self.write_tx()?;
+        let changed = tx.execute(
+            "UPDATE tracks SET metadata_version = 0 WHERE available = 1",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Runs lightweight, non-blocking SQLite maintenance (`PRAGMA optimize`
+    /// and a passive WAL checkpoint) after a completed index rebuild.
+    pub fn maintenance_checkpoint(&mut self) {
+        let _ = self
+            .connection
+            .execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(PASSIVE);");
     }
 
     /// Reconciles a filesystem observation into an immutable catalog ID.
@@ -883,13 +906,6 @@ fn initialize_connection(connection: &mut Connection, path: &Path) -> Result<(),
         }
     }
     migrate(connection)?;
-    // Some v2 catalogs predate optional playlist descriptions.
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS playlist_descriptions (
-             playlist_id TEXT PRIMARY KEY NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
-             description TEXT NOT NULL
-         );",
-    )?;
     ensure_favorites_playlist(connection)?;
     Ok(())
 }
@@ -1067,7 +1083,7 @@ impl CatalogReader {
                  PRAGMA query_only = ON;",
             )?;
             let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-            if !matches!(version, 2 | SCHEMA_VERSION) {
+            if !matches!(version, 2..=SCHEMA_VERSION) {
                 return Err(CatalogError::UnsupportedSchema(version));
             }
             conn
@@ -1471,8 +1487,33 @@ fn query_last_track_id(connection: &Connection) -> Result<Option<TrackId>, Catal
 // Schema v2 already contains the first metadata projection. Preserve it.
 fn upgrade_v2(tx: &rusqlite::Transaction<'_>) -> Result<(), CatalogError> {
     tx.execute_batch("ALTER TABLE tracks ADD COLUMN metadata_version INTEGER NOT NULL DEFAULT 1;")?;
-    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.pragma_update(None, "user_version", 3_i64)?;
     Ok(())
+}
+
+// Drop retired pre-ADR-0008 SQLite artwork BLOB tables and ensure optional
+// playlist descriptions exist so durable user data stays compact and complete.
+fn upgrade_v3(tx: &rusqlite::Transaction<'_>) -> Result<bool, CatalogError> {
+    let had_legacy_artwork = tx
+        .prepare(
+            "SELECT 1 FROM sqlite_master
+             WHERE type = 'table'
+               AND name IN ('artwork_variant', 'artwork', 'track_artworks', 'artworks')
+             LIMIT 1",
+        )?
+        .exists([])?;
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS artwork_variant;
+         DROP TABLE IF EXISTS artwork;
+         DROP TABLE IF EXISTS track_artworks;
+         DROP TABLE IF EXISTS artworks;
+         CREATE TABLE IF NOT EXISTS playlist_descriptions (
+             playlist_id TEXT PRIMARY KEY NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+             description TEXT NOT NULL
+         );",
+    )?;
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(had_legacy_artwork)
 }
 
 fn migrate(connection: &mut Connection) -> Result<(), CatalogError> {
@@ -1480,7 +1521,7 @@ fn migrate(connection: &mut Connection) -> Result<(), CatalogError> {
     if version == SCHEMA_VERSION {
         return Ok(());
     }
-    if !matches!(version, 0 | 2) {
+    if !matches!(version, 0 | 2 | 3) {
         return Err(CatalogError::UnsupportedSchema(version));
     }
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1493,7 +1534,19 @@ fn migrate(connection: &mut Connection) -> Result<(), CatalogError> {
     }
     if current == 2 {
         upgrade_v2(&tx)?;
+        let dropped_legacy = upgrade_v3(&tx)?;
         tx.commit()?;
+        if dropped_legacy {
+            let _ = connection.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+        return Ok(());
+    }
+    if current == 3 {
+        let dropped_legacy = upgrade_v3(&tx)?;
+        tx.commit()?;
+        if dropped_legacy {
+            let _ = connection.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+        }
         return Ok(());
     }
     if current != 0 {
@@ -1521,6 +1574,7 @@ fn migrate(connection: &mut Connection) -> Result<(), CatalogError> {
              scan_epoch         INTEGER NOT NULL DEFAULT 0,
              created_at_ms      INTEGER NOT NULL,
              updated_at_ms      INTEGER NOT NULL,
+             metadata_version   INTEGER NOT NULL DEFAULT 1,
              CHECK (
                  (acoustic_fingerprint_algorithm IS NULL
                   AND acoustic_fingerprint IS NULL)
@@ -1553,6 +1607,10 @@ fn migrate(connection: &mut Connection) -> Result<(), CatalogError> {
          );
          CREATE INDEX playlist_items_order ON playlist_items(playlist_id, position, id);
          CREATE INDEX playlist_items_track ON playlist_items(track_id);
+         CREATE TABLE playlist_descriptions (
+             playlist_id        TEXT PRIMARY KEY NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+             description        TEXT NOT NULL
+         );
 
          CREATE TABLE playback_history (
              track_id           TEXT PRIMARY KEY NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -1564,7 +1622,7 @@ fn migrate(connection: &mut Connection) -> Result<(), CatalogError> {
              value              TEXT NOT NULL
          );",
     )?;
-    upgrade_v2(&tx)?;
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())
 }
@@ -2628,7 +2686,11 @@ mod tests {
         let id = catalog.create_playlist("Existing").unwrap().id;
         catalog
             .connection
-            .execute_batch("DROP TABLE playlist_descriptions")
+            .execute_batch(
+                "DROP TABLE playlist_descriptions;
+                 ALTER TABLE tracks DROP COLUMN metadata_version;
+                 PRAGMA user_version = 2;",
+            )
             .unwrap();
         drop(catalog);
 
@@ -2711,6 +2773,119 @@ mod tests {
             );
             assert!(upgraded.reader().is_ok());
         }
+    }
+
+    #[test]
+    fn migrates_v3_drops_legacy_artwork_tables_and_reclaims_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("catalog.db");
+        let mut old = Catalog::open(&db).unwrap();
+        let path = dir.path().join("song.flac");
+        let track = old.reconcile(&scanned(&path, "Song", 7)).unwrap();
+        let playlist = old.create_playlist("Keep").unwrap();
+        old.add_to_playlist(playlist.id, track.id).unwrap();
+        old.set_favorite(track.id, true).unwrap();
+        old.record_played(track.id).unwrap();
+        let payload = vec![0xAB_u8; 512 * 1024];
+        old.connection
+            .execute_batch(
+                "CREATE TABLE artwork (hash BLOB PRIMARY KEY NOT NULL);
+                 CREATE TABLE artwork_variant (
+                     hash BLOB NOT NULL,
+                     edge_px INTEGER NOT NULL,
+                     mime_type TEXT NOT NULL,
+                     bytes BLOB NOT NULL
+                 );
+                 CREATE TABLE artworks (hash BLOB PRIMARY KEY NOT NULL, data BLOB NOT NULL);
+                 CREATE TABLE track_artworks (track_id TEXT PRIMARY KEY NOT NULL, hash BLOB NOT NULL);
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        old.connection
+            .execute(
+                "INSERT INTO artwork_variant VALUES (x'01', 256, 'image/jpeg', ?1)",
+                params![payload],
+            )
+            .unwrap();
+        old.connection
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
+        drop(old);
+        let size_before = std::fs::metadata(&db).unwrap().len();
+        assert!(size_before > 400_000);
+
+        let reader = CatalogReader::open(&db).unwrap();
+        assert_eq!(reader.available_tracks().unwrap().len(), 1);
+        drop(reader);
+
+        let upgraded = Catalog::open(&db).unwrap();
+        let version: i64 = upgraded
+            .connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let remaining_legacy: i64 = upgraded
+            .connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_master
+                 WHERE type = 'table'
+                   AND name IN ('artwork_variant', 'artwork', 'track_artworks', 'artworks')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining_legacy, 0);
+        assert!(upgraded.track(track.id).unwrap().unwrap().favorite);
+        assert_eq!(
+            upgraded.playlist_tracks(playlist.id).unwrap()[0].id,
+            track.id
+        );
+        assert_eq!(upgraded.recent_tracks(1).unwrap()[0].id, track.id);
+        drop(upgraded);
+        let size_after = std::fs::metadata(&db).unwrap().len();
+        assert!(
+            size_after < size_before / 2,
+            "VACUUM should reclaim retired artwork BLOBs ({size_before} -> {size_after})"
+        );
+    }
+
+    #[test]
+    fn invalidate_metadata_index_marks_only_available_tracks_and_preserves_user_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = Catalog::open(dir.path().join("catalog.db")).unwrap();
+        let live_path = dir.path().join("live.flac");
+        let gone_path = dir.path().join("gone.flac");
+        let live = catalog.reconcile(&scanned(&live_path, "Live", 1)).unwrap();
+        let gone = catalog.reconcile(&scanned(&gone_path, "Gone", 2)).unwrap();
+        catalog.set_favorite(live.id, true).unwrap();
+        let playlist = catalog.create_playlist("Mix").unwrap();
+        catalog.add_to_playlist(playlist.id, live.id).unwrap();
+        catalog.record_played(live.id).unwrap();
+        catalog.set_available(gone.id, false).unwrap();
+
+        let invalidated = catalog.invalidate_metadata_index().unwrap();
+        assert_eq!(invalidated, 1);
+
+        let evidence = catalog.audio_evidence_cache().unwrap();
+        assert_eq!(evidence[&live_path].metadata_version, 0);
+        assert!(evidence[&live_path].needs_index_refresh());
+        assert_eq!(evidence[&live_path].audio_signature, [1; 32]);
+        assert_eq!(
+            evidence[&live_path].acoustic_fingerprint,
+            Some(acoustic_fingerprint(1))
+        );
+        let gone_version: u32 = catalog
+            .connection
+            .query_row(
+                "SELECT metadata_version FROM tracks WHERE id = ?1",
+                params![gone.id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(gone_version, wavora_media::METADATA_INDEX_VERSION);
+        assert!(catalog.track(live.id).unwrap().unwrap().favorite);
+        assert_eq!(catalog.playlist_tracks(playlist.id).unwrap()[0].id, live.id);
+        assert_eq!(catalog.recent_tracks(1).unwrap()[0].id, live.id);
     }
 
     #[test]

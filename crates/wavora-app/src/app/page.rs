@@ -87,8 +87,7 @@ impl LibraryPage {
                             }
                         })
                         .collect();
-                    app.lyrics_index
-                        .enqueue(written.iter().map(|t| t.uri.clone()));
+                    app.note_index_tracks_updated(written.len());
                     app.apply_written_tracks(written);
                 }
                 Err(error) => app.set_toast(
@@ -109,12 +108,8 @@ impl LibraryPage {
                     format!("{}: {error}", text(app.language, Key::CatalogUpdateFailed)),
                     true,
                 );
-            } else {
-                // Unchanged audio can still have new sidecars or stale lyrics.
-                app.lyrics_index.enqueue(self.presences);
-                if restored_outside_scan {
-                    app.finish_watched_batch();
-                }
+            } else if restored_outside_scan {
+                app.finish_watched_batch();
             }
         }
 

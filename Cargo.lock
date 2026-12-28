@@ -2531,7 +2531,6 @@ name = "wavora-library"
 version = "0.0.29"
 dependencies = [
  "rusqlite",
- "serde_json",
  "tempfile",
  "thiserror",
  "uuid",
@@ -2554,7 +2553,6 @@ dependencies = [
  "quick-xml",
  "realfft",
  "rusty-chromaprint",
- "serde",
  "serde_json",
  "symphonia",
  "symphonia-adapter-libopus",

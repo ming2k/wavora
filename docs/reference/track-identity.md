@@ -93,11 +93,14 @@ An acoustic match must satisfy all of these conditions:
 - No more than 32 missing, duration-compatible candidates require comparison;
   a larger candidate set disables fuzzy reconciliation for that observation.
 
-The scanner cache stores both forms of audio evidence. Schema v3 adds a
-per-track metadata version. A stale tag or artwork projection can reuse both
-forms of evidence for the unchanged file. Lyrics have an independent
-[version and cache](../adr/0020-versioned-indexes.md). See
-[catalog compatibility](configuration.md#recovery-and-version-compatibility)
+The scanner cache stores both forms of audio evidence. Tracks carry a per-row
+`metadata_version` (introduced in schema v3; schema v4 also drops any retired
+SQLite artwork tables). A stale tag or artwork projection — whether caused by a
+release upgrade or an explicit **Rebuild index** request — reuses both forms of
+audio evidence for unchanged files and converges automatically on startup under
+both startup and manual scan policies. Lyrics are read on demand without a
+persistent cache ([ADR-0022](../adr/0022-unified-versioned-library-index-and-on-demand-lyrics.md)).
+See [catalog compatibility](configuration.md#recovery-and-version-compatibility)
 before opening a library from an older release.
 
 ## Reconciliation Order

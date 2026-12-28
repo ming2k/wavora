@@ -8,7 +8,7 @@ and position reports.
 
 Extended by: [ADR-0019](0019-mpris.md) for desktop playback control.
 
-Extended by: [ADR-0020](0020-versioned-indexes.md) for persistent lyric lookups.
+Amended by: [ADR-0022](0022-unified-versioned-library-index-and-on-demand-lyrics.md) for on-demand lyric reads without a persistent lyrics cache.
 
 ## Decisions
 
