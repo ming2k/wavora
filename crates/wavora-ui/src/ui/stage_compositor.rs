@@ -21,7 +21,7 @@
 use std::ffi::c_void;
 
 use optics_gfx::{Canvas, CanvasPassOptions, Device, Format, Image, ImageTarget, Surface};
-use optics_ui::{Color, CursorHint, Frame, Input, Theme, Ui};
+use optics_ui::{Color, CursorHint, Frame, Input, MouseButton, Theme, Ui};
 
 use crate::ui::icons::Icons;
 
@@ -75,16 +75,27 @@ pub(crate) fn translate_stage_input(
     sheet_y: f32,
     suppress_pointer: bool,
 ) -> Input {
-    let mut stage_input = input.clone();
-    stage_input.set_display_size(logical_width, logical_height);
+    // The stage has its own widget IDs and no text editor. Never replay the
+    // window's keyboard, committed text or field-scoped IME edits here.
+    let mut stage_input = Input::new((logical_width, logical_height), input.dt());
     if suppress_pointer {
         stage_input.set_cursor(-10_000.0, -10_000.0);
-        stage_input.set_mouse_pressed(optics_ui::MouseButton::Left, false);
-        stage_input.set_mouse_pressed(optics_ui::MouseButton::Right, false);
-        stage_input.set_mouse_pressed(optics_ui::MouseButton::Middle, false);
-    } else {
-        let (cx, cy) = input.cursor();
-        stage_input.set_cursor(cx, cy - sheet_y);
+        return stage_input;
+    }
+
+    let (x, y) = input.cursor();
+    let (dx, dy) = input.scroll();
+    let (px, py) = input.scroll_pixels();
+    stage_input
+        .set_cursor(x, y - sheet_y)
+        .set_mods(input.mods())
+        .set_scroll(dx, dy)
+        .set_scroll_pixels(px, py);
+    for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+        stage_input
+            .set_mouse_down(button, input.mouse_down(button))
+            .set_mouse_pressed(button, input.mouse_pressed(button))
+            .set_mouse_released(button, input.mouse_released(button));
     }
     stage_input
 }
@@ -233,14 +244,8 @@ impl StageCompositor {
         let capture_image = self.capture_image.as_mut()?;
 
         let mut gfx_frame = surface.begin_frame().ok()?;
-        let clear = optics_gfx::rgba(
-            clear_color.r(),
-            clear_color.g(),
-            clear_color.b(),
-            clear_color.a(),
-        );
         let pass_opts = CanvasPassOptions {
-            clear: Some(clear),
+            clear: Some(clear_color.raw()),
             damage: Vec::new(),
         };
         let canvas_raw = canvas.as_raw();
@@ -282,7 +287,6 @@ impl Drop for StageCompositor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use optics_ui::MouseButton;
 
     #[test]
     fn compute_capture_phys_size_scales_and_clamps() {
@@ -304,15 +308,49 @@ mod tests {
     fn translate_stage_input_offsets_cursor_and_suppresses_when_chrome_targeted() {
         let mut input = Input::new((1400.0, 900.0), 1.0 / 60.0);
         input.set_cursor(420.0, 310.0);
-        input.set_mouse_pressed(MouseButton::Left, true);
+        input
+            .set_mouse_pressed(MouseButton::Left, true)
+            .set_mouse_down(MouseButton::Left, true)
+            .set_mouse_released(MouseButton::Right, true)
+            .set_scroll(0.0, 1.0)
+            .set_scroll_pixels(2.0, 3.0);
 
         let local = translate_stage_input(&input, 1280.0, 800.0, 110.0, false);
         assert_eq!(local.display_size(), (1280.0, 800.0));
         assert_eq!(local.cursor(), (420.0, 200.0));
         assert!(local.mouse_pressed(MouseButton::Left));
+        assert!(local.mouse_down(MouseButton::Left));
+        assert!(local.mouse_released(MouseButton::Right));
+        assert_eq!(local.scroll(), (0.0, 1.0));
+        assert_eq!(local.scroll_pixels(), (2.0, 3.0));
 
         let suppressed = translate_stage_input(&input, 1280.0, 800.0, 110.0, true);
         assert_eq!(suppressed.cursor(), (-10_000.0, -10_000.0));
         assert!(!suppressed.mouse_pressed(MouseButton::Left));
+        assert!(!suppressed.mouse_down(MouseButton::Left));
+        assert!(!suppressed.mouse_released(MouseButton::Right));
+        assert_eq!(suppressed.scroll(), (0.0, 0.0));
+        assert_eq!(suppressed.scroll_pixels(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn stage_leaves_scoped_edits_in_the_window() {
+        let mut input = Input::new((800.0, 600.0), 0.016);
+        input.set_text("歌").set_preedit("ci", 2, 0, 2);
+        let edit = input.as_raw_mut();
+        edit.ime_field_id = 42;
+        edit.ime_selection = true;
+        edit.ime_cursor = 3;
+        edit.ime_delete_before = 1;
+
+        let stage = translate_stage_input(&input, 800.0, 600.0, 0.0, false);
+        assert_eq!(stage.dt(), input.dt());
+        assert_eq!(stage.text(), "");
+        assert!(stage.preedit().is_none());
+        assert_eq!(stage.as_raw().ime_field_id, 0);
+        assert!(!stage.as_raw().ime_selection);
+        assert_eq!(stage.as_raw().ime_delete_before, 0);
+        assert_eq!(input.text(), "歌");
+        assert_eq!(input.as_raw().ime_field_id, 42);
     }
 }

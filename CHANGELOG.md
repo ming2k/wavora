@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.25] - 2026-12-28
+
+### Fixed
+
+- Text input stays in the main window while lyrics effects are active.
+
+### Changed
+
+- Recessed fields and status colors now follow the light and dark presets
+  in Optics v0.0.132.
+- Linux packages now include a 512×512 application icon.
+
 ## [0.0.24] - 2026-12-28
 
 ### Changed

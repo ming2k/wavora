@@ -88,8 +88,8 @@ pub enum UiError {
     Window(#[from] optics_app::RunError),
 }
 
-/// Require the Optics ABI with unversioned UI descriptors and explicit surface color spaces.
-pub const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 131);
+/// Require the Optics ABI with scoped IME edits, touch contacts and surface rotation.
+pub const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 132);
 
 // A pre-1.0 patch release may change C descriptor layouts. The dependency
 // floor controls the release pin. The selected headers control the binary ABI.

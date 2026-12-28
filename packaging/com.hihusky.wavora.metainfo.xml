@@ -64,6 +64,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.25" date="2026-12-28">
+      <description>
+        <p>Text input stays in the main window when lyrics effects are active. Wavora now uses the updated colors in Optics 0.0.132 and includes a 512×512 application icon.</p>
+        <p xml:lang="zh-CN">启用歌词特效时，文本输入仍在主窗口中进行。Wavora 现已采用 Optics 0.0.132 的新版配色，并新增 512×512 应用图标。</p>
+      </description>
+    </release>
     <release version="0.0.24" date="2026-12-28">
       <description>
         <p>Wavora now uses Optics 0.0.131. Smaller JPEG screenshots reduce download sizes in software centers.</p>

@@ -124,7 +124,7 @@ forces a full repaint on resume even when the window size stays the same.
 | `canvas` | Ground | Window backdrop behind shell panels | None | None |
 | `surface` | 2D Flow | Navigation, window controls, main content, player bar, queue panel | None | None |
 | `surface_card` | 2D Flow | Flat groups within a shell panel, including settings cards and the VFX inspector | None | None |
-| `surface_sunken` | 2D Flow | Recessed wells inside `surface` (strictly deeper than `surface` in both appearances): search/text inputs, artwork placeholders, VFX preview, EQ deck | None | None |
+| `surface_sunken` | 2D Flow | Recessed wells inside `surface` (deeper than both `canvas` and `surface` in both appearances): search/text inputs, artwork placeholders, VFX preview, EQ deck | None | None |
 | `surface_control` | 2D Flow | Subtle tonal fill for resting controls inside `surface`: `Tone::Filled` buttons, format chips, nested settings/folder rows | None | None |
 | `surface_selected` | 2D Flow | Selected navigation rows and active list items | None | None |
 | `hover` | 2D Flow | Subtle pointer-over wash for interactive rows (queue, menus) | None | None |

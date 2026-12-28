@@ -256,11 +256,9 @@ where
 
 /// Whether the pointer is over the absolutely-placed subtree `id`.
 #[allow(unsafe_code)]
-pub fn place_hovered(frame: &mut Frame, id: &str) -> bool {
-    with_cstr(id, |c_id| {
-        // SAFETY: ui is live inside a frame; id outlives the call; read-only.
-        unsafe { sys::optics_ui_place_hovered(frame.as_raw(), c_id.as_ptr()) }
-    })
+pub fn place_hovered(frame: &mut Frame, id: &std::ffi::CStr) -> bool {
+    // SAFETY: the frame and the NUL-terminated ID both outlive this query.
+    unsafe { sys::optics_ui_place_hovered(frame.as_raw(), id.as_ptr()) }
 }
 
 /// Adjust `value` by the wheel scroll while a widget is hovered, clamped
@@ -278,21 +276,6 @@ pub fn adjust_float_on_scroll(
     let before = *value;
     *value = (*value + input_scroll_y * step).clamp(min, max);
     (*value - before).abs() > f32::EPSILON
-}
-
-/// Passes `value` as a NUL-terminated `&CStr` using a stack buffer when it fits,
-/// avoiding per-frame `CString` heap allocations on hot FFI queries.
-fn with_cstr<R>(value: &str, f: impl FnOnce(&std::ffi::CStr) -> R) -> R {
-    let bytes = value.as_bytes();
-    if bytes.len() < 128 && !bytes.contains(&0) {
-        let mut stack = [0_u8; 128];
-        stack[..bytes.len()].copy_from_slice(bytes);
-        if let Ok(cstr) = std::ffi::CStr::from_bytes_until_nul(&stack) {
-            return f(cstr);
-        }
-    }
-    let owned = std::ffi::CString::new(value).unwrap_or_default();
-    f(&owned)
 }
 
 /// One item of a [`context_menu`] popup.

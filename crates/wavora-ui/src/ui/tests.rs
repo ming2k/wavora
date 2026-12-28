@@ -2712,7 +2712,7 @@ fn volume_control_keeps_stable_anchor_across_icon_thresholds() {
                             Language::English,
                         );
                         trigger_rect = trigger.rect;
-                        overlay_hovered = place_hovered(frame, super::player::VOLUME_OVERLAY_ID);
+                        overlay_hovered = place_hovered(frame, super::player::VOLUME_OVERLAY);
                     });
             });
         });
@@ -2808,7 +2808,7 @@ fn volume_slider_drag_does_not_oscillate_or_jump_to_origin() {
                             Language::English,
                         );
                         trigger_rect = trigger.rect;
-                        overlay_hovered = place_hovered(frame, super::player::VOLUME_OVERLAY_ID);
+                        overlay_hovered = place_hovered(frame, super::player::VOLUME_OVERLAY);
                     });
             });
         });

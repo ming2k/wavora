@@ -37,6 +37,15 @@ pub enum Appearance {
     Dark,
 }
 
+impl Appearance {
+    fn preset(self) -> Theme {
+        match self {
+            Self::Light => Theme::light(),
+            Self::Dark => Theme::dark(),
+        }
+    }
+}
+
 /// Semantic colour roles for one appearance and accent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
@@ -140,6 +149,7 @@ impl Palette {
         } else {
             rgb(INK_LIGHT)
         };
+        let preset = appearance.preset();
         match appearance {
             Appearance::Light => {
                 let surface = [248, 249, 251];
@@ -150,13 +160,13 @@ impl Palette {
                     surface: rgb(surface),
                     surface_card: rgb([255, 255, 255]),
                     surface_raised: rgb([255, 255, 255]),
-                    surface_sunken: rgb([234, 237, 242]),
+                    surface_sunken: preset.surface_sunken(),
                     surface_control: rgb([238, 240, 244]),
                     surface_selected: rgb([224, 227, 232]),
                     hover: Color::rgba(20, 24, 32, 12),
                     pressed: Color::rgba(20, 24, 32, 22),
                     border: Color::rgba(20, 24, 32, 22),
-                    text: rgb([28, 31, 37]),
+                    text: preset.fg(),
                     text_secondary: rgb([96, 102, 114]),
                     text_tertiary: rgb([140, 146, 157]),
                     accent: rgb(accent),
@@ -164,9 +174,9 @@ impl Palette {
                     accent_ink_hover: rgb(mix(accent_ink, [0, 0, 0], 0.24)),
                     on_accent,
                     accent_soft: Color::rgba(accent[0], accent[1], accent[2], 46),
-                    danger: rgb([214, 52, 72]),
-                    success: rgb([22, 150, 96]),
-                    warning: rgb([186, 120, 12]),
+                    danger: preset.error(),
+                    success: preset.success(),
+                    warning: preset.warning(),
                     shadow: Color::rgba(18, 24, 38, 34),
                     artwork_scrim: Color::rgba(0, 0, 0, 140),
                     on_artwork_scrim: Color::rgba(255, 255, 255, 255),
@@ -179,17 +189,17 @@ impl Palette {
                 let accent_ink = ink_for(accent, card, [255, 255, 255], 4.5);
                 Self {
                     appearance,
-                    canvas: rgb([11, 12, 15]),
+                    canvas: preset.surface_sunken().lerp(rgb(surface), 0.35),
                     surface: rgb(surface),
                     surface_card: rgb(card),
                     surface_raised: rgb([30, 33, 40]),
-                    surface_sunken: rgb([14, 15, 19]),
+                    surface_sunken: preset.surface_sunken(),
                     surface_control: rgb([39, 43, 52]),
                     surface_selected: rgb([48, 53, 64]),
                     hover: Color::rgba(120, 132, 162, 10),
                     pressed: Color::rgba(120, 132, 162, 18),
                     border: Color::rgba(140, 154, 188, 16),
-                    text: rgb([236, 238, 242]),
+                    text: preset.fg(),
                     text_secondary: rgb([158, 164, 175]),
                     text_tertiary: rgb([110, 116, 128]),
                     accent: rgb(accent),
@@ -197,9 +207,9 @@ impl Palette {
                     accent_ink_hover: rgb(mix(accent_ink, [255, 255, 255], 0.28)),
                     on_accent,
                     accent_soft: Color::rgba(accent[0], accent[1], accent[2], 34),
-                    danger: rgb([255, 99, 118]),
-                    success: rgb([82, 214, 156]),
-                    warning: rgb([244, 188, 92]),
+                    danger: preset.error(),
+                    success: preset.success(),
+                    warning: preset.warning(),
                     shadow: Color::rgba(0, 0, 0, 150),
                     artwork_scrim: Color::rgba(0, 0, 0, 140),
                     on_artwork_scrim: Color::rgba(255, 255, 255, 255),
@@ -211,27 +221,18 @@ impl Palette {
     /// Subtle tonal shift for an unfocused recessed input well on pointer-over.
     #[must_use]
     pub fn surface_sunken_hover(&self) -> Color {
-        match self.appearance {
-            Appearance::Light => rgb([229, 233, 239]),
-            Appearance::Dark => rgb([17, 19, 24]),
-        }
+        self.surface_sunken.lerp(self.text, 0.02)
     }
 
     /// Subtle accent-tinted well fill when a recessed input holds keyboard focus,
     /// providing unmistakable borderless focus feedback (ADR-0009).
     #[must_use]
     pub fn surface_sunken_focus(&self) -> Color {
-        let base = [
-            self.surface_sunken.r(),
-            self.surface_sunken.g(),
-            self.surface_sunken.b(),
-        ];
-        let accent = [self.accent.r(), self.accent.g(), self.accent.b()];
         let blend = match self.appearance {
-            Appearance::Light => 0.08,
-            Appearance::Dark => 0.11,
+            Appearance::Light => 0.12,
+            Appearance::Dark => 0.025,
         };
-        rgb(mix(base, accent, blend))
+        self.surface_sunken.lerp(self.accent, blend)
     }
 
     /// Flat elevation for 2D flow panels (navigation, main content, player bar,
@@ -638,10 +639,7 @@ impl Palette {
     /// track hover without waking sibling or ancestor scrollbars.
     #[must_use]
     pub fn theme(&self) -> Theme {
-        let base = match self.appearance {
-            Appearance::Light => Theme::light(),
-            Appearance::Dark => Theme::dark(),
-        };
+        let base = self.appearance.preset();
         let thumb = self
             .text
             .with_alpha(if self.appearance == Appearance::Light {
@@ -766,9 +764,14 @@ mod tests {
             let p = Palette::new(appearance, [112, 246, 218]);
             let surface_l = luminance(rgb_of(p.surface));
             let sunken_l = luminance(rgb_of(p.surface_sunken));
+            let canvas_l = luminance(rgb_of(p.canvas));
             assert!(
-                sunken_l < surface_l,
-                "{appearance:?}: surface_sunken ({sunken_l:.4}) must be deeper than surface ({surface_l:.4})"
+                sunken_l < canvas_l && canvas_l < surface_l,
+                "{appearance:?}: expected well {sunken_l:.4} < canvas {canvas_l:.4} < panel {surface_l:.4}"
+            );
+            assert_eq!(
+                p.theme().surface_sunken(),
+                appearance.preset().surface_sunken()
             );
             // Enforce meaningful per-channel tonal separation so borderless
             // input wells never blend into their parent card.

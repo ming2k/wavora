@@ -41,7 +41,7 @@ install -Dm644 share/applications/com.hihusky.wavora.desktop \
     "$PREFIX/share/applications/com.hihusky.wavora.desktop"
 install -Dm644 share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg \
     "$PREFIX/share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg"
-for size in 16 24 32 48 64 128 256; do
+for size in 16 24 32 48 64 128 256 512; do
     install -Dm644 "share/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png" \
         "$PREFIX/share/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png"
 done
@@ -138,5 +138,5 @@ paths under `packaging/`:
 | `$PREFIX/bin/wavora` | `target/release/wavora` | Main application binary |
 | `$PREFIX/share/applications/com.hihusky.wavora.desktop` | `packaging/com.hihusky.wavora.desktop` | Freedesktop launcher entry and supported audio MIME registrations |
 | `$PREFIX/share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg` | `packaging/com.hihusky.wavora.svg` | Scalable application icon |
-| `$PREFIX/share/icons/hicolor/<size>/apps/com.hihusky.wavora.png` | `packaging/icons/hicolor/<size>/apps/com.hihusky.wavora.png` | Raster application icons (`16x16`–`256x256`) |
+| `$PREFIX/share/icons/hicolor/<size>/apps/com.hihusky.wavora.png` | `packaging/icons/hicolor/<size>/apps/com.hihusky.wavora.png` | Raster application icons (`16x16`–`512x512`) |
 | `$PREFIX/share/metainfo/com.hihusky.wavora.metainfo.xml` | `packaging/com.hihusky.wavora.metainfo.xml` | AppStream metadata |

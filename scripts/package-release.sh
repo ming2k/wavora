@@ -59,7 +59,7 @@ install -Dm644 packaging/com.hihusky.wavora.desktop \
   "$STAGE_DIR/share/applications/com.hihusky.wavora.desktop"
 install -Dm644 packaging/com.hihusky.wavora.svg \
   "$STAGE_DIR/share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg"
-for size in 16 24 32 48 64 128 256; do
+for size in 16 24 32 48 64 128 256 512; do
   install -Dm644 "packaging/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png" \
     "$STAGE_DIR/share/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png"
 done

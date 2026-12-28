@@ -8,9 +8,19 @@ use optics_ui::{IconId, Response, Style};
 use wavora_media::file_uri_to_path;
 
 pub(super) const TRACK_INFO_OVERLAY_ID: &str = "player-track-info-overlay";
-pub(super) const VOLUME_OVERLAY_ID: &str = "player-volume-overlay";
-pub(super) const SPEED_OVERLAY_ID: &str = "player-speed-overlay";
+pub(super) const VOLUME_OVERLAY: &std::ffi::CStr = c"player-volume-overlay";
+const SPEED_OVERLAY: &std::ffi::CStr = c"player-speed-overlay";
+pub(super) const VOLUME_OVERLAY_ID: &str = overlay_id(VOLUME_OVERLAY);
+pub(super) const SPEED_OVERLAY_ID: &str = overlay_id(SPEED_OVERLAY);
 pub(super) const PLAYER_PLAYLIST_OVERLAY_ID: &str = "player-playlist-overlay";
+
+// Derive the Rust placement ID from the native hover ID at compile time.
+const fn overlay_id(id: &std::ffi::CStr) -> &str {
+    match id.to_str() {
+        Ok(id) => id,
+        Err(_) => panic!("invalid overlay ID"),
+    }
+}
 
 /// Shared floating-surface styling for all player bar popovers so track info,
 /// speed selector, volume slider, and playlist picker share one surface language
@@ -1159,7 +1169,7 @@ pub(super) fn volume_control(
         frame.place_toggle(VOLUME_OVERLAY_ID);
     }
 
-    let overlay_hovered = place_hovered(frame, VOLUME_OVERLAY_ID);
+    let overlay_hovered = place_hovered(frame, VOLUME_OVERLAY);
     let mut slider_changed = false;
     let mut mute_clicked = false;
     if frame.place_is_open(VOLUME_OVERLAY_ID) {
@@ -1382,7 +1392,7 @@ pub(super) fn playback_speed_button(app: &mut App, frame: &mut Frame) -> Respons
         frame.place_toggle(SPEED_OVERLAY_ID);
     }
 
-    let overlay_hovered = place_hovered(frame, SPEED_OVERLAY_ID);
+    let overlay_hovered = place_hovered(frame, SPEED_OVERLAY);
     if response.hovered || overlay_hovered {
         let scroll_y = app.wheel_scroll_y();
         if scroll_y > f32::EPSILON {
