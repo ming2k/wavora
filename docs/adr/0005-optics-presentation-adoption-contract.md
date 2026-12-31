@@ -18,8 +18,8 @@ negative_knowledge: true
 
 ## Context and Problem Statement
 
-Wavora builds on the pre-1.0 Optics graphics stack (`optics-app`,
-`optics-gfx`, `optics-ui`, `optics-window`). Adopting Optics across a
+Wavora builds on the pre-1.0 Portico and Optics graphics stack (`portico-app`,
+`optics-gfx`, `portico-ui`, `portico-window`). Adopting Optics across a
 9-crate Rust workspace exposed five recurring integration hazards:
 
 1. **Lockfile & tag drift**: A local `[patch]` or partial version bump could
@@ -35,10 +35,10 @@ Wavora builds on the pre-1.0 Optics graphics stack (`optics-app`,
    compositor damage tracking, especially when opening or dismissing transient
    popups.
 4. **DevTools activation policy**: Hardcoding an inspector boolean or key
-   binding conflicts with `liboptics_app`'s platform-owned `DevtoolsMode`
+   binding conflicts with `libportico_app`'s platform-owned `DevtoolsMode`
    policy (`Ctrl+Shift+I` / `Cmd+Option+I`).
-5. **Popup transient ownership**: `optics-ui` dismisses transients at
-   `optics_ui_end` after the UI tree build completes. Treating application
+5. **Popup transient ownership**: `portico-ui` dismisses transients at
+   `portico_ui_end` after the UI tree build completes. Treating application
    state as the sole authority for popup open state causes desynchronized
    menus or orphaned transients.
 
@@ -49,56 +49,53 @@ Wavora builds on the pre-1.0 Optics graphics stack (`optics-app`,
 - Fail fast at startup when the linked Optics C libraries differ from the
   headers used for the Rust bindings. A patch release can change a C layout.
 - Keep damage localized to actual changed regions and keep transient popup
-  ownership authoritative in `optics-ui`.
+  ownership authoritative in `portico-ui`.
 
 ## Decision Outcome
 
-1. **Single Release Tag & 9-Package Lockfile Parity (`tests/optics_pin.rs`)**:
-   - `Cargo.toml` declares the four safe wrappers (`optics-app`,
-     `optics-gfx`, `optics-ui`, `optics-window`), all pointing at one
-     immutable release tag on `https://github.com/ming2k/optics` with
-     `features = ["static"]`. The build dependency `optics-build` shares
-     their tag. Its `relay_rpaths` helper handles local dynamic linking for
-     the executable and the UI and visuals test binaries.
-   - `tests/optics_pin.rs` asserts that all 9 Optics packages (4 wrappers,
-     4 `-sys` crates, and `optics-build`) resolve to that exact release in
-     `Cargo.lock` and retain their Git source lines when no local `[patch]`
-     is active.
-2. **Native ABI checks** (`wavora_ui::runner::require_supported_optics`)
-   - The release pin and binding versions must meet `MINIMUM_LINKED_OPTICS`.
-     Compile-time checks require the window, UI and graphics headers to agree.
-   - Before opening a window, Wavora compares the three libraries' full
-     version numbers with the bindings. A mismatch in either direction
-     returns `UiError::OpticsVersionMismatch`.
+1. **Paired SDK pins** (`tests/optics_pin.rs`)
+   - Since the split in Optics 0.0.138, the three Portico wrappers use
+     one release tag. `optics-gfx` and `optics-build` use the exact Git
+     revision selected by Portico. This keeps GPU handles identical across
+     callbacks. All four wrappers request static linking.
+   - The lockfile contains eight Portico and three Optics packages. Local
+     patches replace each SDK as a unit. `optics_build::relay_rpaths` passes
+     shared library paths to the executable and test binaries.
+2. **Native ABI checks** (`wavora_ui::runner::require_supported_graphics`)
+   - The Portico window and UI headers agree at compile time. Optics has
+     an independent minimum version.
+   - Startup checks the app, window, UI and gfx libraries against the
+     corresponding SDK headers. Any patch mismatch returns
+     `UiError::GraphicsVersionMismatch`.
 3. **Host Canvas & Localized Damage Sets**:
    - The original implementation recorded visual layers via `RecordHost`.
      The [multipass pipeline](0016-unified-vfx-packs-and-internal-multipass-pipeline.md)
-     prepares stage textures during UI build. Optics owns window presentation.
+     prepares stage textures during UI build. Portico owns window presentation.
    - UI damage sets (`ui.damage_rects`) remain localized for both opened and
      dismissed popups (asserted in `crates/wavora-ui/src/ui/tests.rs`).
 4. **DevTools Policy (`runner::devtools_mode`)**:
    - Debug builds use `DevtoolsMode::On`; release builds use
-     `DevtoolsMode::Env` (opt-in via `OPTICS_DEVTOOLS=1` or `=open`), leaving
-     the shortcut binding to `liboptics_app`.
+     `DevtoolsMode::Env` (opt-in via `PORTICO_DEVTOOLS=1` or `=open`), leaving
+     the shortcut binding to `libportico_app`.
 5. **Materialized Transient Authority (`wavora_ui::ui::menu_ui`)**:
    - `track_row_menu` reconciles `App`'s menu state against
-     `frame.place_is_open(TRACK_MENU_ID)`: if Optics dismissed the transient,
-     `app.close_track_menu()` clears application state; if Optics still holds
+     `frame.place_is_open(TRACK_MENU_ID)`: if Portico dismissed the transient,
+     `app.close_track_menu()` clears application state; if Portico still holds
      an orphan open transient, `frame.place_close(TRACK_MENU_ID)` closes it.
 
 ## Consequences
 
 ### Positive
 
-- CI and distro packagers get reproducible static Optics binaries with zero
-  runtime `liboptics_*.so` dependency.
+- CI and distro packagers get reproducible static builds of both SDKs with zero
+  runtime `liboptics_*.so` or `libportico_*.so` dependency.
 - ABI skew fails immediately with a clear diagnostic error.
 - Popup dismissal (Esc, outside click, window focus loss) stays consistent
-  without duplicating Optics' dismissal logic.
+  without duplicating Portico's dismissal logic.
 
 ### Negative / Trade-offs
 
-- Contributors iterating against a sibling `../optics` checkout must use a
+- Contributors iterating against a local framework checkout must use a
   linked worktree with `.cargo/optics-local.toml` (`OPTICS_DYNAMIC=1`) and
   `.githooks/pre-commit` so local lockfile rewrites never leak into commits.
 

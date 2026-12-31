@@ -12,7 +12,7 @@ import tomllib
 
 def stage(archive, dest, workspace):
     pin = workspace["dependencies"]["optics-build"]
-    tag = pin["tag"]
+    tag = "v" + pin["version"].removeprefix("=")
     with archive.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != workspace["metadata"]["optics"]["sha256"]:
             raise SystemExit(f"Optics {tag} archive checksum mismatch")
@@ -27,7 +27,7 @@ def stage(archive, dest, workspace):
             raise SystemExit(f"Missing Cargo checksums for {package.parent.name}")
     (dest / "source.toml").write_text(f"""[source.optics]
 git = "{pin['git']}"
-tag = "{tag}"
+rev = "{pin['rev']}"
 replace-with = "optics-archive"
 
 [source.optics-archive]
@@ -45,7 +45,7 @@ def main():
         stage(args.archive, args.dest, workspace)
         return
     pin = workspace["dependencies"]["optics-build"]
-    tag = pin["tag"]
+    tag = "v" + pin["version"].removeprefix("=")
     url = f"{pin['git']}/releases/download/{tag}/optics-{tag.removeprefix('v')}.tar.xz"
     with tempfile.TemporaryDirectory() as temp:
         archive = Path(temp) / "optics.tar.xz"

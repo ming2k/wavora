@@ -50,9 +50,9 @@ timeline playhead.
      - `PresentationDecision::SkipRender` — animation clock is streaming (for
        example, waiting for the next 30 fps stage tick or next quantized
        transport tick), but nothing visible changed this vblank; call
-       `optics_window::request_frame_skip_render()`.
+       `portico_window::request_frame_skip_render()`.
      - `PresentationDecision::MarkStatic` — no animation or visible change is
-       active; call `optics_window::record_mark_static()` so the host settles
+       active; call `portico_window::record_mark_static()` so the host settles
        to quiescence.
 2. **Quantized Transport Cadence (`App::update_transport_advance`)**:
    - During playback outside the Visual Stage, a present is due only when:

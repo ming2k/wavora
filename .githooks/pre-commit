@@ -11,7 +11,7 @@ if [ -x scripts/check-nfr-sync.sh ]; then
 fi
 
 config_path=".cargo/config.toml"
-patch_header='[patch."https://github.com/ming2k/optics"]'
+patch_header='[patch."https://github.com/formastack/optics"]'
 
 if [ ! -f "$config_path" ] || ! grep -Fqx "$patch_header" "$config_path"; then
     exit 0
@@ -21,15 +21,15 @@ excluded=
 
 # Inspect the index. An independently resolved release lockfile can be
 # staged even while the working tree uses sibling Optics sources.
-has_pinned_optics() {
+has_pinned_graphics() {
     git show :Cargo.lock | awk '
-        /^name = "optics-/ { packages++ }
-        /^source = "git\+https:\/\/github[.]com\/ming2k\/optics[?]tag=/ { pinned++ }
+        /^name = "(optics|portico)-/ { packages++ }
+        /^source = "git\+https:\/\/github[.]com\/formastack\/(optics[?]rev|portico[?]tag)=/ { pinned++ }
         END { exit !(packages > 0 && pinned == packages) }
     '
 }
 
-if ! git diff --cached --quiet -- Cargo.lock && ! has_pinned_optics; then
+if ! git diff --cached --quiet -- Cargo.lock && ! has_pinned_graphics; then
     git restore --staged -- Cargo.lock
     excluded="Cargo.lock"
 fi
@@ -45,6 +45,6 @@ fi
 
 if [ -n "$excluded" ]; then
     printf '%s\n' \
-        "Local Optics mode: excluded $excluded from this commit." \
-        "Resolve the release lockfile without local Optics patches."
+        "Local graphics mode: excluded $excluded from this commit." \
+        "Resolve the release lockfile without local graphics patches."
 fi

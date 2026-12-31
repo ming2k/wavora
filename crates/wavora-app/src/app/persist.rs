@@ -25,7 +25,7 @@ impl App {
     }
 
     /// Record the OS-provided BCP-47 locale tag (e.g. from
-    /// `optics_window::system_locale`) and re-resolve the active language when
+    /// `portico_window::system_locale`) and re-resolve the active language when
     /// following the system locale.
     pub fn set_system_locale(&mut self, locale: Option<String>) {
         self.system_locale = locale;

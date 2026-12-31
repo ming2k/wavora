@@ -1,5 +1,6 @@
-//! Context-local Optics registrations and frame-scoped semantic roles (ADR-0018).
-use optics_ui::{FontFaceDesc, FontFamily, Frame, TextBuf};
+//! Context-local Optics font registrations, active-set reclamation, and
+//! ordered fallback chains (ADR-0018, ADR-0023).
+use portico_ui::{FontFaceDesc, FontFamily, Frame, TextBuf};
 use std::{cell::Cell, collections::HashMap};
 use wavora_app::App;
 use wavora_fonts::{Catalog, Face, Resolved, Source, Typography};
@@ -33,53 +34,116 @@ impl Drop for Scope {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Registered {
+    handle: Option<FontFamily>,
+    fallback: FontFamily,
+}
+
 #[derive(Default)]
 pub(super) struct Registry {
-    handles: HashMap<Source, Option<FontFamily>>,
+    handles: HashMap<Source, Registered>,
     pub failed: bool,
 }
 
 impl Registry {
-    fn family(
-        &mut self,
-        frame: &mut Frame,
-        face: Option<&Face>,
-        fallback: FontFamily,
-    ) -> FontFamily {
-        let Some(face) = face else {
-            return FontFamily::Sans;
+    fn prune(&mut self, frame: &mut Frame, fonts: &Resolved) {
+        let keep = |source: &Source| {
+            [
+                fonts.fallback.as_ref(),
+                fonts.interface.as_ref(),
+                fonts.lyrics.as_ref(),
+                fonts.stage.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|face| face.source == *source)
         };
-        if let Some(handle) = self.handles.get(&face.source) {
-            self.failed |= handle.is_none();
-            return handle.unwrap_or(fallback);
+        let mut stale: Vec<Source> = self
+            .handles
+            .keys()
+            .filter(|source| !keep(source))
+            .cloned()
+            .collect();
+        // Unregister dependents before `Source::Bundled` so surviving families
+        // never pay unnecessary teardown when pruning.
+        stale.sort_by_key(|source| usize::from(*source == Source::Bundled));
+        for source in stale {
+            if let Some(Registered {
+                handle: Some(family),
+                ..
+            }) = self.handles.remove(&source)
+            {
+                frame.unregister_font_family(family);
+            }
+        }
+    }
+
+    fn ensure(&mut self, frame: &mut Frame, face: &Face, fallback: FontFamily) -> FontFamily {
+        if let Some(&entry) = self.handles.get(&face.source) {
+            if entry.fallback == fallback {
+                self.failed |= entry.handle.is_none();
+                return entry.handle.unwrap_or(fallback);
+            }
+            if let Some(old) = entry.handle {
+                frame.unregister_font_family(old);
+            }
+            self.handles.remove(&face.source);
         }
         let mut desc = FontFaceDesc::new(face.bytes());
         desc.face_index = face.index;
-        let generic = if face.source == Source::Display {
-            FontFamily::Serif
-        } else {
-            FontFamily::Sans
-        };
-        if let Ok(handle) = frame.register_font_family(&[desc], generic) {
-            self.handles.insert(face.source.clone(), Some(handle));
+        if let Ok(handle) = frame.register_font_family(&[desc], fallback) {
+            self.handles.insert(
+                face.source.clone(),
+                Registered {
+                    handle: Some(handle),
+                    fallback,
+                },
+            );
             handle
         } else {
-            self.handles.insert(face.source.clone(), None);
+            self.handles.insert(
+                face.source.clone(),
+                Registered {
+                    handle: None,
+                    fallback,
+                },
+            );
             self.failed = true;
             fallback
         }
     }
 
+    fn role_family(
+        &mut self,
+        frame: &mut Frame,
+        face: Option<&Face>,
+        sans: FontFamily,
+    ) -> FontFamily {
+        let Some(face) = face else {
+            return FontFamily::Sans;
+        };
+        if face.source == Source::Bundled {
+            return sans;
+        }
+        let fallback = if face.source == Source::Display && sans == FontFamily::Sans {
+            FontFamily::Serif
+        } else {
+            sans
+        };
+        self.ensure(frame, face, fallback)
+    }
+
     pub fn enter(&mut self, frame: &mut Frame, fonts: &Resolved) -> Scope {
         self.failed = false;
-        let sans = if let Some(Some(handle)) = self.handles.get(&Source::Bundled) {
-            *handle
-        } else {
-            self.family(frame, Some(&Face::bundled()), FontFamily::Sans)
+        self.prune(frame, fonts);
+        let sans = match fonts.fallback.as_ref() {
+            Some(face) => self.ensure(frame, face, FontFamily::Sans),
+            None => FontFamily::Sans,
         };
-        let interface = self.family(frame, fonts.interface.as_ref(), sans);
-        let lyrics = self.family(frame, fonts.lyrics.as_ref(), sans);
-        let stage = self.family(frame, fonts.stage.as_ref(), sans);
+        let interface = self.role_family(frame, fonts.interface.as_ref(), sans);
+        let lyrics = self.role_family(frame, fonts.lyrics.as_ref(), sans);
+        let stage = self.role_family(frame, fonts.stage.as_ref(), sans);
         frame.set_text_family(interface);
         Scope(
             CURRENT.replace(Roles {
@@ -158,7 +222,7 @@ impl WindowFonts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use optics_ui::{Input, Ui};
+    use portico_ui::{Input, Ui};
 
     #[test]
     fn typography_registration_is_context_local_and_reused() {
@@ -189,5 +253,65 @@ mod tests {
         }
         assert_eq!(registry.handles.len(), 2);
         assert_eq!(auxiliary.handles.len(), 1);
+    }
+
+    #[test]
+    fn registry_skips_bundled_on_system_mode_and_reclaims_slots_across_previews() {
+        let mut ui = Ui::headless().unwrap();
+        let mut registry = Registry::default();
+        let input = Input::new((640., 480.), 1. / 60.);
+
+        let pure_system = Resolved {
+            interface: None,
+            lyrics: None,
+            stage: None,
+            fallback: None,
+            lyrics_percent: 100,
+        };
+        ui.frame(&input, |frame| {
+            let _scope = registry.enter(frame, &pure_system);
+            assert_eq!(roles().sans, FontFamily::Sans);
+            assert_eq!(frame.text_family(), FontFamily::Sans);
+        });
+        assert!(registry.handles.is_empty());
+
+        let display = Face::display().expect("workspace display font");
+        let bundled = Face::bundled().expect("workspace bundled font");
+
+        // Preview 24 distinct custom sources in a single session (exceeding
+        // Optics' 16-slot active cap) without exhausting slots or failing.
+        for i in 0..24_u32 {
+            let custom_face = Face {
+                source: Source::Imported {
+                    digest: format!("{i:064x}"),
+                    index: 0,
+                },
+                data: display.data.clone(),
+                index: 0,
+            };
+            let resolved = Resolved {
+                interface: Some(custom_face.clone()),
+                lyrics: Some(custom_face),
+                stage: None,
+                fallback: Some(bundled.clone()),
+                lyrics_percent: 100,
+            };
+            ui.frame(&input, |frame| {
+                let _scope = registry.enter(frame, &resolved);
+                assert!(!registry.failed);
+                assert!(matches!(roles().sans, FontFamily::Custom(_)));
+                assert!(matches!(frame.text_family(), FontFamily::Custom(_)));
+                assert_ne!(frame.text_family(), roles().sans);
+                let measured = frame.measure_text("Preview 音乐", 18.0);
+                assert!(measured.width > 0.0 && measured.height > 0.0);
+            });
+            assert_eq!(registry.handles.len(), 2);
+        }
+
+        // Switching back to pure system mode unregisters all custom families.
+        ui.frame(&input, |frame| {
+            let _scope = registry.enter(frame, &pure_system);
+        });
+        assert!(registry.handles.is_empty());
     }
 }

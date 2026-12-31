@@ -21,7 +21,7 @@
 use std::ffi::c_void;
 
 use optics_gfx::{Canvas, CanvasPassOptions, Device, Format, Image, ImageTarget, Surface};
-use optics_ui::{Color, CursorHint, Frame, Input, MouseButton, Theme, Ui};
+use portico_ui::{Color, CursorHint, Frame, Input, MouseButton, Theme, Ui};
 
 use crate::ui::icons::Icons;
 
@@ -100,7 +100,7 @@ pub(crate) fn translate_stage_input(
     stage_input
 }
 
-/// Owns the offscreen `optics_ui::Ui`, offscreen GPU `Surface`/`Canvas`, and
+/// Owns the offscreen `portico_ui::Ui`, offscreen GPU `Surface`/`Canvas`, and
 /// render-target `Image` used to capture the native Lyrics Curtain stage before
 /// Pass 3 (`Foreground Overlay`) runs.
 ///
@@ -182,7 +182,7 @@ impl StageCompositor {
             let Ok(canvas) = Canvas::new(&surface) else {
                 return false;
             };
-            // `optics_ui::Ui::set_scale(scale)` already emits an
+            // `portico_ui::Ui::set_scale(scale)` already emits an
             // `encoder_scale(scale, scale)` transform into the snapshot
             // DisplayList and rasterizes glyphs at `scale`; keep the offscreen
             // Canvas at 1.0 so the scene is never double-scaled (`scale * scale`).

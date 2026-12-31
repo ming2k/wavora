@@ -44,7 +44,8 @@ Use `wavora playlist list` to find the UUID. If you replace that file manually,
 restart the player to reload it. A rename preserves the cover. Deleting
 a playlist removes its description but leaves the PNG on disk. If you
 reuse the same UUID, the image will be visible again. Remove the PNG
-manually to discard it. Playlist exports omit descriptions and covers.
+manually to discard it. JSON exports preserve playlist descriptions while
+omitting custom covers; M3U8 exports omit both.
 
 Choose a regular image file up to 24 MiB and 8192 pixels per side.
 Wavora crops the center square and saves it at up to 768 pixels per side.
@@ -68,7 +69,13 @@ set -euo pipefail
 wavora library search "Brian Eno" --json > candidates.json
 jq -e --arg id "$(uuidgen)" '
   if length == 0 then error("No matching tracks")
-  else {version: 1, id: $id, name: "Evening", tracks: (.[0:12] | map({id}))}
+  else {
+    version: 1,
+    id: $id,
+    name: "Evening",
+    description: "Quiet ambient records",
+    tracks: (.[0:12] | map({id}))
+  }
   end' candidates.json > evening.wavora.json
 wavora playlist import evening.wavora.json --dry-run
 ```
@@ -81,8 +88,13 @@ retry the import without regenerating the file.
 wavora playlist import --stdin < evening.wavora.json
 id=$(jq -r .id evening.wavora.json)
 wavora playlist show "$id"
+wavora playlist export "$id" > evening.backup.json
 wavora playlist export "$id" --m3u8 > evening.m3u8
 ```
+
+To restore a deleted playlist with the same UUID (and reconnect any local
+custom cover PNG), re-import `evening.backup.json`. To import an exported
+backup as a separate copy while the original still exists, pass `--new-id`.
 
 The running player checks for external changes on its frame tick at most
 once per second. A suspended player catches up on a later tick. If the

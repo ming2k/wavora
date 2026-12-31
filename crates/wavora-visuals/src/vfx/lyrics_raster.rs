@@ -49,17 +49,69 @@ pub struct RasterizedTrackInfo {
     pub rgba: Vec<u8>,
 }
 
+const BUNDLED_SANS_ALIAS: &str = "Wavora Sans";
+
+/// Offline fallback chain for `cosmic-text` matching Optics UI's
+/// `role -> bundled Noto Sans SC -> platform` ordering (ADR-0023).
+struct WavoraFallback {
+    bundled_sans: bool,
+}
+
+impl cosmic_text::Fallback for WavoraFallback {
+    fn common_fallback(&self) -> &[&'static str] {
+        if self.bundled_sans {
+            &[
+                BUNDLED_SANS_ALIAS,
+                "Noto Sans",
+                "DejaVu Sans",
+                "FreeSans",
+                "Noto Sans Mono",
+                "DejaVu Sans Mono",
+                "FreeMono",
+                "Noto Sans Symbols",
+                "Noto Sans Symbols2",
+                "Noto Color Emoji",
+            ]
+        } else {
+            cosmic_text::PlatformFallback.common_fallback()
+        }
+    }
+
+    fn forbidden_fallback(&self) -> &[&'static str] {
+        cosmic_text::PlatformFallback.forbidden_fallback()
+    }
+
+    fn script_fallback(&self, script: unicode_script::Script, locale: &str) -> &[&'static str] {
+        if self.bundled_sans {
+            match script {
+                unicode_script::Script::Han | unicode_script::Script::Bopomofo => match locale {
+                    "ja" => &[BUNDLED_SANS_ALIAS, "Noto Sans CJK JP"],
+                    "ko" => &[BUNDLED_SANS_ALIAS, "Noto Sans CJK KR"],
+                    "zh-HK" => &[BUNDLED_SANS_ALIAS, "Noto Sans CJK HK"],
+                    "zh-TW" => &[BUNDLED_SANS_ALIAS, "Noto Sans CJK TC"],
+                    _ => &[BUNDLED_SANS_ALIAS, "Noto Sans CJK SC"],
+                },
+                unicode_script::Script::Hiragana | unicode_script::Script::Katakana => {
+                    &[BUNDLED_SANS_ALIAS, "Noto Sans CJK JP"]
+                }
+                _ => cosmic_text::PlatformFallback.script_fallback(script, locale),
+            }
+        } else {
+            cosmic_text::PlatformFallback.script_fallback(script, locale)
+        }
+    }
+}
+
 // Alias the exact face, including its collection index. Family names can
 // collide with installed copies or other members of a user collection.
 fn register(
-    system: &mut FontSystem,
+    db: &mut cosmic_text::fontdb::Database,
     face: Option<&wavora_fonts::Face>,
     alias: &'static str,
 ) -> Family<'static> {
     let Some(face) = face else {
         return Family::SansSerif;
     };
-    let db = system.db_mut();
     let ids = db.load_font_source(cosmic_text::fontdb::Source::Binary(face.data.clone()));
     let mut found = false;
     for id in ids {
@@ -107,28 +159,34 @@ impl VfxLyricRasterizer {
     }
 
     fn with_fonts(fonts: &wavora_fonts::Resolved) -> Self {
-        let mut font_system = FontSystem::new();
-        let lyric_family = register(&mut font_system, fonts.lyrics.as_ref(), "Wavora Lyrics");
-        let stage_family = register(&mut font_system, fonts.stage.as_ref(), "Wavora Stage");
+        let (locale, mut db) = FontSystem::new().into_locale_and_db();
+        let bundled_family = fonts
+            .fallback
+            .as_ref()
+            .map(|face| register(&mut db, Some(face), BUNDLED_SANS_ALIAS));
+        let bundled_sans = bundled_family == Some(Family::Name(BUNDLED_SANS_ALIAS));
+        let lyric_family = match fonts.lyrics.as_ref() {
+            Some(face) if face.source == wavora_fonts::Source::Bundled && bundled_sans => {
+                Family::Name(BUNDLED_SANS_ALIAS)
+            }
+            other => register(&mut db, other, "Wavora Lyrics"),
+        };
+        let stage_family = match fonts.stage.as_ref() {
+            Some(face) if face.source == wavora_fonts::Source::Bundled && bundled_sans => {
+                Family::Name(BUNDLED_SANS_ALIAS)
+            }
+            other => register(&mut db, other, "Wavora Stage"),
+        };
         let stage_sans = fonts
             .stage
             .as_ref()
             .filter(|face| face.source == wavora_fonts::Source::Display)
-            .map(|_| {
-                if fonts
-                    .lyrics
-                    .as_ref()
-                    .is_some_and(|face| face.source == wavora_fonts::Source::Bundled)
-                {
-                    lyric_family
-                } else {
-                    register(
-                        &mut font_system,
-                        Some(&wavora_fonts::Face::bundled()),
-                        "Wavora Sans",
-                    )
-                }
-            });
+            .map(|_| bundled_family.unwrap_or(Family::SansSerif));
+        let font_system = FontSystem::new_with_locale_and_db_and_fallback(
+            locale,
+            db,
+            WavoraFallback { bundled_sans },
+        );
         Self {
             stage_sans,
             font_system,
@@ -791,8 +849,8 @@ mod typography_tests {
     #[test]
     fn typography_aliases_resolve_to_distinct_faces() {
         let raster = VfxLyricRasterizer::new();
-        assert_eq!(raster.lyric_family, Family::Name("Wavora Lyrics"));
-        assert_eq!(raster.stage_sans, Some(raster.lyric_family));
+        assert_eq!(raster.lyric_family, Family::Name(BUNDLED_SANS_ALIAS));
+        assert_eq!(raster.stage_sans, Some(Family::Name(BUNDLED_SANS_ALIAS)));
         assert_eq!(raster.stage_family, Family::Name("Wavora Stage"));
         let db = raster.font_system.db();
         let query = |family| {
@@ -803,5 +861,102 @@ mod typography_tests {
             .unwrap()
         };
         assert_ne!(query(raster.lyric_family), query(raster.stage_family));
+    }
+
+    #[test]
+    fn custom_latin_lyrics_face_chains_offline_bundled_han_fallback() {
+        let display = wavora_fonts::Face::display().expect("workspace display font");
+        let bundled = wavora_fonts::Face::bundled().expect("workspace bundled font");
+        let fonts = wavora_fonts::Resolved {
+            interface: Some(display.clone()),
+            lyrics: Some(display.clone()),
+            stage: Some(display),
+            fallback: Some(bundled),
+            lyrics_percent: 100,
+        };
+        let mut raster = VfxLyricRasterizer::with_fonts(&fonts);
+        assert_eq!(raster.lyric_family, Family::Name("Wavora Lyrics"));
+        assert!(
+            raster
+                .font_system
+                .db()
+                .query(&cosmic_text::fontdb::Query {
+                    families: &[Family::Name(BUNDLED_SANS_ALIAS)],
+                    ..Default::default()
+                })
+                .is_some()
+        );
+        let cue = VfxLyricCue {
+            key: 1,
+            text: "Rain 音乐".into(),
+            translation: None,
+            segments: Vec::new(),
+            role: 0.0,
+        };
+        let out = raster.rasterize(&cue);
+        assert!(out.rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+    }
+
+    #[test]
+    fn hermetic_zero_host_font_fallback_rasterizes_han_via_bundled_sans() {
+        let display = wavora_fonts::Face::display().expect("workspace display font");
+        let bundled = wavora_fonts::Face::bundled().expect("workspace bundled font");
+
+        // Build a FontSystem with ZERO host fonts to prove offline fallback
+        // resolves Han glyphs exclusively through `Wavora Sans`.
+        let mut db = cosmic_text::fontdb::Database::new();
+        let bundled_family = register(&mut db, Some(&bundled), BUNDLED_SANS_ALIAS);
+        let lyric_family = register(&mut db, Some(&display), "Wavora Lyrics");
+        assert_eq!(bundled_family, Family::Name(BUNDLED_SANS_ALIAS));
+        assert_eq!(lyric_family, Family::Name("Wavora Lyrics"));
+        let bundled_id = db
+            .query(&cosmic_text::fontdb::Query {
+                families: &[bundled_family],
+                ..Default::default()
+            })
+            .expect("bundled sans id");
+        let lyric_id = db
+            .query(&cosmic_text::fontdb::Query {
+                families: &[lyric_family],
+                ..Default::default()
+            })
+            .expect("display lyric id");
+        assert_ne!(bundled_id, lyric_id);
+
+        let font_system = FontSystem::new_with_locale_and_db_and_fallback(
+            "en-US".to_owned(),
+            db,
+            WavoraFallback { bundled_sans: true },
+        );
+        let mut raster = VfxLyricRasterizer {
+            lyric_family,
+            stage_sans: Some(bundled_family),
+            stage_family: lyric_family,
+            scale: 1.0,
+            font_system,
+            swash_cache: SwashCache::new(),
+        };
+
+        // Pure Han cue: Cormorant Garamond has zero Han glyphs, and no host
+        // fonts are loaded, so coverage can come ONLY from `Wavora Sans`.
+        let cue = VfxLyricCue {
+            key: 2,
+            text: "音乐歌词".into(),
+            translation: None,
+            segments: Vec::new(),
+            role: 0.0,
+        };
+        let out = raster.rasterize(&cue);
+        let lit_pixels = out
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 0)
+            .count();
+        assert!(
+            lit_pixels > 500,
+            "expected Han glyphs rasterized from offline bundled sans, got {lit_pixels} lit px"
+        );
     }
 }

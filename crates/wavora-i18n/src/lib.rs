@@ -36,7 +36,7 @@ impl LanguagePreference {
     }
 
     /// Resolve the active language using an OS-provided BCP-47 locale tag
-    /// (e.g. from `optics_window::system_locale`) when following the system,
+    /// (e.g. from `portico_window::system_locale`) when following the system,
     /// falling back to POSIX environment variables if `system_locale` is `None`.
     #[must_use]
     pub fn resolve_with_locale(self, system_locale: Option<&str>) -> Language {

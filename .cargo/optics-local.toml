@@ -1,39 +1,21 @@
-# Local-only Optics source patches and dynamic-linking override for
-# cross-repository development.
-#
-# Enable this file only in a linked Wavora worktree:
-#   cp .cargo/optics-local.toml .cargo/config.toml
-#   git config core.hooksPath .githooks
-#
-# This file patches every Optics crate to the sibling `../optics/crates/*`
-# checkout so Rust bindings, `-sys` crates, C headers, and shared libraries
-# always resolve from the same local commit — even when `../optics` is ahead of
-# the Git tag pinned in `Cargo.toml`. Cargo rewrites `Cargo.lock` locally under
-# a `[patch]`; `.githooks/pre-commit` keeps the locally patched lockfile out of
-# commits.
-#
-# The paths are relative to the workspace root (the directory containing
-# `.cargo/`). Keep the sibling layout:
-#
-#   projects/
-#   ├── wavora-dev/  ← this worktree
-#   └── optics/      ← source checkout with build/meson-uninstalled
-[patch."https://github.com/ming2k/optics"]
-optics-app = { path = "../optics/crates/optics-app" }
-optics-app-sys = { path = "../optics/crates/optics-app-sys" }
-optics-build = { path = "../optics/crates/optics-build" }
-optics-gfx = { path = "../optics/crates/optics-gfx" }
-optics-gfx-sys = { path = "../optics/crates/optics-gfx-sys" }
-optics-ui = { path = "../optics/crates/optics-ui" }
-optics-ui-sys = { path = "../optics/crates/optics-ui-sys" }
-optics-window = { path = "../optics/crates/optics-window" }
-optics-window-sys = { path = "../optics/crates/optics-window-sys" }
+# Copy to .cargo/config.toml for local development. Paths are workspace-relative.
+[patch."https://github.com/formastack/optics"]
+optics-build = { path = "../forma/workspace/optics/crates/optics-build" }
+optics-gfx = { path = "../forma/workspace/optics/crates/optics-gfx" }
+optics-gfx-sys = { path = "../forma/workspace/optics/crates/optics-gfx-sys" }
+[patch."https://github.com/formastack/portico"]
+portico-build = { path = "../forma/workspace/portico-local/crates/portico-build" }
+portico-app = { path = "../forma/workspace/portico-local/crates/portico-app" }
+portico-app-sys = { path = "../forma/workspace/portico-local/crates/portico-app-sys" }
+portico-render-sys = { path = "../forma/workspace/portico-local/crates/portico-render-sys" }
+portico-ui = { path = "../forma/workspace/portico-local/crates/portico-ui" }
+portico-ui-sys = { path = "../forma/workspace/portico-local/crates/portico-ui-sys" }
+portico-window = { path = "../forma/workspace/portico-local/crates/portico-window" }
+portico-window-sys = { path = "../forma/workspace/portico-local/crates/portico-window-sys" }
 
 [env]
-OPTICS_SOURCE_DIR = { value = "../optics", relative = true }
-OPTICS_BUILD_DIR = { value = "../optics/build", relative = true }
-# Override the workspace's default `static` Optics feature during local
-# iteration so C and shader changes in `../optics/build` take effect via rpath
-# without relinking Rust. Pass `OPTICS_DYNAMIC=0` in the shell to verify the
-# production static link on demand.
+OPTICS_SOURCE_DIR = { value = "../forma/workspace/optics", relative = true }
+OPTICS_BUILD_DIR = { value = "../forma/workspace/optics/build", relative = true }
 OPTICS_DYNAMIC = "1"
+PORTICO_SOURCE_DIR = { value = "../forma/workspace/portico-local", relative = true }
+PORTICO_BUILD_DIR = { value = "../forma/workspace/portico-local/build", relative = true }

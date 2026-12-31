@@ -64,6 +64,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.31" date="2026-12-31">
+      <description>
+        <p>Keep playlist descriptions across JSON exports and imports, import M3U files and create independent playlist copies. The interface, lyrics and visual stage now use ordered font fallback.</p>
+        <p xml:lang="zh-CN">歌单在导出和导入 JSON 时会保留描述，支持导入 M3U 文件和创建独立歌单副本。界面、歌词和视觉舞台现已支持按顺序回退字体。</p>
+      </description>
+    </release>
     <release version="0.0.30" date="2026-12-28">
       <description>
         <p>Inspect track details and lyrics in the redesigned Track Info popover, rebuild the library index and cover cache from Library settings, and load lyrics on demand.</p>

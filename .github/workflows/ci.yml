@@ -85,7 +85,7 @@ jobs:
             libfontconfig1-dev libfreetype-dev libharfbuzz-dev \
             libfribidi-dev fonts-noto-cjk
 
-      - name: Install Meson ≥ 1.8 (Optics needs the stable wayland module)
+      - name: Install Meson ≥ 1.8 (Portico needs the stable wayland module)
         run: sudo python3 -m pip install --break-system-packages 'meson>=1.8.0'
 
       - name: Verify Optics release sources with bundled shaders
@@ -106,7 +106,7 @@ jobs:
           cargo fetch --locked
           cargo metadata --format-version=1 --frozen | jq -e --arg source "$RUNNER_TEMP/optics/crates/" '
             [.packages[] | select(.name | startswith("optics-"))] |
-            length == 9 and all(.[]; .manifest_path | startswith($source))'
+            length == 3 and all(.[]; .manifest_path | startswith($source))'
 
       - name: cargo fmt
         run: cargo fmt --all --check

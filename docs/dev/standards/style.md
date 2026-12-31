@@ -12,8 +12,8 @@ standards for all documentation in Wavora.
    `[ADR-0001](../../adr/0001-code-as-single-source-of-truth.md)`.
 2. **Never Use Absolute File URLs**: Never write hardcoded local paths
    (`/home/...`, `file://...`) or absolute repository URLs that break across
-   mirrors and forks. External links to `https://github.com/ming2k/optics` are
-   permitted when citing the Optics graphics stack or its ADRs.
+   mirrors and forks. External links to `https://github.com/formastack/optics` and `https://github.com/formastack/portico` are
+   permitted when citing the graphics frameworks or their ADRs.
 3. **Target Existence**: Every relative link must resolve to a valid file.
    Dead links or broken anchors are defects.
 4. **Anchor Hygiene**: When linking to a section header, use GitHub-flavored

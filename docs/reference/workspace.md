@@ -24,7 +24,7 @@ wavora (binary)
        │                       └─> optics-gfx
        ├─> wavora-domain, wavora-fonts, wavora-i18n, wavora-library, wavora-media
        ├─> wavora-visuals
-       └─> Optics host / UI / gfx (`optics-app`, `optics-window`, `optics-ui`, `optics-gfx`)
+       └─> Portico host / UI and Optics gfx (`portico-app`, `portico-window`, `portico-ui`, `optics-gfx`)
 ```
 
 Dependencies point from the binary launcher and interface layer toward headless
@@ -38,7 +38,7 @@ and pure domain aggregates live in `wavora-domain` rather than an ambiguous "cor
 |-------|----------------|
 | `wavora` | GUI launcher, headless command dispatch and playlist exchange formats |
 | `wavora-app` | Headless application state, player orchestration, catalog coordination, queue operations, and persistence |
-| `wavora-ui` | Presentation surfaces, page composition, theme tokens, product widgets, Optics window loop and MPRIS session |
+| `wavora-ui` | Presentation surfaces, page composition, theme tokens, product widgets, Portico window loop and MPRIS session |
 | `wavora-fonts` | Offline font assets, system discovery, managed imports and role resolution shared by both renderers |
 | `wavora-domain` | Pure domain models: track identity, playback queue and mode semantics, audio effects & equalizer schema, lyrics schema and timing validation |
 | `wavora-audio-analysis` | Backend-independent PCM spectrum, pitch, loudness, band, and transient features |
@@ -54,14 +54,14 @@ The workspace cleanly splits UI presentation and business logic:
 | Layer | Responsibility |
 |-------|----------------|
 | `wavora-app` (headless) | The `App` state type, split by concern (`lifecycle`, `frame`, `playback`, `playback_io`, `library`, `albums`, `playlists`, `queue`, `lyrics`, `menu`, `page`, `visual`, `toast`, `persist`, `helpers`), configuration schema (`config`), background debounced persistence writer (`persistence`), and abstract action dispatch |
-| `wavora-ui` (presentation) | Page composition and product widgets (`ui/`: `chrome`, `window_chrome`, `home`, `recent`, `library`, `albums`, `folders`, `playlists`, `lyrics`, `visuals`, `equalizer`, `settings`, `queue`, `player`, `kit`, `compose`, `menu_ui`, `icons`, `fonts`, `shared`, `stage_compositor`, `style`, `vfx_port`), palette and design tokens (`ui_widgets/`: `theme`, `tokens`), artwork image caches (`artwork`), and Optics window lifecycle runner (`runner`) |
+| `wavora-ui` (presentation) | Page composition and product widgets (`ui/`: `chrome`, `window_chrome`, `home`, `recent`, `library`, `albums`, `folders`, `playlists`, `lyrics`, `visuals`, `equalizer`, `settings`, `queue`, `player`, `kit`, `compose`, `menu_ui`, `icons`, `fonts`, `shared`, `stage_compositor`, `style`, `vfx_port`), palette and design tokens (`ui_widgets/`: `theme`, `tokens`), artwork image caches (`artwork`), and Portico window lifecycle runner (`runner`) |
 | `wavora` (launcher) | Dispatches headless commands through `cli` and launches `wavora_ui::run()` for desktop use |
 
 ## Runtime Boundaries
 
 | Boundary | Owns | Must not access |
 |----------|------|-----------------|
-| Optics host thread | `optics-ui` UI, input, application state, and command dispatch | Decoder internals and filesystem traversal |
+| Portico host thread | `portico-ui` UI, input, application state, and command dispatch | Decoder internals and filesystem traversal |
 | Audio worker | Decoder, output pipeline, seek coordination, and audible transition timing | UI, gfx, and application-state locks |
 | Preroll worker | Open and prime one compatible successor | Output device and queue cursor |
 | Playback I/O worker | Ordered history updates on its own SQLite connection and lyric selection and validation | Queue selection and output timing |
@@ -104,9 +104,9 @@ The exact identity and matching rules are listed in the
 
 | Capability | Owner |
 |------------|-------|
-| Table cell, row virtualization, and clipping primitives | `optics-ui` |
+| Table cell, row virtualization, and clipping primitives | `portico-ui` |
 | Nested-clip replay and drawing primitives | `optics-gfx` |
-| Wayland physical-to-logical scroll-axis conversion | `optics-window` |
+| Wayland physical-to-logical scroll-axis conversion | `portico-window` |
 | Wavora palette and design tokens | `ui_widgets` (`theme.rs`, `tokens.rs`) |
 | Reusable product widget recipes | `ui/kit.rs` (in-tree) |
 | Player visual orchestration and visual-stage state | Wavora |
@@ -118,24 +118,22 @@ stage compositor receives the window's HiDPI `display_scale`, scaling Pass 1
 (behind-glass UI) and Pass 3 (composited foreground / shader lyrics) at
 physical HiDPI resolution (ADR-0015 / ADR-0016).
 
-Optics remains the owner of reusable widget mechanics. `ui_widgets` defines
-the semantic palette and design tokens, and `ui/kit.rs` combines Optics
+Portico remains the owner of reusable widget mechanics. `ui_widgets` defines
+the semantic palette and design tokens, and `ui/kit.rs` combines Portico
 primitives into product-specific recipes without duplicating interaction,
 accessibility, layout, or animation implementations. Components accept
 presentation props and return interaction results; they do not borrow the
 application's `App` state. Page modules resolve localized copy and translate
 component results into domain actions.
 
-The manifest pins all Optics wrappers and `optics-build` to one tag. The lockfile resolves
-the wrappers, native bindings and build helper together. Cargo builds
-the native static libraries from the checkout or from the matching
-[Optics source archive](../how-to/build-and-run.md#build-wavora) with bundled shaders. The sibling development
-checkout can use dynamic libraries. The release pin and selected bindings
-must meet `MINIMUM_LINKED_OPTICS`. The window, UI and graphics headers
-must match at compile time. At startup their native libraries must match
-the bindings down to the patch version because C layouts can change in a
-pre-1.0 patch release. The release pin test also checks that every Optics
-package in the lockfile shares one version and source revision.
+Portico uses one Git release tag. Both Optics dependencies use Portico's
+exact Optics revision. The pin test verifies one source and version per SDK.
+Cargo builds static libraries from Git or the matching
+[Optics source archive](../how-to/build-and-run.md#build-wavora) with bundled
+shaders. Local worktrees can use dynamic libraries. Each SDK has its own
+minimum version. The Portico window and UI headers must match at compile
+time. Startup checks each linked library against its SDK's full version
+because a pre-1.0 patch release can change C layouts.
 
 ## Localization Boundary
 

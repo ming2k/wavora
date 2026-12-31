@@ -1,7 +1,7 @@
 use crossbeam_channel::Sender;
 use image::imageops::FilterType;
-use optics_app::Application;
 use optics_gfx::{Device, Format, Image};
+use portico_app::Application;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -415,7 +415,7 @@ impl<Tex> ArtworkCache<Tex> {
     /// Drops the texture and cancels any in-flight decode.
     ///
     /// Called from Optics' stop hook, before the device is destroyed, so the
-    /// GPU memory returns inside `optics_app_run` (optics ADR-0045) rather
+    /// GPU memory returns inside `portico_app_run` (optics ADR-0045) rather
     /// than relying on the record closure's late drop.
     pub fn release(&mut self) {
         let worker = artwork_worker();
@@ -713,7 +713,7 @@ where
     /// Drops every cached texture and cancels in-flight decodes.
     ///
     /// Called from Optics' stop hook, before the device is destroyed, so
-    /// gallery GPU memory returns inside `optics_app_run` (optics ADR-0045)
+    /// gallery GPU memory returns inside `portico_app_run` (optics ADR-0045)
     /// rather than relying on the record closure's late drop.
     pub fn release(&mut self) {
         let worker = artwork_worker();

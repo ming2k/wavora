@@ -1307,32 +1307,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
-name = "optics-app"
-version = "0.0.134"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
-dependencies = [
- "optics-app-sys",
- "optics-build",
- "optics-gfx",
- "optics-ui",
- "optics-window",
-]
-
-[[package]]
-name = "optics-app-sys"
-version = "0.0.134"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
-dependencies = [
- "optics-build",
- "optics-gfx-sys",
- "optics-ui-sys",
- "optics-window-sys",
-]
-
-[[package]]
 name = "optics-build"
-version = "0.0.134"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
+version = "0.0.138"
+source = "git+https://github.com/formastack/optics?rev=7b04eccfd24c6653fde3ec659c4a5e57b69dbe9c#7b04eccfd24c6653fde3ec659c4a5e57b69dbe9c"
 dependencies = [
  "bindgen",
  "pkg-config",
@@ -1340,8 +1317,8 @@ dependencies = [
 
 [[package]]
 name = "optics-gfx"
-version = "0.0.134"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
+version = "0.0.138"
+source = "git+https://github.com/formastack/optics?rev=7b04eccfd24c6653fde3ec659c4a5e57b69dbe9c#7b04eccfd24c6653fde3ec659c4a5e57b69dbe9c"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -1349,47 +1326,10 @@ dependencies = [
 
 [[package]]
 name = "optics-gfx-sys"
-version = "0.0.134"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
+version = "0.0.138"
+source = "git+https://github.com/formastack/optics?rev=7b04eccfd24c6653fde3ec659c4a5e57b69dbe9c#7b04eccfd24c6653fde3ec659c4a5e57b69dbe9c"
 dependencies = [
  "optics-build",
-]
-
-[[package]]
-name = "optics-ui"
-version = "0.0.134"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
-dependencies = [
- "optics-build",
- "optics-gfx",
- "optics-ui-sys",
-]
-
-[[package]]
-name = "optics-ui-sys"
-version = "0.0.134"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
-dependencies = [
- "optics-build",
- "optics-gfx-sys",
-]
-
-[[package]]
-name = "optics-window"
-version = "0.0.134"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
-dependencies = [
- "optics-build",
- "optics-window-sys",
-]
-
-[[package]]
-name = "optics-window-sys"
-version = "0.0.134"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.134#4d6deaff4ecf608df4a8da197d00a4826182d8db"
-dependencies = [
- "optics-build",
- "optics-gfx-sys",
 ]
 
 [[package]]
@@ -1476,6 +1416,86 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50596ddc09eb5ad5f75cacd40209568e66df71baf86e1499a0e99c4cff12a5a6"
 dependencies = [
  "arrayvec",
+]
+
+[[package]]
+name = "portico-app"
+version = "0.0.1"
+source = "git+https://github.com/formastack/portico?tag=v0.0.1#475687278407a2b2f9b5faf922bee22a37bd11b4"
+dependencies = [
+ "optics-build",
+ "optics-gfx",
+ "portico-app-sys",
+ "portico-render-sys",
+ "portico-ui",
+ "portico-window",
+]
+
+[[package]]
+name = "portico-app-sys"
+version = "0.0.1"
+source = "git+https://github.com/formastack/portico?tag=v0.0.1#475687278407a2b2f9b5faf922bee22a37bd11b4"
+dependencies = [
+ "optics-build",
+ "optics-gfx-sys",
+ "portico-render-sys",
+ "portico-ui-sys",
+ "portico-window-sys",
+]
+
+[[package]]
+name = "portico-build"
+version = "0.0.1"
+source = "git+https://github.com/formastack/portico?tag=v0.0.1#475687278407a2b2f9b5faf922bee22a37bd11b4"
+dependencies = [
+ "bindgen",
+ "pkg-config",
+]
+
+[[package]]
+name = "portico-render-sys"
+version = "0.0.1"
+source = "git+https://github.com/formastack/portico?tag=v0.0.1#475687278407a2b2f9b5faf922bee22a37bd11b4"
+dependencies = [
+ "optics-build",
+ "optics-gfx-sys",
+ "portico-window-sys",
+]
+
+[[package]]
+name = "portico-ui"
+version = "0.0.1"
+source = "git+https://github.com/formastack/portico?tag=v0.0.1#475687278407a2b2f9b5faf922bee22a37bd11b4"
+dependencies = [
+ "optics-build",
+ "optics-gfx",
+ "portico-ui-sys",
+]
+
+[[package]]
+name = "portico-ui-sys"
+version = "0.0.1"
+source = "git+https://github.com/formastack/portico?tag=v0.0.1#475687278407a2b2f9b5faf922bee22a37bd11b4"
+dependencies = [
+ "optics-build",
+ "optics-gfx-sys",
+]
+
+[[package]]
+name = "portico-window"
+version = "0.0.1"
+source = "git+https://github.com/formastack/portico?tag=v0.0.1#475687278407a2b2f9b5faf922bee22a37bd11b4"
+dependencies = [
+ "portico-build",
+ "portico-window-sys",
+]
+
+[[package]]
+name = "portico-window-sys"
+version = "0.0.1"
+source = "git+https://github.com/formastack/portico?tag=v0.0.1#475687278407a2b2f9b5faf922bee22a37bd11b4"
+dependencies = [
+ "portico-build",
 ]
 
 [[package]]
@@ -2463,10 +2483,10 @@ dependencies = [
 
 [[package]]
 name = "wavora"
-version = "0.0.30"
+version = "0.0.31"
 dependencies = [
- "optics-app",
  "optics-build",
+ "portico-app",
  "serde",
  "serde_json",
  "tempfile",
@@ -2480,7 +2500,7 @@ dependencies = [
 
 [[package]]
 name = "wavora-app"
-version = "0.0.30"
+version = "0.0.31"
 dependencies = [
  "directories",
  "rusqlite",
@@ -2498,11 +2518,11 @@ dependencies = [
 
 [[package]]
 name = "wavora-audio-analysis"
-version = "0.0.30"
+version = "0.0.31"
 
 [[package]]
 name = "wavora-domain"
-version = "0.0.30"
+version = "0.0.31"
 dependencies = [
  "serde",
  "uuid",
@@ -2510,7 +2530,7 @@ dependencies = [
 
 [[package]]
 name = "wavora-fonts"
-version = "0.0.30"
+version = "0.0.31"
 dependencies = [
  "blake3",
  "fontdb",
@@ -2521,14 +2541,14 @@ dependencies = [
 
 [[package]]
 name = "wavora-i18n"
-version = "0.0.30"
+version = "0.0.31"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "wavora-library"
-version = "0.0.30"
+version = "0.0.31"
 dependencies = [
  "rusqlite",
  "tempfile",
@@ -2540,7 +2560,7 @@ dependencies = [
 
 [[package]]
 name = "wavora-media"
-version = "0.0.30"
+version = "0.0.31"
 dependencies = [
  "blake3",
  "crossbeam-channel",
@@ -2565,18 +2585,18 @@ dependencies = [
 
 [[package]]
 name = "wavora-ui"
-version = "0.0.30"
+version = "0.0.31"
 dependencies = [
  "async-channel",
  "crossbeam-channel",
  "futures-lite",
  "image",
  "mpris-server",
- "optics-app",
  "optics-build",
  "optics-gfx",
- "optics-ui",
- "optics-window",
+ "portico-app",
+ "portico-ui",
+ "portico-window",
  "roxmltree",
  "svgtypes",
  "tempfile",
@@ -2593,7 +2613,7 @@ dependencies = [
 
 [[package]]
 name = "wavora-visuals"
-version = "0.0.30"
+version = "0.0.31"
 dependencies = [
  "blake3",
  "cosmic-text",
@@ -2604,6 +2624,7 @@ dependencies = [
  "serde",
  "tempfile",
  "toml",
+ "unicode-script",
  "wavora-audio-analysis",
  "wavora-domain",
  "wavora-fonts",

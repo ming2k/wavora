@@ -7,7 +7,7 @@ use super::kit::{self, Tone};
 use super::shared::{metadata_parts, metric_alpha};
 use super::*;
 use crate::ui_widgets::tokens::player as bar;
-use optics_ui::{IconId, Response, Style};
+use portico_ui::{IconId, Response, Style};
 use track_info::{TrackInfoAction, TrackInfoLyrics, track_info_popover};
 
 pub(super) const TRACK_INFO_OVERLAY_ID: &str = "player-track-info-overlay";
@@ -752,7 +752,7 @@ fn stage_hairline_timeline(
     engage
 }
 
-fn timeline_slider(app: &mut App, frame: &mut Frame, id: &str, theme: optics_ui::Theme) {
+fn timeline_slider(app: &mut App, frame: &mut Frame, id: &str, theme: portico_ui::Theme) {
     let mut drawn = app.timeline_ratio();
     let changed = with_theme(frame, theme, |frame| frame.slider(id, &mut drawn, 0.0, 1.0));
     if frame.response().focused {
@@ -1447,7 +1447,7 @@ pub(super) fn player_icon_button(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use optics_ui::{Input, MouseButton, Ui};
+    use portico_ui::{Input, MouseButton, Ui};
     use wavora_app::{AppConfig, PersistenceStore};
     use wavora_visuals::SharedVisualState;
 
@@ -1531,10 +1531,10 @@ mod tests {
             );
             assert_eq!(app.position_ms, clicked);
             assert!(kit::SLIDER_FOCUSED.get());
-            render(app, idle().push_key(optics_ui::key::RIGHT, true, false));
+            render(app, idle().push_key(portico_ui::key::RIGHT, true, false));
             assert!(app.position_ms > clicked);
             let advanced = app.position_ms;
-            render(app, idle().push_key(optics_ui::key::LEFT, true, false));
+            render(app, idle().push_key(portico_ui::key::LEFT, true, false));
             assert!(app.position_ms < advanced);
             assert_eq!(app.playback_state, wavora_domain::PlaybackState::Paused);
         });

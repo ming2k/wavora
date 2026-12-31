@@ -17,7 +17,7 @@ use super::*;
 use crate::ui_widgets::Palette;
 use crate::ui_widgets::tokens::analyzer::HEIGHT as GRAPH_HEIGHT;
 use analyzer::{Chart, Live};
-use optics_ui::SliderOpts;
+use portico_ui::SliderOpts;
 use wavora_domain::{
     AudioEffects, DEFAULT_STEREO_WIDTH, EQ_BAND_COUNT, EQ_BAND_FREQUENCIES, EQ_BAND_LABELS,
     EQ_MAX_GAIN_DB, EQ_MIN_GAIN_DB, EqualizerPreset, EqualizerSettings, MAX_STEREO_WIDTH,
@@ -1090,7 +1090,7 @@ mod tests {
 
     #[test]
     fn console_faders_respond_to_pointer_drag_through_visual_stack() {
-        use optics_ui::{Input, MouseButton, Ui};
+        use portico_ui::{Input, MouseButton, Ui};
 
         let mut ui = Ui::headless().expect("create headless ui");
         let p = Palette::new(Appearance::Dark, [90, 210, 190]);
@@ -1224,7 +1224,7 @@ mod tests {
 
     #[test]
     fn fader_hit_boxes_align_with_guides_on_wide_and_wrapped_decks() {
-        use optics_ui::{A11yRole, Input, Ui};
+        use portico_ui::{A11yRole, Input, Ui};
         for (width, strips) in [(320.0, 8), (490.0, 8), (800.0, 15)] {
             let mut ui = Ui::headless().unwrap();
             let mut eq = EqualizerSettings::default();
@@ -1274,7 +1274,7 @@ mod tests {
 
     #[test]
     fn console_deck_drag_survives_crossing_zero_repeatedly() {
-        use optics_ui::{Input, MouseButton, Ui};
+        use portico_ui::{Input, MouseButton, Ui};
 
         let mut ui = Ui::headless().expect("create headless ui");
         let mut eq = EqualizerSettings::default();

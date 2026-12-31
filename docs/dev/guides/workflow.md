@@ -21,7 +21,7 @@ commit:
 | **TTML lyrics parsing or validation rule** | `docs/reference/lyrics-format.md` |
 | **Track reconciliation or catalog schema change** | `docs/reference/track-identity.md` (+ `docs/explanation/track-identity.md` if model changes) |
 | **Workspace crate or dependency boundary change** | `docs/reference/workspace.md`, `docs/dev/project-layout.md`, and an ADR under `docs/adr/` |
-| **Optics version pin or build/worktree change** | `docs/dev/guides/setup.md`, `docs/dev/guides/local-worktree.md`, `docs/how-to/build-and-run.md` |
+| **Graphics SDK pin or build/worktree change** | `docs/dev/guides/setup.md`, `docs/dev/guides/local-worktree.md`, `docs/how-to/build-and-run.md` |
 | **New user-visible workflow or capability** | `CHANGELOG.md`, matching `docs/how-to/` guide, and `docs/tutorials/01-getting-started.md` when first-run flow changes |
 | **User-facing defect or capability drift incident** | Postmortem under `docs/dev/postmortems/` following [Postmortem Standards](../standards/postmortems.md) |
 | **New `[INV-*]` invariant tag** | Declaring ADR + [System Invariants](../standards/invariants.md) |
@@ -41,7 +41,7 @@ CI runs these checks. The pre-commit hook also checks packaging and NFR anchors.
 | Icon sync | Regenerate SVGs in a temporary directory and compare both variants | Generated glyphs match checked-in assets |
 | Formatting | `cargo fmt --all --check` | Rust formatting across the workspace |
 | Lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | Pedantic Clippy + `unsafe_code = "deny"` |
-| Optics pin | `cargo nextest run --locked --test optics_pin` | Single release tag, `features = ["static"]`, 9-package lockfile parity |
+| Graphics SDK pins | `cargo nextest run --locked --test optics_pin` | Paired releases, `features = ["static"]`, 11-package lockfile parity |
 | Unit & integration tests | `cargo nextest run --locked --profile ci --workspace --all-targets` | Full workspace test suite |
 | Desktop controls | [Private D-Bus test](../../adr/0019-mpris.md#verification) | MPRIS methods, signals and name release in an isolated session |
 | Doc tests | `cargo test --doc --locked --workspace` | Inline Rust documentation examples |

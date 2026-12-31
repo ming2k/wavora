@@ -189,7 +189,7 @@ pub fn command_line_open_stage() -> bool {
 }
 
 /// Debug builds only: `WAVORA_DEV_VIEW=<route slug>` opens a view at launch,
-/// so the UI can be captured per route (`OPTICS_WINDOW_CAPTURE`). Release
+/// so the UI can be captured per route (`PORTICO_WINDOW_CAPTURE`). Release
 /// builds keep the deliberate flag-per-entry-point CLI.
 pub fn command_line_view() -> Option<View> {
     if !cfg!(debug_assertions) {

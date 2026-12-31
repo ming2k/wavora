@@ -19,17 +19,44 @@ pub(super) fn ensure_available(db: &Connection, ids: &[TrackId]) -> Result<(), C
     Ok(())
 }
 
+fn has_descriptions_table(db: &Connection) -> Result<bool, CatalogError> {
+    Ok(db
+        .prepare(
+            "SELECT 1 FROM sqlite_master
+             WHERE type = 'table' AND name = 'playlist_descriptions'
+             LIMIT 1",
+        )?
+        .exists([])?)
+}
+
+fn query_playlist_description(db: &Connection, id: PlaylistId) -> Result<String, CatalogError> {
+    if !has_descriptions_table(db)? {
+        return Ok(String::new());
+    }
+    Ok(db
+        .query_row(
+            "SELECT description FROM playlist_descriptions WHERE playlist_id=?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
 // A caller-supplied UUID identifies one desired playlist. Never silently
 // overwrite edits made since the original request.
 fn validate(
     db: &Connection,
     id: PlaylistId,
     name: &str,
+    description: &str,
     tracks: &[TrackId],
 ) -> Result<Option<Playlist>, CatalogError> {
-    if name.trim().is_empty() {
+    let name = name.trim();
+    if name.is_empty() {
         return Err(CatalogError::EmptyPlaylistName);
     }
+    let description = description.trim();
     let existing = db
         .query_row(
             "SELECT id,name,system_kind,created_at_ms,updated_at_ms FROM playlists WHERE id=?1",
@@ -41,7 +68,8 @@ fn validate(
         if p.system_kind.is_some() {
             return Err(CatalogError::SystemPlaylist);
         }
-        if p.name != name.trim()
+        if p.name != name
+            || query_playlist_description(db, id)? != description
             || query_playlist_entries(db, id)?
                 .iter()
                 .map(|e| e.track_id)
@@ -53,6 +81,22 @@ fn validate(
         ensure_available(db, tracks)?;
     }
     Ok(existing)
+}
+
+/// Read-only summary of a manual playlist and its optional description.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualPlaylistSummary {
+    pub playlist: Playlist,
+    pub description: String,
+}
+
+/// Read-only snapshot of a manual playlist, its optional description, and ordered rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualPlaylist {
+    pub playlist: Playlist,
+    pub description: String,
+    pub entries: Vec<PlaylistEntry>,
+    pub tracks: Vec<Track>,
 }
 
 /// Local metadata and matching ordered rows from one catalog read.
@@ -84,7 +128,23 @@ impl Catalog {
         name: &str,
         tracks: &[TrackId],
     ) -> Result<Playlist, CatalogError> {
-        self.insert_playlist(id, name, tracks, "")
+        self.insert_playlist(id, name, "", tracks)
+    }
+
+    /// Creates an ordered manual playlist with an explicit ID and optional description.
+    /// Replaying the same ID, trimmed name, trimmed description, and track order
+    /// returns the original playlist without rewriting rows.
+    ///
+    /// # Errors
+    /// Rejects conflicts, blank names, missing tracks and database errors.
+    pub fn create_playlist_with_description(
+        &mut self,
+        id: PlaylistId,
+        name: &str,
+        description: &str,
+        tracks: &[TrackId],
+    ) -> Result<Playlist, CatalogError> {
+        self.insert_playlist(id, name, description, tracks)
     }
 
     /// Creates an empty manual playlist and its description atomically.
@@ -109,25 +169,27 @@ impl Catalog {
         description: &str,
         tracks: &[TrackId],
     ) -> Result<Playlist, CatalogError> {
-        self.insert_playlist(PlaylistId::new(), name, tracks, description.trim())
+        self.insert_playlist(PlaylistId::new(), name, description, tracks)
     }
 
     fn insert_playlist(
         &mut self,
         id: PlaylistId,
         name: &str,
-        tracks: &[TrackId],
         description: &str,
+        tracks: &[TrackId],
     ) -> Result<Playlist, CatalogError> {
+        let name = name.trim();
+        let description = description.trim();
         let tx = self.write_tx()?;
-        if let Some(existing) = validate(&tx, id, name, tracks)? {
+        if let Some(existing) = validate(&tx, id, name, description, tracks)? {
             return Ok(existing);
         }
         let now = unix_time_ms();
         let key = id.to_string();
         tx.execute(
             "INSERT INTO playlists(id,name,created_at_ms,updated_at_ms) VALUES(?1,?2,?3,?3)",
-            params![key, name.trim(), now],
+            params![key, name, now],
         )?;
         if !description.is_empty() {
             tx.execute(
@@ -147,7 +209,7 @@ impl Catalog {
         tx.commit()?;
         Ok(Playlist {
             id,
-            name: name.trim().to_owned(),
+            name: name.to_owned(),
             system_kind: None,
             created_at_ms: now,
             updated_at_ms: now,
@@ -247,14 +309,7 @@ impl Catalog {
     pub fn playlist_snapshot(&mut self, id: PlaylistId) -> Result<PlaylistSnapshot, CatalogError> {
         let tx = self.connection.savepoint()?;
         let (entries, tracks) = query_rows(&tx, id)?;
-        let description = tx
-            .query_row(
-                "SELECT description FROM playlist_descriptions WHERE playlist_id=?1",
-                [id.to_string()],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or_default();
+        let description = query_playlist_description(&tx, id)?;
         tx.commit()?;
         Ok(PlaylistSnapshot {
             description,
@@ -361,6 +416,41 @@ pub(super) fn edit_entry_in_tx(
 }
 
 impl CatalogReader {
+    /// Lists manual playlists together with their optional descriptions in one snapshot.
+    ///
+    /// # Errors
+    /// Returns database errors.
+    pub fn manual_playlists(&self) -> Result<Vec<ManualPlaylistSummary>, CatalogError> {
+        let tx = self.connection.unchecked_transaction()?;
+        let playlists = if has_descriptions_table(&tx)? {
+            let mut query = tx.prepare(
+                "SELECT p.id, p.name, p.system_kind, p.created_at_ms, p.updated_at_ms,
+                        COALESCE(d.description, '')
+                 FROM playlists p
+                 LEFT JOIN playlist_descriptions d ON d.playlist_id = p.id
+                 WHERE p.system_kind IS NULL
+                 ORDER BY p.name COLLATE NOCASE, p.created_at_ms",
+            )?;
+            let rows = query.query_map([], |row| {
+                Ok(ManualPlaylistSummary {
+                    playlist: super::playlist_from_row(row)?,
+                    description: row.get(5)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        } else {
+            super::query_playlists(&tx)?
+                .into_iter()
+                .map(|playlist| ManualPlaylistSummary {
+                    playlist,
+                    description: String::new(),
+                })
+                .collect()
+        };
+        tx.commit()?;
+        Ok(playlists)
+    }
+
     /// Preflights the same constraints as creation on a read-only snapshot.
     ///
     /// # Errors
@@ -369,31 +459,35 @@ impl CatalogReader {
         &self,
         id: PlaylistId,
         name: &str,
+        description: &str,
         tracks: &[TrackId],
     ) -> Result<(), CatalogError> {
         let tx = self.connection.unchecked_transaction()?;
-        validate(&tx, id, name, tracks)?;
+        validate(&tx, id, name, description, tracks)?;
         tx.commit()?;
         Ok(())
     }
 
-    /// Loads a manual playlist and its occurrences together.
+    /// Loads a manual playlist, its optional description, and its occurrences together.
     ///
     /// # Errors
     /// Rejects missing or system playlists and database errors.
-    pub fn manual_playlist(
-        &self,
-        id: PlaylistId,
-    ) -> Result<(Playlist, Vec<PlaylistEntry>, Vec<Track>), CatalogError> {
+    pub fn manual_playlist(&self, id: PlaylistId) -> Result<ManualPlaylist, CatalogError> {
         let tx = self.connection.unchecked_transaction()?;
         ensure_manual_playlist(&tx, id)?;
-        let p = tx.query_row(
+        let playlist = tx.query_row(
             "SELECT id,name,system_kind,created_at_ms,updated_at_ms FROM playlists WHERE id=?1",
             [id.to_string()],
             super::playlist_from_row,
         )?;
+        let description = query_playlist_description(&tx, id)?;
         let (entries, tracks) = query_rows(&tx, id)?;
         tx.commit()?;
-        Ok((p, entries, tracks))
+        Ok(ManualPlaylist {
+            playlist,
+            description,
+            entries,
+            tracks,
+        })
     }
 }

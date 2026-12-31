@@ -14,14 +14,14 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.0.30"
+version = "0.0.31"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
 repository = "https://github.com/ming2k/wavora"
 
 [workspace.metadata.optics]
-sha256 = "510b7cf601cb56d0df2eddd01534dc03c15b0373e02eacf08debcde779788e22"
+sha256 = "94791cea161b99da5e0be5812c128430ba4fe05b26271b78649773e926c537f8"
 
 [workspace.dependencies]
 crossbeam-channel = "0.5.15"
@@ -31,26 +31,13 @@ directories = "6.0.0"
 naga = { version = "29.0", default-features = false, features = ["wgsl-in", "spv-out"] }
 toml = "1.2"
 zip = { version = "4.0", default-features = false, features = ["deflate"] }
-# Optics graphics stack (`optics-app` / `optics-window` / `optics-ui` / `optics-gfx`).
-# Canonical and production builds statically link the Optics archives by default
-# via the `static` Cargo feature so shipped binaries carry no runtime dependency
-# on a pre-1.0 Optics SONAME. System libraries (libc, Vulkan loader, Wayland
-# client, font stack) stay dynamically linked in all modes.
-#
-# A linked development worktree copies `.cargo/optics-local.toml` to
-# `.cargo/config.toml`, which patches every Optics crate to the sibling
-# `../optics/crates/*` checkout and sets `OPTICS_DYNAMIC = "1"` for fast
-# shared-library iteration. Pass `OPTICS_DYNAMIC=0` to verify static linking.
-#
-# Runtime dependencies use the safe wrappers. Raw FFI reaches the C surface
-# through each wrapper's documented `sys` re-export (`optics_ui::sys`), so the
-# `-sys` crates and the `static` feature wiring stay owned by the wrapper the
-# code actually calls.
-optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.134" }
-optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.134", features = ["static"] }
-optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.134", features = ["static"] }
-optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.134", features = ["static"] }
-optics-window = { git = "https://github.com/ming2k/optics", tag = "v0.0.134", features = ["static"] }
+# Match Portico's exact Optics revision so Cargo shares the gfx types and ABI.
+# Local development overrides both SDKs via .cargo/optics-local.toml.
+optics-build = { git = "https://github.com/formastack/optics", rev = "7b04eccfd24c6653fde3ec659c4a5e57b69dbe9c", version = "=0.0.138" }
+portico-app = { git = "https://github.com/formastack/portico", tag = "v0.0.1", features = ["static"] }
+optics-gfx = { git = "https://github.com/formastack/optics", rev = "7b04eccfd24c6653fde3ec659c4a5e57b69dbe9c", version = "=0.0.138", features = ["static"] }
+portico-ui = { git = "https://github.com/formastack/portico", tag = "v0.0.1", features = ["static"] }
+portico-window = { git = "https://github.com/formastack/portico", tag = "v0.0.1", features = ["static"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 roxmltree = "0.21"
 svgtypes = "0.16"
@@ -62,6 +49,7 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 symphonia = { version = "0.5.5", default-features = false, features = ["aac", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 thiserror = "2.0.18"
+unicode-script = "0.5"
 uuid = { version = "1.23.5", features = ["serde", "v4"] }
 walkdir = "2.5.0"
 wavora-app = { path = "crates/wavora-app" }
@@ -89,9 +77,9 @@ serde_json.workspace = true
 wavora-library.workspace = true
 wavora-media.workspace = true
 wavora-domain.workspace = true
-# Direct dependency required so `build.rs` receives `DEP_OPTICS_APP_RS_RPATHS`
+# Direct dependency required so `build.rs` receives `DEP_PORTICO_APP_RS_RPATHS`
 # (Cargo only exposes `DEP_<LINKS>_*` to direct dependents).
-optics-app.workspace = true
+portico-app.workspace = true
 wavora-app.workspace = true
 wavora-ui.workspace = true
 
@@ -124,7 +112,7 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 1
-strip = "debuginfo"
+strip = "symbols"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

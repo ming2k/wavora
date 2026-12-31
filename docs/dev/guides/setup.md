@@ -20,17 +20,18 @@ The GUI needs a Wayland session, Vulkan 1.3 and GStreamer 1.20+ with an
 audio sink. The headless playlist and library commands use the same local
 catalog. See the [CLI reference](../../reference/cli.md).
 
-## Optics source and linking
+## Portico and Optics sources and linking
 
 CI runs `scripts/fetch-optics.py` once and configures Cargo source replacement.
-The frozen build reads all nine Optics packages and the native Meson project
-from the same verified archive. The script requires the Cargo checksums
+The frozen build reads all three Optics packages and the native Meson project
+from the same verified archive. Cargo fetches the eight Portico packages
+from the Git release pinned in the lockfile. The script requires the Cargo checksums
 shipped with each Optics crate. GitHub's automatic snapshots lack bundled shaders.
 The system Vulkan loader, Wayland and GStreamer remain runtime
 dependencies. A separate system installation of Optics is unnecessary.
 
-When changing Optics itself, follow the [linked worktree guide](local-worktree.md).
-That mode patches Cargo to the sibling checkout and uses its shared libraries.
+When changing either framework, follow the [linked worktree guide](local-worktree.md).
+That mode patches Cargo to both local checkouts and uses their shared libraries.
 A local lockfile contains path packages. Keep it out of release commits.
 An unexpected path in `cargo tree -i optics-gfx` usually means a local patch
 is still active. If the linked libraries are stale, rebuild the matching
@@ -70,8 +71,8 @@ the packaged executable with `--version` and `--help`. It creates and reads
 a playlist in an isolated catalog. The archive and checksum go to
 `$CARGO_TARGET_DIR/stage/` (default `target/stage/`) or `WAVORA_STAGE_DIR`
 when set. Pass a release tag to check it against the binary version.
-The release job requires both `wavora-<tag>-x86_64-linux.tar.gz` and
-`wavora-<tag>-aarch64-linux.tar.gz` and their matching SHA-256 files.
+The release job requires both `wavora-<tag>-x86_64-linux.tar.xz` and
+`wavora-<tag>-aarch64-linux.tar.xz` and their matching SHA-256 files.
 It checks both archives and rejects extra files before publishing.
 
 On a Wayland desktop, verify playback, seek, pause, timed lyrics, fullscreen

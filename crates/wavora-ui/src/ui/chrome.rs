@@ -3,7 +3,7 @@
 use super::kit;
 use super::shared::metric_alpha;
 use super::*;
-use optics_ui::IconId;
+use portico_ui::IconId;
 use wavora_app::AppearancePreference;
 
 const TOOLS_WIDTH: f32 = control::SM * 2.0 + space::XS;

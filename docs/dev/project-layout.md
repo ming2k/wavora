@@ -19,10 +19,10 @@ crates/
   wavora-i18n             locale resolution and English / Simplified Chinese copy tables
   wavora-library          SQLite WAL catalog, epoch reconciliation, playlists, favorites, history, artwork_hash references
   wavora-media            file URIs, Symphonia/libopus decode, queue preroll, multi-mode stretcher (Music/Speech/Tape), real-time DSP (dsp.rs), GStreamer output, PipeWire/BlueZ5 latency tracking, scanner, notify watcher, Chromaprint, thumbnails, sidecar and embedded lyric selection
-  wavora-ui               Optics host loop (runner), MPRIS session, artwork worker and GPU texture caches, page views & product widgets (ui/, ui/kit.rs), theme & design tokens (ui_widgets/)
+  wavora-ui               Portico host loop (runner), MPRIS session, artwork worker and GPU texture caches, page views & product widgets (ui/, ui/kit.rs), theme & design tokens (ui_widgets/)
   wavora-visuals          unified GPU VFX pack runtime (vfx/), built-in Chroma Wave shader, optics-gfx renderer
 tests/
-  optics_pin.rs           enforces Optics release-tag and 9-package Cargo.lock parity (ADR-0005)
+  optics_pin.rs           enforces SDK pin and 11-package Cargo.lock parity (ADR-0005)
   playlist_cli.rs         end-to-end tests for headless library and playlist CLI commands
 assets/
   brand/                  Bounce brand mark SVGs (full and small-size variants)
@@ -45,10 +45,10 @@ scripts/
 
 | File | Owns |
 | :--- | :--- |
-| `Cargo.toml` | Workspace members, shared dependencies (pinned Optics tag with `features = ["static"]`), `unsafe_code = "deny"`, pedantic Clippy lints |
+| `Cargo.toml` | Workspace members, shared dependencies (pinned Portico and Optics releases with `features = ["static"]`), `unsafe_code = "deny"`, pedantic Clippy lints |
 | `.config/nextest.toml` | Local (`15s` slow-timeout, 0 retries) and CI (`retries = 1`, `immediate-final`) test profiles |
-| `.cargo/optics-local.toml` | Opt-in sibling-Optics `[patch]` and `OPTICS_DYNAMIC=1` template for `wavora-dev` |
-| `.githooks/pre-commit` | Runs sync guards and protects `Cargo.lock` when local Optics patches are active |
+| `.cargo/optics-local.toml` | Opt-in local SDK `[patch]` and `OPTICS_DYNAMIC=1` template for `wavora-dev` |
+| `.githooks/pre-commit` | Runs sync guards and protects `Cargo.lock` when local SDK patches are active |
 | `.github/workflows/ci.yml` | `sync-guards` (compile-free) and `verify` (`fmt`, `clippy`, `nextest`, doc tests, release build, ELF checks and packaged CLI smoke test) |
 
 ## Ownership Rules
@@ -57,10 +57,10 @@ scripts/
   have zero internal workspace dependencies and zero UI, SQLite, or audio
   backend dependencies.
 - **Headless boundary**: `wavora-app` owns all application state machines and
-  never depends on `optics-app`, `optics-ui`, or `optics-window`.
-- **Presentation boundary**: `wavora-ui` composes `optics-ui` widgets and
+  never depends on `portico-app`, `portico-ui`, or `portico-window`.
+- **Presentation boundary**: `wavora-ui` composes `portico-ui` widgets and
   translates UI interactions into `wavora-app` actions. Reusable widget
-  mechanics stay in Optics; product styling and tokens live in
+  mechanics stay in Portico; product styling and tokens live in
   `wavora-ui::ui_widgets` (`theme.rs`, `tokens.rs`) and product component
   recipes live in `wavora-ui::ui::kit`.
 - **Single source of truth**: Declared audio extensions and MIME types belong

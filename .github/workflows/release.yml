@@ -45,7 +45,7 @@ jobs:
             exit 1
           fi
           for arch in x86_64 aarch64; do
-            archive="wavora-$TAG-$arch-linux.tar.gz"
+            archive="wavora-$TAG-$arch-linux.tar.xz"
             sha256sum "$archive" | cmp - "$archive.sha256"
           done
 
@@ -58,16 +58,16 @@ jobs:
 
             ```bash
             name=wavora-${{ inputs.tag || github.ref_name }}-$(uname -m)-linux
-            sha256sum -c "$name.tar.gz.sha256" && tar -xzf "$name.tar.gz" && "./$name/bin/wavora"
+            sha256sum -c "$name.tar.xz.sha256" && tar -xJf "$name.tar.xz" && "./$name/bin/wavora"
             ```
 
-            The archive includes the executable, desktop entry, icons, AppStream metadata and licenses.
+            The archive includes the executable, bundled fonts, desktop entry, icons, AppStream metadata and licenses.
             Requires Wayland, Vulkan 1.3, libopus and GStreamer 1.20+ with an audio sink.
-            Optics is linked statically. See the [changelog](https://github.com/ming2k/wavora/blob/${{ inputs.tag || github.ref_name }}/CHANGELOG.md).
+            Portico and Optics are linked statically. See the [changelog](https://github.com/ming2k/wavora/blob/${{ inputs.tag || github.ref_name }}/CHANGELOG.md).
           files: |
-            stage/wavora-${{ inputs.tag || github.ref_name }}-x86_64-linux.tar.gz
-            stage/wavora-${{ inputs.tag || github.ref_name }}-x86_64-linux.tar.gz.sha256
-            stage/wavora-${{ inputs.tag || github.ref_name }}-aarch64-linux.tar.gz
-            stage/wavora-${{ inputs.tag || github.ref_name }}-aarch64-linux.tar.gz.sha256
+            stage/wavora-${{ inputs.tag || github.ref_name }}-x86_64-linux.tar.xz
+            stage/wavora-${{ inputs.tag || github.ref_name }}-x86_64-linux.tar.xz.sha256
+            stage/wavora-${{ inputs.tag || github.ref_name }}-aarch64-linux.tar.xz
+            stage/wavora-${{ inputs.tag || github.ref_name }}-aarch64-linux.tar.xz.sha256
           generate_release_notes: true
           fail_on_unmatched_files: true

@@ -213,6 +213,7 @@ impl VfxManager {
         }
         if source(self.fonts.lyrics.as_ref()) == source(fonts.lyrics.as_ref())
             && source(self.fonts.stage.as_ref()) == source(fonts.stage.as_ref())
+            && source(self.fonts.fallback.as_ref()) == source(fonts.fallback.as_ref())
             && self.fonts.lyrics_percent == fonts.lyrics_percent
         {
             return;

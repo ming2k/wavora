@@ -1,24 +1,29 @@
 # How to Build, Install, and Run Wavora
 
 This guide covers installing a prebuilt release tarball, building Wavora from
-source with statically linked Optics libraries, and verifying the desktop
+source with statically linked Portico and Optics libraries, and verifying the desktop
 install layout.
 
 ## Install a Release Tarball
 
 Run `uname -m` to identify your Linux architecture (`x86_64` or `aarch64`).
-Download the corresponding `.tar.gz` archive and its matching `.sha256`
+Download the corresponding `.tar.xz` archive and its matching `.sha256`
 file from the [latest release](https://github.com/ming2k/wavora/releases/latest).
-The archive includes statically linked Optics. The system must provide
-libopus, Vulkan 1.3, Wayland and GStreamer 1.20+ with an audio sink.
+The archive includes statically linked Portico and Optics and sidecar read-only font assets.
+The system must provide libopus, Vulkan 1.3, Wayland and GStreamer 1.20+ with
+an audio sink.
 
-The default interface and lyrics include Latin and Simplified Chinese coverage.
-Under Settings → Interface → Typography, select a face by its PostScript name or
-import a local TTF, OTF or TTC file. Imports stay in the application data
-directory under `fonts/`. Removing a collection deletes its managed copy
-and resets all roles using that file. Resetting typography alone keeps imports.
-If glyphs are missing in a custom font, choose Noto Sans SC or install a
-system font for the script and restart. See [ADR-0018](../adr/0018-typography.md).
+The default interface and lyrics include Latin and Simplified Chinese coverage
+from `share/wavora/fonts/`. Under Settings → Interface → Typography, choose an
+installed system face (searchable by display name or PostScript name) or import
+a local TTF, OTF or TTC file. Imports stay in the application data directory
+under `fonts/`. Removing a collection deletes its managed copy and resets all
+roles using that file. Resetting typography alone keeps imports. Custom fonts
+fall back through bundled Noto Sans SC before host system fonts across both
+native UI and VFX lyrics. Distribution packagers may override or unbundle the
+font directory via `WAVORA_FONTS_DIR` or by omitting `share/wavora/fonts/` to
+rely on system fonts. See [ADR-0018](../adr/0018-typography.md) and
+[ADR-0023](../adr/0023-external-font-assets-and-ordered-fallback-lifecycle.md).
 
 For Compose key sequences, install your distribution's XKB Compose tables.
 If startup logs `XKB-679`, check for the locale data under
@@ -30,8 +35,8 @@ directory to start the player without installing it.
 
 ```bash
 arch=$(uname -m)
-sha256sum -c wavora-v*-"$arch"-linux.tar.gz.sha256 &&
-  tar -xzf wavora-v*-"$arch"-linux.tar.gz &&
+sha256sum -c wavora-v*-"$arch"-linux.tar.xz.sha256 &&
+  tar -xJf wavora-v*-"$arch"-linux.tar.xz &&
   cd wavora-v*-"$arch"-linux
 ```
 
@@ -50,9 +55,15 @@ for size in 16 24 32 48 64 128 256 512; do
 done
 install -Dm644 share/metainfo/com.hihusky.wavora.metainfo.xml \
     "$PREFIX/share/metainfo/com.hihusky.wavora.metainfo.xml"
+install -Dm644 share/wavora/fonts/cormorant-garamond/CormorantGaramond-Variable.ttf \
+    "$PREFIX/share/wavora/fonts/cormorant-garamond/CormorantGaramond-Variable.ttf"
+install -Dm644 share/wavora/fonts/noto-sans-sc/NotoSansSC-Variable.ttf \
+    "$PREFIX/share/wavora/fonts/noto-sans-sc/NotoSansSC-Variable.ttf"
 install -Dm644 LICENSE "$PREFIX/share/licenses/wavora/LICENSE"
 install -Dm644 share/licenses/wavora/cormorant-garamond/OFL.txt \
     "$PREFIX/share/licenses/wavora/cormorant-garamond/OFL.txt"
+install -Dm644 share/licenses/wavora/noto-sans-sc/OFL.txt \
+    "$PREFIX/share/licenses/wavora/noto-sans-sc/OFL.txt"
 ```
 
 Ensure `$PREFIX/bin` is on the desktop session's `PATH` so the launcher
@@ -107,7 +118,7 @@ in linked worktrees.
 
 Check runtime libraries and create the archive in `target/stage/`. The
 script uses `CARGO_TARGET_DIR` when set. It checks runtime dependencies and
-static Optics linkage, unpacks the archive and tests the installed executable
+static Portico and Optics linkage, unpacks the archive and tests the installed executable
 against a temporary catalog. Run it from a checkout without local Optics
 patches so the release uses the version in `Cargo.lock`.
 
@@ -143,3 +154,6 @@ paths under `packaging/`:
 | `$PREFIX/share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg` | `packaging/com.hihusky.wavora.svg` | Scalable application icon |
 | `$PREFIX/share/icons/hicolor/<size>/apps/com.hihusky.wavora.png` | `packaging/icons/hicolor/<size>/apps/com.hihusky.wavora.png` | Raster application icons (`16x16`–`512x512`) |
 | `$PREFIX/share/metainfo/com.hihusky.wavora.metainfo.xml` | `packaging/com.hihusky.wavora.metainfo.xml` | AppStream metadata |
+| `$PREFIX/share/wavora/fonts/cormorant-garamond/CormorantGaramond-Variable.ttf` | `assets/fonts/cormorant-garamond/CormorantGaramond-Variable.ttf` | Offline display typeface (optional when unbundled) |
+| `$PREFIX/share/wavora/fonts/noto-sans-sc/NotoSansSC-Variable.ttf` | `assets/fonts/noto-sans-sc/NotoSansSC-Variable.ttf` | Offline Latin + Simplified Chinese typeface (optional when unbundled) |
+| `$PREFIX/share/licenses/wavora/{cormorant-garamond,noto-sans-sc}/OFL.txt` | `assets/fonts/{cormorant-garamond,noto-sans-sc}/OFL.txt` | SIL Open Font License notices |

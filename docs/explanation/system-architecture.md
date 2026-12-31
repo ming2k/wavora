@@ -1,7 +1,7 @@
 # System Architecture
 
 Wavora separates user interaction, audio decoding, library indexing,
-persistence, and GPU rendering across Rust channels and the Optics desktop
+persistence, and GPU rendering across Rust channels and the Portico desktop
 stack. Playback history and lyric reads run off the host thread. The
 application coordinates subsystems through typed commands, batched pages, and
 small immutable snapshots rather than shared mutable locks.
@@ -11,8 +11,8 @@ For exact crate responsibilities and dependency edges, see the
 
 ## Boundary Model
 
-The interface runs on the Optics host thread. It owns headless `App` state
-(`wavora-app`), builds the `optics-ui` tree (`wavora-ui`), and dispatches
+The interface runs on the Portico host thread. It owns headless `App` state
+(`wavora-app`), builds the `portico-ui` tree (`wavora-ui`), and dispatches
 commands to dedicated workers. The GUI owns the optional
 [MPRIS session](../adr/0019-mpris.md). Its bus worker reads snapshots and
 forwards commands to the host thread. Headless commands never register a player.
@@ -111,9 +111,9 @@ Wavora's host loop follows **presentation follows visible change**
   state, current cover, timing and input. Effects that process the full scene
   use `StageCompositor` to capture the stage UI before the final GPU pass.
 
-General-purpose UI mechanics belong to Optics (`optics-ui`, `optics-gfx`,
-`optics-window`). `wavora-ui` composes product pages (`ui/`) and design tokens
-(`ui_widgets/`) on top of Optics while `wavora-app` owns all headless state
+General-purpose UI mechanics belong to Portico and Optics (`portico-ui`, `optics-gfx`,
+`portico-window`). `wavora-ui` composes product pages (`ui/`) and design tokens
+(`ui_widgets/`) on top of Portico while `wavora-app` owns all headless state
 machines.
 
 ## Persistence

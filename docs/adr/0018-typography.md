@@ -2,6 +2,7 @@
 
 Accepted on 2026-12-28. Extends [ADR-0013](0013-unified-av-sync-and-zero-hitch-vfx-lyrics.md)
 and [ADR-0016](0016-unified-vfx-packs-and-internal-multipass-pipeline.md).
+Amended by [ADR-0023](0023-external-font-assets-and-ordered-fallback-lifecycle.md).
 
 ## Context
 

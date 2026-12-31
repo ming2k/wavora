@@ -1,7 +1,7 @@
 # Copy to .cargo/config.toml and adjust for your machine.
 # .cargo/config.toml is gitignored because it holds machine-specific paths.
 #
-# See docs/dev/guides/setup.md for the Optics build prerequisites.
+# See docs/dev/guides/setup.md for the graphics SDK prerequisites.
 
 # Use this only for a native build of the release pinned by Cargo.toml.
 # To develop against newer Rust bindings and C libraries together, copy
@@ -10,4 +10,6 @@
 [env]
 OPTICS_SOURCE_DIR = "/path/to/optics"
 OPTICS_BUILD_DIR = "/path/to/optics/build"
+PORTICO_SOURCE_DIR = "/path/to/portico"
+PORTICO_BUILD_DIR = "/path/to/portico/build"
 # OPTICS_DYNAMIC = "1"

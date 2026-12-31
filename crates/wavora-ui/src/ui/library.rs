@@ -202,7 +202,7 @@ pub(super) fn library(
                     )
                     .clicked
                         && let Some(uri) =
-                            optics_window::pick_folder(Some(text(language, Key::AddFolder)))
+                            portico_window::pick_folder(Some(text(language, Key::AddFolder)))
                     {
                         app.add_music_folder_by_uri(&uri);
                     }
@@ -215,7 +215,7 @@ pub(super) fn library(
                     )
                     .clicked
                         && let Ok(uris) =
-                            optics_window::pick_files(Some(text(language, Key::AddFile)))
+                            portico_window::pick_files(Some(text(language, Key::AddFile)))
                     {
                         for uri in uris {
                             app.add_music_file_by_uri(&uri);
@@ -421,7 +421,7 @@ fn import_popover(
 
     if pick_audio_files {
         frame.place_close(IMPORT_OVERLAY_ID);
-        if let Ok(uris) = optics_window::pick_files(Some(text(language, Key::AddFile))) {
+        if let Ok(uris) = portico_window::pick_files(Some(text(language, Key::AddFile))) {
             for uri in uris {
                 app.add_music_file_by_uri(&uri);
             }

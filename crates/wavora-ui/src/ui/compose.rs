@@ -1,11 +1,11 @@
-//! Wavora-side composition over `optics-ui` primitives.
+//! Wavora-side composition over `portico-ui` primitives.
 
 use super::kit::{self, PlaybackMark};
 use super::style::palette;
 use crate::ui_widgets::tokens::{collection, radius, space, track_table, type_scale};
-use optics_ui::patterns::{MenuItem, PopupMenu};
-use optics_ui::sys;
-use optics_ui::{Frame, Rect, Theme};
+use portico_ui::patterns::{MenuItem, PopupMenu};
+use portico_ui::sys;
+use portico_ui::{Frame, Rect, Theme};
 
 /// Stable id of the track row context menu.
 pub(crate) const TRACK_MENU_ID: &str = "track-row-menu";
@@ -310,7 +310,7 @@ where
 #[allow(unsafe_code)]
 pub fn place_hovered(frame: &mut Frame, id: &std::ffi::CStr) -> bool {
     // SAFETY: the frame and the NUL-terminated ID both outlive this query.
-    unsafe { sys::optics_ui_place_hovered(frame.as_raw(), id.as_ptr()) }
+    unsafe { sys::portico_ui_place_hovered(frame.as_raw(), id.as_ptr()) }
 }
 
 /// Adjust `value` by the wheel scroll while a widget is hovered, clamped

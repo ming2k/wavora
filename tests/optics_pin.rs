@@ -1,12 +1,12 @@
-//! Release and sibling builds follow the same Optics ABI floor (ADR-0005).
-
+//! The two SDKs version independently. A second Optics source would split
+//! the native gfx handles passed across the Portico callback boundary.
 use std::collections::BTreeSet;
 use std::path::Path;
 use toml::Table;
-use wavora_ui::runner::MINIMUM_LINKED_OPTICS;
+use wavora_ui::runner::{MINIMUM_LINKED_OPTICS, MINIMUM_LINKED_PORTICO};
 
-const OPTICS_GIT: &str = "https://github.com/ming2k/optics";
-const WRAPPERS: [&str; 4] = ["optics-app", "optics-gfx", "optics-ui", "optics-window"];
+const OPTICS: &str = "https://github.com/formastack/optics";
+const PORTICO: &str = "https://github.com/formastack/portico";
 
 fn read(relative: &str) -> Table {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
@@ -16,101 +16,113 @@ fn read(relative: &str) -> Table {
         .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()))
 }
 
-fn version(value: &str) -> (u32, u32, u32) {
-    let mut parts = value
-        .split('.')
-        .map(|s| s.parse().expect("numeric version"));
-    let tuple = (
-        parts.next().unwrap(),
-        parts.next().unwrap(),
-        parts.next().unwrap(),
-    );
-    assert!(parts.next().is_none(), "invalid release version {value}");
-    tuple
-}
-
 #[test]
-fn optics_dependencies_share_one_release_tag_and_static_feature() {
+fn graphics_dependencies_share_their_sdk_pin_and_link_statically() {
     let manifest = read("Cargo.toml");
-    let dependencies = manifest["workspace"]["dependencies"].as_table().unwrap();
-    let mut wrappers = BTreeSet::new();
-    let mut tags = BTreeSet::new();
-    for (name, spec) in dependencies {
-        if name.starts_with("optics-")
-            || spec.get("git").and_then(toml::Value::as_str) == Some(OPTICS_GIT)
-        {
-            assert_eq!(spec["git"].as_str(), Some(OPTICS_GIT), "{name}");
-            tags.insert(spec["tag"].as_str().unwrap());
-            if name == "optics-build" {
-                continue;
-            }
-            wrappers.insert(name.as_str());
-            assert!(
-                spec["features"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|f| f.as_str() == Some("static")),
-                "{name} needs static linking"
-            );
-        }
+    let deps = &manifest["workspace"]["dependencies"];
+    for (name, git, pin) in [
+        ("optics-gfx", OPTICS, "rev"),
+        ("portico-app", PORTICO, "tag"),
+        ("portico-ui", PORTICO, "tag"),
+        ("portico-window", PORTICO, "tag"),
+    ] {
+        let reference = if git == OPTICS {
+            "optics-build"
+        } else {
+            "portico-app"
+        };
+        assert_eq!(deps[name]["git"].as_str(), Some(git));
+        assert_eq!(deps[name][pin], deps[reference][pin]);
+        assert!(
+            deps[name]["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some("static")),
+            "{name}"
+        );
     }
-    assert!(dependencies.contains_key("optics-build"));
-    assert_eq!(wrappers, BTreeSet::from(WRAPPERS));
-    assert_eq!(tags.len(), 1, "mixed Optics releases: {tags:?}");
-    let tag = tags.first().unwrap();
-    assert!(
-        version(tag.strip_prefix('v').unwrap()) >= MINIMUM_LINKED_OPTICS,
-        "{tag} is older than the runtime ABI floor {MINIMUM_LINKED_OPTICS:?}"
+    assert_eq!(deps["optics-build"]["git"].as_str(), Some(OPTICS));
+    assert_eq!(
+        deps["optics-build"]["version"],
+        deps["optics-gfx"]["version"]
     );
 }
 
 #[test]
-fn locked_optics_packages_share_one_source_and_version() {
+fn each_sdk_resolves_once_from_its_pinned_source_or_local_checkout() {
     let manifest = read("Cargo.toml");
-    let tag = manifest["workspace"]["dependencies"]["optics-app"]["tag"]
-        .as_str()
-        .unwrap();
-    let local = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let deps = &manifest["workspace"]["dependencies"];
+    let lock = read("Cargo.lock");
+    let config = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(".cargo/config.toml")
         .exists()
-        && read(".cargo/config.toml")
-            .get("patch")
-            .and_then(|patch| patch.get(OPTICS_GIT))
-            .is_some();
-    let lock = read("Cargo.lock");
-    let mut expected = BTreeSet::from(["optics-build".to_owned()]);
-    for name in WRAPPERS {
-        expected.insert(name.to_owned());
-        expected.insert(format!("{name}-sys"));
-    }
-    let mut resolutions = BTreeSet::new();
-    for package in lock["package"].as_array().unwrap() {
-        let name = package["name"].as_str().unwrap();
-        if name.starts_with("optics-") {
+        .then(|| read(".cargo/config.toml"));
+    for (sdk, git, pin, spec, floor, components) in [
+        (
+            "optics",
+            OPTICS,
+            "rev",
+            &deps["optics-build"],
+            MINIMUM_LINKED_OPTICS,
+            &["build", "gfx", "gfx-sys"][..],
+        ),
+        (
+            "portico",
+            PORTICO,
+            "tag",
+            &deps["portico-app"],
+            MINIMUM_LINKED_PORTICO,
+            &[
+                "build",
+                "app",
+                "app-sys",
+                "render-sys",
+                "ui",
+                "ui-sys",
+                "window",
+                "window-sys",
+            ][..],
+        ),
+    ] {
+        let mut expected: BTreeSet<_> = components.iter().map(|c| format!("{sdk}-{c}")).collect();
+        let reference = spec[pin].as_str().unwrap();
+        let release = if pin == "rev" {
+            spec["version"].as_str().unwrap().strip_prefix('=').unwrap()
+        } else {
+            reference.strip_prefix('v').unwrap()
+        };
+        let parts: Vec<u32> = release.split('.').map(|s| s.parse().unwrap()).collect();
+        assert_eq!(parts.len(), 3);
+        assert!((parts[0], parts[1], parts[2]) >= floor);
+        let mut sources = BTreeSet::new();
+        for pkg in lock["package"].as_array().unwrap() {
+            let name = pkg["name"].as_str().unwrap();
+            if !name.starts_with(&format!("{sdk}-")) {
+                continue;
+            }
             assert!(expected.remove(name), "unexpected or duplicate {name}");
-            resolutions.insert((
-                package["version"].as_str().unwrap(),
-                package.get("source").and_then(toml::Value::as_str),
-            ));
+            assert_eq!(pkg["version"].as_str(), Some(release), "{name}");
+            let source = pkg.get("source").and_then(toml::Value::as_str);
+            sources.insert(source);
+            if let Some(source) = source {
+                let commit = source
+                    .strip_prefix(&format!("git+{git}?{pin}={reference}#"))
+                    .expect("unexpected Git source");
+                if pin == "rev" {
+                    assert_eq!(commit, reference);
+                }
+            } else {
+                assert!(
+                    config
+                        .as_ref()
+                        .and_then(|cfg| cfg.get("patch")?.get(git)?.get(name)?.get("path"))
+                        .is_some(),
+                    "missing local patch for {name}"
+                );
+            }
         }
-    }
-    assert!(expected.is_empty(), "missing Optics packages: {expected:?}");
-    assert_eq!(
-        resolutions.len(),
-        1,
-        "mixed Optics resolutions: {resolutions:?}"
-    );
-    let &(release, source) = resolutions.first().unwrap();
-    assert!(version(release) >= MINIMUM_LINKED_OPTICS);
-    match source {
-        Some(source) => {
-            assert_eq!(tag, format!("v{release}"));
-            assert!(
-                source.starts_with(&format!("git+{OPTICS_GIT}?tag={tag}#")),
-                "unexpected source {source}"
-            );
-        }
-        None => assert!(local, "path dependencies require the sibling Optics patch"),
+        assert!(expected.is_empty(), "missing packages: {expected:?}");
+        assert_eq!(sources.len(), 1, "mixed {sdk} sources: {sources:?}");
     }
 }

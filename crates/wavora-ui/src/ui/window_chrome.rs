@@ -3,7 +3,7 @@ use super::{
     Band, Frame, Glyph, HEADER_HEIGHT, Icons, Key, Language, PlaceOpts, ROOT_PAD, Rect, control,
     icon_size, kit, palette, radius, space, text,
 };
-use optics_window::{Cursor, ResizeEdge, WindowState};
+use portico_window::{Cursor, ResizeEdge, WindowState};
 use std::time::{Duration, Instant};
 
 const BUTTON: f32 = control::SM;
@@ -24,12 +24,12 @@ pub enum Action {
 impl Action {
     pub fn apply(self) {
         match self {
-            Self::Minimize => optics_window::window_minimize(),
-            Self::Maximize => optics_window::window_maximize(),
-            Self::Restore => optics_window::window_unmaximize(),
-            Self::Close => optics_window::window_close(),
-            Self::Move => optics_window::window_start_move(),
-            Self::Resize(edge) => optics_window::window_start_resize(edge),
+            Self::Minimize => portico_window::window_minimize(),
+            Self::Maximize => portico_window::window_maximize(),
+            Self::Restore => portico_window::window_unmaximize(),
+            Self::Close => portico_window::window_close(),
+            Self::Move => portico_window::window_start_move(),
+            Self::Resize(edge) => portico_window::window_start_resize(edge),
         }
     }
 }
@@ -243,28 +243,28 @@ impl Gestures {
                 .is_some_and(|c| c.draggable(size.0, pos.0, pos.1, self.lyrics_visible.get()))
     }
 
-    pub(crate) fn on_event(&mut self, event: &optics_window::sys::optics_window_event) -> bool {
-        if let Some(pos) = optics_window::event::secondary_press(event) {
+    pub(crate) fn on_event(&mut self, event: &portico_window::Event) -> bool {
+        if let Some(pos) = portico_window::event::secondary_press(event) {
             self.last_drag_press = None;
-            if let Some(size) = optics_window::window_get_geometry()
+            if let Some(size) = portico_window::window_get_geometry()
                 && self.menu_target(
-                    optics_window::window_state(),
+                    portico_window::window_state(),
                     (size.width as f32, size.height as f32),
                     pos,
                 )
             {
-                return !optics_window::window_show_window_menu(pos.0 as i32, pos.1 as i32);
+                return !portico_window::window_show_window_menu(pos.0 as i32, pos.1 as i32);
             }
             return true;
         }
-        let Some(pos) = optics_window::event::primary_press(event) else {
+        let Some(pos) = portico_window::event::primary_press(event) else {
             return true;
         };
-        let Some(size) = optics_window::window_get_geometry() else {
+        let Some(size) = portico_window::window_get_geometry() else {
             return true;
         };
         if let Some(action) = self.press(
-            optics_window::window_state(),
+            portico_window::window_state(),
             (size.width as f32, size.height as f32),
             pos,
             Instant::now(),
@@ -279,8 +279,8 @@ impl Gestures {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use optics_ui::{Input, MouseButton, Ui};
-    use optics_window::DecorationMode;
+    use portico_ui::{Input, MouseButton, Ui};
+    use portico_window::DecorationMode;
 
     fn client() -> WindowState {
         WindowState {

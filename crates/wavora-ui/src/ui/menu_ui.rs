@@ -4,7 +4,7 @@
 //! Optics own dismissal so Escape and outside clicks stay dismissed.
 use super::compose::TRACK_MENU_ID;
 use super::*;
-use optics_ui::patterns::MenuItem;
+use portico_ui::patterns::MenuItem;
 use wavora_app::TrackMenuAction;
 
 pub(super) fn open_track_row_menu(app: &mut App, track_id: TrackId, anchor: Rect) {
@@ -34,7 +34,7 @@ pub(super) fn track_row_menu(
         frame.place_open(TRACK_MENU_ID);
     }
     if !frame.place_is_open(TRACK_MENU_ID) {
-        // Either the menu was never opened, or optics-ui dismissed it at the
+        // Either the menu was never opened, or portico-ui dismissed it at the
         // end of the previous frame. The transient is the authority, so the app's
         // record follows it rather than the other way around.
         if app.track_menu().is_some() {

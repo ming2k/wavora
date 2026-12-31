@@ -10,7 +10,11 @@ fn label(source: &Source, picker: &fonts::Picker, language: Language) -> String 
         Source::System => text(language, Key::FollowSystem).into(),
         Source::Bundled => "Noto Sans SC".into(),
         Source::Display => "Cormorant Garamond".into(),
-        Source::Installed(name) => name.clone(),
+        Source::Installed(name) => picker
+            .installed
+            .iter()
+            .find(|(s, _)| s == source)
+            .map_or_else(|| name.clone(), |(_, label)| label.clone()),
         Source::Imported { digest, index } => picker
             .imports
             .iter()
@@ -51,6 +55,20 @@ pub(super) fn show(
     let t = |k| text(language, k);
     let mut prefs = app.typography().clone();
     let picker = fonts.picker.get_or_insert_with(|| fonts::Picker::new(app));
+    if picker
+        .loading
+        .as_ref()
+        .is_some_and(std::thread::JoinHandle::is_finished)
+        && let Some(job) = picker.loading.take()
+        && let Ok((catalog, list)) = job.join()
+    {
+        picker.catalog = catalog;
+        picker.installed = list;
+        kit::mark_frame_dirty();
+    }
+    if picker.loading.is_some() {
+        kit::mark_animation_pending();
+    }
     if !picker.scanned
         && [&prefs.interface, &prefs.lyrics, &prefs.stage]
             .iter()
@@ -59,6 +77,19 @@ pub(super) fn show(
     {
         picker.imports = picker.catalog.imports();
         picker.scanned = true;
+    }
+    if picker.installed.is_empty()
+        && picker.loading.is_none()
+        && [&prefs.interface, &prefs.lyrics, &prefs.stage]
+            .iter()
+            .any(|s| matches!(s, Source::Installed(_)))
+    {
+        let mut catalog = Catalog::new(app.fonts_dir());
+        picker.loading = Some(std::thread::spawn(move || {
+            let list = catalog.installed();
+            (catalog, list)
+        }));
+        kit::mark_animation_pending();
     }
     kit::card(frame, |frame| {
         frame.row().gap(space::SM).items_center().show(|frame| {
@@ -201,16 +232,6 @@ fn choices_list(
     index: usize,
 ) {
     let t = |k| text(language, k);
-    if picker
-        .loading
-        .as_ref()
-        .is_some_and(std::thread::JoinHandle::is_finished)
-        && let Some(job) = picker.loading.take()
-        && let Ok((catalog, list)) = job.join()
-    {
-        picker.catalog = catalog;
-        picker.installed = list;
-    }
     if picker.loading.is_some() {
         kit::text(
             frame,
@@ -218,11 +239,10 @@ fn choices_list(
             type_scale::CAPTION,
             palette().text_secondary,
         );
-        kit::mark_animation_pending();
     }
     if kit::button_sm(frame, "import", t(Key::FontImport), None, Tone::Filled).clicked
-        && let Some(path) = optics_window::pick_file(Some(t(Key::FontImport)))
-            .and_then(|uri| optics_window::file_uri_to_path(&uri))
+        && let Some(path) = portico_window::pick_file(Some(t(Key::FontImport)))
+            .and_then(|uri| portico_window::file_uri_to_path(&uri))
     {
         match picker.catalog.import(Path::new(&path)) {
             Ok(faces) => {
@@ -254,6 +274,9 @@ fn choices_list(
         picker.removing = None;
     }
     let needle = picker.query.as_str().to_lowercase();
+    let selected = role(prefs, index).clone();
+    let has_bundled = wavora_fonts::Face::has_bundled();
+    let has_display = wavora_fonts::Face::has_display();
     let builtins = [
         Source::Interface,
         Source::Bundled,
@@ -261,7 +284,12 @@ fn choices_list(
         Source::System,
     ]
     .into_iter()
-    .filter(|s| index != 0 || *s != Source::Interface)
+    .filter(|s| match s {
+        Source::Interface => index != 0,
+        Source::Bundled => has_bundled || selected == Source::Bundled,
+        Source::Display => has_display || selected == Source::Display,
+        _ => true,
+    })
     .map(|s| {
         let name = label(&s, picker, language);
         (s, name)
@@ -271,7 +299,11 @@ fn choices_list(
         .iter()
         .chain(&picker.imports)
         .chain(&picker.installed)
-        .filter(|(_, name)| needle.is_empty() || name.to_lowercase().contains(&needle))
+        .filter(|(source, name)| {
+            needle.is_empty()
+                || name.to_lowercase().contains(&needle)
+                || matches!(source, Source::Installed(ps) if ps.to_lowercase().contains(&needle))
+        })
         .collect();
     let pages = rows.len().div_ceil(PAGE).max(1);
     picker.page = picker.page.min(pages - 1);

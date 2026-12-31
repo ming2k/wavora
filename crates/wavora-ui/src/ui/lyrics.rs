@@ -4,7 +4,7 @@ use super::player::{
     stage_dock_playback_controls, stage_minimal_playback_controls,
 };
 use super::*;
-use optics_ui::{CursorHint, Style};
+use portico_ui::{CursorHint, Style};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -175,7 +175,7 @@ pub(super) fn stage_subtitle(track: &Track) -> Option<&str> {
 fn stage_text_line(
     frame: &mut Frame,
     value: &str,
-    family: optics_ui::FontFamily,
+    family: portico_ui::FontFamily,
     content_w: f32,
     size: f32,
     weight: f32,
@@ -1791,7 +1791,7 @@ struct LayoutKey {
     language: Language,
     width: f32,
     compact: bool,
-    family: optics_ui::FontFamily,
+    family: portico_ui::FontFamily,
     font_scale: f32,
     display_scale: f32,
 }
@@ -2458,7 +2458,7 @@ mod layout_tests {
             language: Language::English,
             width: 500.0,
             compact: false,
-            family: optics_ui::FontFamily::Sans,
+            family: portico_ui::FontFamily::Sans,
             font_scale: 1.0,
             display_scale: 1.0,
         };
@@ -2490,7 +2490,7 @@ mod layout_tests {
                 ..key
             },
             LayoutKey {
-                family: optics_ui::FontFamily::Serif,
+                family: portico_ui::FontFamily::Serif,
                 ..key
             },
             LayoutKey { context: 1, ..key },

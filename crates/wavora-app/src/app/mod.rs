@@ -312,7 +312,7 @@ pub struct App {
     last_frame: Instant,
     /// Whether the current frame's visual stage actually changed content.
     /// The build callback consults this (via `animation_pending`) to decide
-    /// [`optics_window::record_mark_static`]: a stage tick records; the
+    /// [`portico_window::record_mark_static`]: a stage tick records; the
     /// in-between frames the event loop still runs are declared static so
     /// Optics skips
     /// the present entirely instead of burning render-engine time on a
@@ -320,7 +320,7 @@ pub struct App {
     visual_frame_changed: bool,
     visual_clock: helpers::StageClock,
     /// Wheel-step delta of the current frame, captured from the input
-    /// snapshot for scroll-adjust widgets (the optics-ui primitive that used
+    /// snapshot for scroll-adjust widgets (the portico-ui primitive that used
     /// to read it internally was removed with the compound-widget cull).
     wheel_scroll_y: f32,
     /// Whether the playhead crossed a visible quantum since the last presented

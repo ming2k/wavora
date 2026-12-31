@@ -18,7 +18,7 @@ use wavora_media::{
 };
 
 mod playlists;
-pub use playlists::PlaylistSnapshot;
+pub use playlists::{ManualPlaylist, ManualPlaylistSummary, PlaylistSnapshot};
 
 const FAVORITES_KIND: &str = "favorites";
 const SCHEMA_VERSION: i64 = 4;
@@ -2696,6 +2696,16 @@ mod tests {
 
         let reader = CatalogReader::open(&path).unwrap();
         assert_eq!(reader.playlists().unwrap()[0].id, id);
+        let summaries = reader.manual_playlists().unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].playlist.id, id);
+        assert_eq!(summaries[0].description, "");
+        assert_eq!(reader.manual_playlist(id).unwrap().description, "");
+        assert!(reader.validate_playlist(id, "Existing", "", &[]).is_ok());
+        assert!(matches!(
+            reader.validate_playlist(id, "Existing", "note", &[]),
+            Err(CatalogError::PlaylistConflict)
+        ));
         let mut catalog = Catalog::open(&path).unwrap();
         assert_eq!(catalog.playlist_snapshot(id).unwrap().description, "");
         let system = favorites_playlist_id(&catalog.connection).unwrap();
@@ -2705,6 +2715,25 @@ mod tests {
         ));
         catalog.set_playlist_description(id, "  Local  ").unwrap();
         assert_eq!(catalog.playlist_snapshot(id).unwrap().description, "Local");
+        assert_eq!(reader.manual_playlist(id).unwrap().description, "Local");
+        assert_eq!(reader.manual_playlists().unwrap()[0].description, "Local");
+        assert!(
+            reader
+                .validate_playlist(id, "Existing", "  Local  ", &[])
+                .is_ok()
+        );
+        assert!(matches!(
+            reader.validate_playlist(id, "Existing", "", &[]),
+            Err(CatalogError::PlaylistConflict)
+        ));
+        assert!(matches!(
+            catalog.create_playlist_with_description(id, "Existing", "Other", &[]),
+            Err(CatalogError::PlaylistConflict)
+        ));
+        let replayed = catalog
+            .create_playlist_with_description(id, "Existing", "Local", &[])
+            .unwrap();
+        assert_eq!(replayed.id, id);
         catalog.delete_playlist(id).unwrap();
         catalog
             .create_playlist_with_tracks(id, "Reused", &[])

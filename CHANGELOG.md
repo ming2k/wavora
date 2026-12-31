@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.31] - 2026-12-31
+
+### Added
+
+- Edit playlist descriptions with `wavora playlist describe` and keep them
+  when exporting and importing JSON.
+- Import UTF-8 `.m3u` files alongside `.m3u8`. Use `--new-id` to import
+  an exported playlist as an independent copy.
+
+### Changed
+
+- Load bundled fonts from the release archive’s `share/wavora/fonts`
+  directory. Keep it alongside `bin` when moving the player.
+- Apply ordered font fallback to the interface, lyrics and visual stage,
+  and release unused font registrations when switching fonts.
+- Run the desktop UI on Portico 0.0.1 with Optics 0.0.138 graphics and text.
+  Startup now reports the required version of each mismatched native library.
+
 ## [0.0.30] - 2026-12-28
 
 ### Added
@@ -526,7 +544,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.30...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.31...HEAD
+[0.0.31]: https://github.com/ming2k/wavora/releases/tag/v0.0.31
 [0.0.30]: https://github.com/ming2k/wavora/releases/tag/v0.0.30
 [0.0.29]: https://github.com/ming2k/wavora/releases/tag/v0.0.29
 [0.0.28]: https://github.com/ming2k/wavora/releases/tag/v0.0.28

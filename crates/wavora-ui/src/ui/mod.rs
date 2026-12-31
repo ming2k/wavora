@@ -53,7 +53,7 @@ use crate::ui_widgets::tokens::{
 };
 use compose::{TableColumn, TableOpts, adjust_float_on_scroll, place_hovered, table, with_theme};
 use icons::{Glyph, Icons};
-use optics_ui::{
+use portico_ui::{
     Align, Band, Color, Frame, Insets, LayoutOpts, PlaceMode, PlaceOpts, Rect, Response, TextBuf,
 };
 use std::cell::RefCell;
@@ -320,7 +320,7 @@ pub struct StageHost<'a> {
     pub device: Option<&'a optics_gfx::Device>,
     pub visuals: &'a wavora_visuals::SharedVisualState,
     pub compositor: &'a mut Option<StageCompositor>,
-    pub input: &'a optics_ui::Input,
+    pub input: &'a portico_ui::Input,
 }
 
 /// Optics releases a scroll node while its page is absent. Keep the offset
@@ -370,7 +370,7 @@ pub fn build(
     app_icons: &Icons,
     width: f32,
     height: f32,
-    window: optics_window::WindowState,
+    window: portico_window::WindowState,
     galleries: Galleries<'_>,
     stage_host: Option<StageHost<'_>>,
     search_buf: &mut WindowUi,
@@ -397,7 +397,7 @@ pub fn build(
     }
     let lyrics_settled = app.lyrics_sheet_settled_open();
     let lyrics_progress = app.lyrics_sheet_progress();
-    // Optics emits scrollbars at `optics_ui_end` using the frame's active
+    // Optics emits scrollbars at `portico_ui_end` using the frame's active
     // `ui->theme` (after any scoped `with_theme` has already popped). Setting
     // transparent scrollbar tokens and disabling scrollbar auto-hide animation
     // on the frame theme while the immersive Lyrics curtain is visible
@@ -659,7 +659,7 @@ pub fn build(
                         let display_scale = frame.scale();
                         #[allow(unsafe_code)]
                         let text_scale = unsafe {
-                            optics_ui::sys::optics_ui_text_scale(frame.as_raw().cast_const())
+                            portico_ui::sys::portico_ui_text_scale(frame.as_raw().cast_const())
                         };
                         compositor.capture(
                             &search_buf.fonts.resolved,
@@ -720,7 +720,7 @@ pub fn build(
 
                     style::install(palette);
                     if let Some(captured) = capture {
-                        if captured.cursor_hint != optics_ui::CursorHint::Default {
+                        if captured.cursor_hint != portico_ui::CursorHint::Default {
                             frame.set_cursor_hint(captured.cursor_hint);
                         }
                         if captured.anim_pending {

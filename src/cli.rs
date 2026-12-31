@@ -1,24 +1,27 @@
 //! Headless adapter. Only mutations open a writable catalog.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
-use wavora_domain::{PlaylistId, Track, TrackId};
+use wavora_domain::{Playlist, PlaylistId, Track, TrackId};
 use wavora_library::{Catalog, CatalogReader};
 use wavora_media::{file_uri_to_path, path_to_file_uri};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+const PLAYLIST_SCHEMA_VERSION: u32 = 1;
+
 pub const HELP: &str = "  wavora library list | search QUERY
   wavora playlist list | show ID | create NAME | rename ID NAME
+  wavora playlist describe ID DESCRIPTION
   wavora playlist add ID TRACK_ID | remove ID ENTRY_ID | move ID ENTRY_ID POSITION
   wavora playlist delete ID --yes
-  wavora playlist import (FILE | --stdin) [--dry-run]
+  wavora playlist import (FILE | --stdin) [--dry-run] [--new-id]
   wavora playlist export ID [--m3u8]
 
 Commands print JSON by default (optional trailing --json). Positions start at 0.
-Import UTF-8 .m3u8 paths or JSON v1, e.g. {\"version\":1,\"name\":\"Mix\",\"tracks\":[]}.
+Import UTF-8 .m3u/.m3u8 paths or JSON v1, e.g. {\"version\":1,\"name\":\"Mix\",\"tracks\":[]}.
 Supply a stable playlist UUID in the optional id field for safe retries.
 Use ./library or ./playlist to open directories with these names.";
 
@@ -35,12 +38,13 @@ pub fn run() -> Result<()> {
         println!("{HELP}");
         return Ok(());
     }
-    if args.last() == Some(&"--json") {
+    let trailing_json = args.last() == Some(&"--json");
+    if trailing_json {
         args.pop();
     }
     let path = wavora_app::PersistenceStore::discover()?.catalog_path();
     let mut stdout = std::io::stdout().lock();
-    match execute(&path, &args)? {
+    match execute(&path, &args, trailing_json)? {
         Output::Json(value) => {
             serde_json::to_writer(&mut stdout, &value)?;
             writeln!(stdout)?;
@@ -56,12 +60,37 @@ enum Output {
     M3u(String),
 }
 
+#[derive(Serialize)]
+struct PlaylistView {
+    #[serde(flatten)]
+    playlist: Playlist,
+    description: String,
+}
+
+#[derive(Default)]
+struct ImportOptions {
+    dry_run: bool,
+    new_id: bool,
+}
+
+fn parse_import_flags(flags: &[&str]) -> Result<ImportOptions> {
+    let mut options = ImportOptions::default();
+    for &flag in flags {
+        match flag {
+            "--dry-run" if !options.dry_run => options.dry_run = true,
+            "--new-id" if !options.new_id => options.new_id = true,
+            _ => return Err("invalid arguments, see wavora --help".into()),
+        }
+    }
+    Ok(options)
+}
+
 fn summary(t: &Track) -> Value {
     json!({"id":t.id,"title":t.title,"artist":t.artist,"album":t.album,"duration_ms":t.duration_ms,
         "codec":t.codec,"favorite":t.favorite,"available":t.available})
 }
 
-fn execute(path: &Path, args: &[&str]) -> Result<Output> {
+fn execute(path: &Path, args: &[&str], trailing_json: bool) -> Result<Output> {
     let read = || -> Result<CatalogReader> {
         if !path.try_exists()? {
             return Err("no catalog yet, open Wavora and index your music first".into());
@@ -87,21 +116,42 @@ fn execute(path: &Path, args: &[&str]) -> Result<Output> {
                     .collect(),
             )
         }
-        ["playlist", "list"] => json!(read()?.playlists()?),
+        ["playlist", "list"] => {
+            let playlists = read()?
+                .manual_playlists()?
+                .into_iter()
+                .map(|summary| PlaylistView {
+                    playlist: summary.playlist,
+                    description: summary.description,
+                })
+                .collect::<Vec<_>>();
+            serde_json::to_value(playlists)?
+        }
         ["playlist", "show", id] => {
-            let (playlist, entries, tracks) = read()?.manual_playlist(id.parse()?)?;
-            let items = entries
+            let manual = read()?.manual_playlist(id.parse()?)?;
+            let items = manual
+                .entries
                 .iter()
-                .zip(&tracks)
+                .zip(&manual.tracks)
                 .map(|(e, t)| json!({"entry_id":e.id,"position":e.position,"track":summary(t)}))
                 .collect::<Vec<_>>();
-            json!({"playlist":playlist,"items":items})
+            json!({
+                "playlist": PlaylistView {
+                    playlist: manual.playlist,
+                    description: manual.description,
+                },
+                "items": items,
+            })
         }
         ["playlist", "export", id] | ["playlist", "export", id, "--m3u8"] => {
-            let (p, entries, tracks) = read()?.manual_playlist(id.parse()?)?;
-            if args.len() == 4 {
+            let export_m3u8 = args.len() == 4;
+            if export_m3u8 && trailing_json {
+                return Err("cannot combine --m3u8 and --json".into());
+            }
+            let manual = read()?.manual_playlist(id.parse()?)?;
+            if export_m3u8 {
                 let mut text = String::from("#EXTM3U\n");
-                for track in tracks {
+                for track in manual.tracks {
                     let path = file_uri_to_path(&track.uri).ok_or("expected a local file URI")?;
                     let line = path.to_str().ok_or("non-UTF-8 path")?;
                     if line.contains(['\r', '\n']) || !path.is_absolute() {
@@ -112,25 +162,69 @@ fn execute(path: &Path, args: &[&str]) -> Result<Output> {
                 }
                 return Ok(Output::M3u(text));
             }
-            json!({"version":1,"id":p.id,"name":p.name,"tracks":entries.iter().map(|e|json!({"id":e.track_id})).collect::<Vec<_>>()})
+            let doc = PlaylistDocument {
+                version: PLAYLIST_SCHEMA_VERSION,
+                id: manual.playlist.id,
+                name: manual.playlist.name,
+                description: (!manual.description.is_empty()).then_some(manual.description),
+                tracks: manual
+                    .entries
+                    .into_iter()
+                    .map(|entry| TrackReference::ById { id: entry.track_id })
+                    .collect(),
+            };
+            serde_json::to_value(doc)?
         }
-        ["playlist", "create", name] => json!(write()?.create_playlist(name)?),
-        ["playlist", "import", source] | ["playlist", "import", source, "--dry-run"] => {
+        ["playlist", "create", name] => serde_json::to_value(PlaylistView {
+            playlist: write()?.create_playlist(name)?,
+            description: String::new(),
+        })?,
+        ["playlist", "import", source, flags @ ..] => {
+            if matches!(*source, "--dry-run" | "--new-id") {
+                return Err("invalid arguments, see wavora --help".into());
+            }
+            let options = parse_import_flags(flags)?;
             let reader = read()?;
-            let plan = load(&reader, source)?;
-            if args.len() == 4 {
-                reader.validate_playlist(plan.id, &plan.name, &plan.tracks)?;
-                json!({"dry_run":true,"id":plan.id,"name":plan.name.trim(),"track_count":plan.tracks.len(),"track_ids":plan.tracks})
+            let mut plan = load(&reader, source)?;
+            if options.new_id {
+                plan.id = PlaylistId::new();
+            }
+            let description = plan.description.trim();
+            if options.dry_run {
+                reader.validate_playlist(plan.id, &plan.name, description, &plan.tracks)?;
+                json!({
+                    "dry_run": true,
+                    "id": plan.id,
+                    "name": plan.name.trim(),
+                    "description": description,
+                    "track_count": plan.tracks.len(),
+                    "track_ids": plan.tracks,
+                })
             } else {
-                let playlist =
-                    write()?.create_playlist_with_tracks(plan.id, &plan.name, &plan.tracks)?;
-                json!({"playlist":playlist,"track_count":plan.tracks.len()})
+                let playlist = write()?.create_playlist_with_description(
+                    plan.id,
+                    &plan.name,
+                    description,
+                    &plan.tracks,
+                )?;
+                json!({
+                    "playlist": PlaylistView {
+                        playlist,
+                        description: description.to_owned(),
+                    },
+                    "track_count": plan.tracks.len(),
+                })
             }
         }
         ["playlist", "rename", id, name] => {
             let id: PlaylistId = id.parse()?;
             write()?.rename_playlist(id, name)?;
             json!({"id":id,"name":name.trim()})
+        }
+        ["playlist", "describe", id, description] => {
+            let id: PlaylistId = id.parse()?;
+            write()?.set_playlist_description(id, description)?;
+            json!({"id":id,"description":description.trim()})
         }
         ["playlist", "delete", id, "--yes"] => {
             let id: PlaylistId = id.parse()?;
@@ -152,25 +246,28 @@ fn execute(path: &Path, args: &[&str]) -> Result<Output> {
     Ok(Output::Json(value))
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Document {
+struct PlaylistDocument {
     version: u32,
     #[serde(default)]
     id: PlaylistId,
     name: String,
-    tracks: Vec<Reference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    tracks: Vec<TrackReference>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
-enum Reference {
+enum TrackReference {
     ById {
         id: TrackId,
     },
     Metadata {
         title: String,
         artist: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         album: Option<String>,
     },
 }
@@ -178,6 +275,7 @@ enum Reference {
 struct Plan {
     id: PlaylistId,
     name: String,
+    description: String,
     tracks: Vec<TrackId>,
 }
 
@@ -196,14 +294,15 @@ fn load(reader: &CatalogReader, source: &str) -> Result<Plan> {
         return Err("playlist exceeds 16 MiB".into());
     }
     let data = data.trim_start_matches('\u{feff}');
-    if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u8"))
+    if source != "--stdin"
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u8") || ext.eq_ignore_ascii_case("m3u"))
     {
         return load_m3u(reader, path, data);
     }
-    let doc: Document = serde_json::from_str(data)?;
-    if doc.version != 1 {
+    let doc: PlaylistDocument = serde_json::from_str(data)?;
+    if doc.version != PLAYLIST_SCHEMA_VERSION {
         return Err("unsupported playlist version".into());
     }
     // Index metadata only for documents that need it. None records an
@@ -212,7 +311,7 @@ fn load(reader: &CatalogReader, source: &str) -> Result<Plan> {
     if doc
         .tracks
         .iter()
-        .any(|reference| matches!(reference, Reference::Metadata { .. }))
+        .any(|reference| matches!(reference, TrackReference::Metadata { .. }))
     {
         for track in reader.available_tracks()? {
             for album in [None, Some(track.album)] {
@@ -226,8 +325,8 @@ fn load(reader: &CatalogReader, source: &str) -> Result<Plan> {
     let mut tracks = Vec::with_capacity(doc.tracks.len());
     for (i, reference) in doc.tracks.into_iter().enumerate() {
         tracks.push(match reference {
-            Reference::ById { id } => id,
-            Reference::Metadata {
+            TrackReference::ById { id } => id,
+            TrackReference::Metadata {
                 title,
                 artist,
                 album,
@@ -243,6 +342,7 @@ fn load(reader: &CatalogReader, source: &str) -> Result<Plan> {
     Ok(Plan {
         id: doc.id,
         name: doc.name,
+        description: doc.description.unwrap_or_default(),
         tracks,
     })
 }
@@ -256,14 +356,17 @@ fn load_m3u(reader: &CatalogReader, path: &Path, data: &str) -> Result<Plan> {
     let base = path.parent().unwrap_or(Path::new("."));
     let mut tracks = Vec::new();
     for (i, line) in data.lines().enumerate() {
-        if line.is_empty() || line.starts_with('#') {
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
             continue;
         }
         if line.contains("://") && !line.starts_with("file://") {
             return Err(format!("line {}: only local files supported", i + 1).into());
         }
         let candidate = file_uri_to_path(line).unwrap_or_else(|| base.join(line));
-        let uri = path_to_file_uri(&candidate.canonicalize()?);
+        let canonical = candidate
+            .canonicalize()
+            .map_err(|error| format!("line {}: {error}", i + 1))?;
+        let uri = path_to_file_uri(&canonical);
         tracks.push(
             reader
                 .track_id_for_uri(&uri)?
@@ -273,6 +376,7 @@ fn load_m3u(reader: &CatalogReader, path: &Path, data: &str) -> Result<Plan> {
     Ok(Plan {
         id: PlaylistId::new(),
         name,
+        description: String::new(),
         tracks,
     })
 }

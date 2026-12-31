@@ -10,10 +10,10 @@ description = "Optics interface presentation, widgets, and frame rendering for W
 [dependencies]
 crossbeam-channel.workspace = true
 image.workspace = true
-optics-app.workspace = true
+portico-app.workspace = true
 optics-gfx.workspace = true
-optics-ui.workspace = true
-optics-window.workspace = true
+portico-ui.workspace = true
+portico-window.workspace = true
 roxmltree.workspace = true
 svgtypes.workspace = true
 thiserror.workspace = true

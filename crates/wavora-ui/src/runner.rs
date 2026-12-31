@@ -2,9 +2,9 @@ use crate::artwork::{
     ArtworkCache, ArtworkGallery, clear_resolved_artwork_hashes, configure_artwork_store,
 };
 use crate::ui::icons::Icons;
-use optics_app::{Application, Config, DevtoolsMode, StartHost, StopHost};
-use optics_ui::{MouseButton, key};
-use optics_window::{record_mark_static, request_frame_skip_render};
+use portico_app::{Application, Config, DevtoolsMode, StartHost, StopHost};
+use portico_ui::{MouseButton, key};
+use portico_window::{record_mark_static, request_frame_skip_render};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -73,88 +73,103 @@ pub enum UiError {
     #[error(transparent)]
     App(#[from] AppError),
     #[error(
-        "the linked {library} is {found}, but this build needs Optics {}.{}.{}. \
+        "the linked {library} is {found}, but this build needs {}.{}.{}. \
          Rebuild the native libraries from the same source as the Rust bindings, then check \
-         `pkg-config --modversion optics-window optics-ui optics-gfx`",
-        BINDING_VERSION.0,
-        BINDING_VERSION.1,
-        BINDING_VERSION.2
+         `pkg-config --modversion portico-app portico-window portico-ui optics-gfx`",
+        expected.0,
+        expected.1,
+        expected.2
     )]
-    OpticsVersionMismatch {
+    GraphicsVersionMismatch {
         library: &'static str,
         found: String,
+        expected: (u32, u32, u32),
     },
     #[error(transparent)]
     Persistence(#[from] wavora_app::PersistenceError),
     #[error(transparent)]
-    Window(#[from] optics_app::RunError),
+    Window(#[from] portico_app::RunError),
 }
 
-/// Require the Optics ABI with scoped IME edits, touch contacts and surface rotation.
-pub const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 132);
+/// First releases after the native platform split.
+pub const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 138);
+pub const MINIMUM_LINKED_PORTICO: (u32, u32, u32) = (0, 0, 1);
 
 // A pre-1.0 patch release may change C descriptor layouts. The dependency
 // floor controls the release pin. The selected headers control the binary ABI.
-const BINDING_VERSION: (u32, u32, u32) = (
-    optics_window::sys::OPTICS_WINDOW_VERSION_MAJOR,
-    optics_window::sys::OPTICS_WINDOW_VERSION_MINOR,
-    optics_window::sys::OPTICS_WINDOW_VERSION_PATCH,
+const GFX_VERSION: (u32, u32, u32) = (
+    optics_gfx::sys::OPTICS_GFX_VERSION_MAJOR,
+    optics_gfx::sys::OPTICS_GFX_VERSION_MINOR,
+    optics_gfx::sys::OPTICS_GFX_VERSION_PATCH,
+);
+const PORTICO_VERSION: (u32, u32, u32) = (
+    portico_window::sys::PORTICO_WINDOW_VERSION_MAJOR,
+    portico_window::sys::PORTICO_WINDOW_VERSION_MINOR,
+    portico_window::sys::PORTICO_WINDOW_VERSION_PATCH,
 );
 
 const fn packed_version((major, minor, patch): (u32, u32, u32)) -> u32 {
     (major << 16) | (minor << 8) | patch
 }
 
-const BINDING_ABI: u32 = packed_version(BINDING_VERSION);
+const PORTICO_ABI: u32 = packed_version(PORTICO_VERSION);
 const _: () = {
-    assert!(BINDING_ABI >= packed_version(MINIMUM_LINKED_OPTICS));
+    assert!(PORTICO_ABI >= packed_version(MINIMUM_LINKED_PORTICO));
     assert!(
-        BINDING_ABI
+        PORTICO_ABI
             == packed_version((
-                optics_ui::sys::OPTICS_UI_VERSION_MAJOR,
-                optics_ui::sys::OPTICS_UI_VERSION_MINOR,
-                optics_ui::sys::OPTICS_UI_VERSION_PATCH,
+                portico_ui::sys::PORTICO_UI_VERSION_MAJOR,
+                portico_ui::sys::PORTICO_UI_VERSION_MINOR,
+                portico_ui::sys::PORTICO_UI_VERSION_PATCH,
             ))
     );
-    assert!(
-        BINDING_ABI
-            == packed_version((
-                optics_gfx::sys::OPTICS_GFX_VERSION_MAJOR,
-                optics_gfx::sys::OPTICS_GFX_VERSION_MINOR,
-                optics_gfx::sys::OPTICS_GFX_VERSION_PATCH,
-            ))
-    );
+    assert!(packed_version(GFX_VERSION) >= packed_version(MINIMUM_LINKED_OPTICS));
 };
 
-fn check_library(library: &'static str, number: u32, version: &str) -> Result<(), UiError> {
-    if number != BINDING_ABI {
-        return Err(UiError::OpticsVersionMismatch {
+fn check_library(
+    library: &'static str,
+    expected: (u32, u32, u32),
+    number: u32,
+    version: &str,
+) -> Result<(), UiError> {
+    if number != packed_version(expected) {
+        return Err(UiError::GraphicsVersionMismatch {
             library,
+            expected,
             found: version.to_owned(),
         });
     }
     Ok(())
 }
 
-fn require_supported_optics() -> Result<(), UiError> {
-    for (library, number, version) in [
+fn require_supported_graphics() -> Result<(), UiError> {
+    for (library, expected, number, version) in [
         (
-            "liboptics_window",
-            optics_window::version_number(),
-            optics_window::version(),
+            "libportico_app",
+            PORTICO_VERSION,
+            portico_app::version_number(),
+            portico_app::version(),
         ),
         (
-            "liboptics_ui",
-            optics_ui::version_number(),
-            optics_ui::version(),
+            "libportico_window",
+            PORTICO_VERSION,
+            portico_window::version_number(),
+            portico_window::version(),
+        ),
+        (
+            "libportico_ui",
+            PORTICO_VERSION,
+            portico_ui::version_number(),
+            portico_ui::version(),
         ),
         (
             "liboptics_gfx",
+            GFX_VERSION,
             optics_gfx::version_number(),
             optics_gfx::version(),
         ),
     ] {
-        check_library(library, number, version)?;
+        check_library(library, expected, number, version)?;
     }
     Ok(())
 }
@@ -198,11 +213,11 @@ pub fn shortcut_action(k: i32) -> Option<ShortcutAction> {
 ///
 /// `Config::inspector` and its built-in `F12` binding were deleted; the
 /// replacement is a policy, and the platform shortcut (`Ctrl+Shift+I`, or
-/// `Cmd+Option+I` on macOS) belongs to `liboptics_app`. Optics compiles
+/// `Cmd+Option+I` on macOS) belongs to `libportico_app`. Portico compiles
 /// `DevTools` out of release builds, so the host only chooses *activation*:
 /// a debug host is the build a developer runs, so the shortcut is live
 /// immediately, while a release host defers to the operator
-/// (`OPTICS_DEVTOOLS=1` or `=open`) if it was linked against an Optics built
+/// (`PORTICO_DEVTOOLS=1` or `=open`) if it was linked against a Portico build
 /// with `-Ddevtools=enabled`.
 const fn devtools_mode() -> DevtoolsMode {
     if cfg!(debug_assertions) {
@@ -235,15 +250,15 @@ fn partition_cli_paths(
     (audio, vfx)
 }
 
-/// Starts Wavora and runs the Optics event loop until the window closes.
+/// Starts Wavora and runs the Portico event loop until the window closes.
 ///
 /// # Errors
 ///
-/// Returns [`UiError::OpticsVersionMismatch`] when the linked Optics libraries do not
+/// Returns [`UiError::GraphicsVersionMismatch`] when the linked graphics libraries do not
 /// match the build headers, and otherwise when configuration storage,
 /// worker creation, or the platform window/event loop cannot be initialized.
 pub fn run() -> Result<(), UiError> {
-    require_supported_optics()?;
+    require_supported_graphics()?;
     let store = PersistenceStore::discover()?;
     let (mut config, recovered_file) = store.load_resilient()?;
     let (paths, cli_vfx_paths) = partition_cli_paths(command_line_paths());
@@ -255,7 +270,7 @@ pub fn run() -> Result<(), UiError> {
     let visuals = shared_state();
     let paint_visuals = visuals.clone();
     let mut app = App::new(config, store, &paths, visuals)?;
-    app.set_system_locale(optics_window::system_locale());
+    app.set_system_locale(portico_window::system_locale());
     app.set_animation_callback(Application::request_frame);
     let wake_ui = || {
         let _ = Application::post(|| {});
@@ -347,8 +362,8 @@ pub fn run() -> Result<(), UiError> {
     let stop_stage_compositor = Rc::clone(&stage_compositor);
     let build_visuals = paint_visuals;
     // Device-backed texture uploads happen in the build callback using the
-    // borrowed device from `on_start`, and are released in `on_stop` before
-    // Optics destroys the device.
+    // device retained from `on_start`, and are released in `on_stop` before
+    // Portico tears down the renderer.
     let optics_device = Rc::new(RefCell::new(None::<optics_gfx::Device>));
     let start_device = Rc::clone(&optics_device);
     let build_device = Rc::clone(&optics_device);
@@ -365,20 +380,19 @@ pub fn run() -> Result<(), UiError> {
 
     let mut gestures = crate::ui::window_chrome::Gestures::default();
     let lyrics_visible = Rc::clone(&gestures.lyrics_visible);
-    let mut previous_window = optics_window::WindowState::default();
-    let mut edge_cursor = optics_window::Cursor::Default;
+    let mut previous_window = portico_window::WindowState::default();
+    let mut edge_cursor = portico_window::Cursor::Default;
     let mut observed_artwork_generation = app.artwork_generation();
     Application::builder(window)
         .on_event(move |event| gestures.on_event(event))
-        .on_start(move |host: StartHost| {
-            let mut ui = host.ui();
-            start_icons.set(Icons::register(&mut ui));
-            *start_device.borrow_mut() = Some(host.optics_gfx_device());
+        .on_start(move |mut host: StartHost| {
+            start_icons.set(Icons::register(host.ui()));
+            *start_device.borrow_mut() =
+                host.try_optics_gfx_device().map(optics_gfx::Device::retain);
             true
         })
-        .on_stop(move |host: StopHost| {
-            let mut ui = host.ui();
-            stop_icons.get().unregister(&mut ui);
+        .on_stop(move |mut host: StopHost| {
+            stop_icons.get().unregister(host.ui());
             stop_icons.set(Icons::EMPTY);
             let _ = stop_audio.stop();
             stop_artwork.borrow_mut().release();
@@ -393,14 +407,14 @@ pub fn run() -> Result<(), UiError> {
         })
         .run(move |frame, input| {
             let (width, height) = input.display_size();
-            let window = optics_window::window_state();
+            let window = portico_window::window_state();
             let window_changed = previous_window != window;
             app.observe_stage_fullscreen(window.fullscreen);
             let can_toggle_fullscreen = crate::ui::window_chrome::can_toggle_fullscreen(window);
             previous_window = window;
             let cursor = crate::ui::window_chrome::cursor(window, (width, height), input.cursor());
             if edge_cursor != cursor {
-                optics_window::set_cursor(cursor);
+                portico_window::set_cursor(cursor);
                 edge_cursor = cursor;
             }
             app.set_display_size(width, height);
@@ -422,7 +436,7 @@ pub fn run() -> Result<(), UiError> {
             if playlist_dialog.is_open() {
                 // Let the modal handle typing and Escape without firing app shortcuts.
             } else if app.track_menu().is_some() {
-                // Reserve arrows and Escape for Optics. Keep the advertised F binding.
+                // Reserve arrows and Escape for Portico. Keep the advertised F binding.
                 if input.mods() == 0
                     && !app.text_input_focused
                     && input
@@ -431,7 +445,7 @@ pub fn run() -> Result<(), UiError> {
                 {
                     app.handle_action(ShortcutAction::ToggleFavorite);
                 }
-            } else if input.mods() == optics_ui::mods::ALT
+            } else if input.mods() == portico_ui::mods::ALT
                 && !app.text_input_focused
                 && !app.lyrics_sheet_visible()
                 && input
@@ -464,7 +478,7 @@ pub fn run() -> Result<(), UiError> {
                         KEY_O => {
                             let language = app.language;
                             if let Ok(uris) =
-                                optics_window::pick_files(Some(text(language, Key::AddFile)))
+                                portico_window::pick_files(Some(text(language, Key::AddFile)))
                             {
                                 for uri in uris {
                                     app.add_music_file_by_uri(&uri);
@@ -497,7 +511,7 @@ pub fn run() -> Result<(), UiError> {
                 }
             } else if !app.text_input_focused && input.mods() == 0 {
                 for event in input.pressed_keys() {
-                    // Focused Optics sliders already consume arrows, including repeats.
+                    // Focused Portico sliders already consume arrows, including repeats.
                     if crate::ui::kit::SLIDER_FOCUSED.get()
                         && matches!(event.key, key::UP | key::DOWN | key::LEFT | key::RIGHT)
                     {
@@ -639,13 +653,13 @@ pub fn run() -> Result<(), UiError> {
             if app.language != applied_language {
                 applied_language = app.language;
                 frame.set_language(Some(applied_language.bcp47()));
-                optics_window::set_title(text(applied_language, Key::WindowTitle));
+                portico_window::set_title(text(applied_language, Key::WindowTitle));
             }
             if let Some(fullscreen) = app.take_stage_fullscreen_request() {
                 if fullscreen {
-                    optics_window::window_fullscreen();
+                    portico_window::window_fullscreen();
                 } else {
-                    optics_window::window_windowed();
+                    portico_window::window_windowed();
                 }
             }
             // Covers the views drew this frame: reconcile the album gallery
@@ -688,7 +702,7 @@ pub fn run() -> Result<(), UiError> {
                     Application::request_frame();
                 } else if let Some(delay) = app.stage_wake_delay() {
                     let ms = delay.as_micros().div_ceil(1000).max(1);
-                    optics_window::schedule_wake_ms(u32::try_from(ms).unwrap_or(u32::MAX));
+                    portico_window::schedule_wake_ms(u32::try_from(ms).unwrap_or(u32::MAX));
                 }
             }
             let decision = app.presentation_decision(
@@ -718,19 +732,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn linked_optics_libraries_match_the_bindings() {
-        assert!(require_supported_optics().is_ok());
-        assert!(!optics_window::version_check(1, 0, 0));
-        assert!(!optics_ui::version_check(1, 0, 0));
+    fn linked_graphics_libraries_match_the_bindings() {
+        assert!(require_supported_graphics().is_ok());
+        assert!(!portico_window::version_check(1, 0, 0));
+        assert!(!portico_ui::version_check(1, 0, 0));
         assert!(!optics_gfx::version_check(1, 0, 0));
     }
 
     #[test]
     fn mismatched_native_libraries_are_rejected_in_both_directions() {
-        for number in [BINDING_ABI - 1, BINDING_ABI + 1] {
+        for number in [
+            packed_version(GFX_VERSION) - 1,
+            packed_version(GFX_VERSION) + 1,
+        ] {
             assert!(matches!(
-                check_library("liboptics_gfx", number, "mismatched"),
-                Err(UiError::OpticsVersionMismatch {
+                check_library("liboptics_gfx", GFX_VERSION, number, "mismatched"),
+                Err(UiError::GraphicsVersionMismatch {
                     library: "liboptics_gfx",
                     ..
                 })
@@ -740,16 +757,17 @@ mod tests {
 
     #[test]
     fn the_refusal_names_the_library_and_the_required_abi() {
-        let message = UiError::OpticsVersionMismatch {
-            library: "liboptics_ui",
+        let message = UiError::GraphicsVersionMismatch {
+            library: "libportico_ui",
+            expected: PORTICO_VERSION,
             found: "0.0.95".to_owned(),
         }
         .to_string();
-        assert!(message.contains("liboptics_ui"), "{message}");
+        assert!(message.contains("libportico_ui"), "{message}");
         assert!(message.contains("0.0.95"), "{message}");
-        let (major, minor, patch) = BINDING_VERSION;
+        let (major, minor, patch) = PORTICO_VERSION;
         assert!(
-            message.contains(&format!("needs Optics {major}.{minor}.{patch}")),
+            message.contains(&format!("needs {major}.{minor}.{patch}")),
             "the message must name the ABI it enforces: {message}"
         );
     }

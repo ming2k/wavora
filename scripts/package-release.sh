@@ -12,14 +12,18 @@ case "$arch:$machine" in
 esac
 
 dynamic=$(readelf -dW "$binary")
-if grep -Ei 'NEEDED.*liboptics.*[.]so|[(](RPATH|RUNPATH)[)]' <<<"$dynamic"; then
-    echo "Unexpected Optics shared dependency or embedded library search path" >&2
+if grep -Ei 'NEEDED.*lib(optics|portico).*[.]so|[(](RPATH|RUNPATH)[)]' <<<"$dynamic"; then
+    echo "Unexpected graphics SDK shared dependency or embedded library search path" >&2
     exit 1
 fi
 deps=$(ldd "$binary")
-if grep -Eq 'liboptics_.*[.]so|=> not found' <<<"$deps"; then
-    echo "Missing runtime library or dynamically linked Optics:" >&2
+if grep -Eq 'lib(optics|portico)_.*[.]so|=> not found' <<<"$deps"; then
+    echo "Missing runtime library or dynamically linked graphics SDK:" >&2
     echo "$deps" >&2
+    exit 1
+fi
+if grep -aFq "$PWD" "$binary"; then
+    echo "Release binary embeds local workspace path ($PWD)" >&2
     exit 1
 fi
 
@@ -55,21 +59,31 @@ for file in README.md README.zh.md; do
   sed "s|](docs/|](https://github.com/ming2k/wavora/blob/$tag/docs/|g" "$file" > "$STAGE_DIR/$file"
 done
 families=(cormorant-garamond noto-sans-sc)
+fonts=(
+  "cormorant-garamond/CormorantGaramond-Variable.ttf"
+  "noto-sans-sc/NotoSansSC-Variable.ttf"
+)
 for family in "${families[@]}"; do
   install -Dm644 "assets/fonts/$family/OFL.txt" "$STAGE_DIR/share/licenses/wavora/$family/OFL.txt"
 done
+for font in "${fonts[@]}"; do
+  install -Dm644 "assets/fonts/$font" "$STAGE_DIR/share/wavora/fonts/$font"
+done
 
-archive="$name.tar.gz"
-tar -C "$root" --owner=0 --group=0 --sort=name -czf "$root/$archive" "$name"
+archive="$name.tar.xz"
+tar -C "$root" --owner=0 --group=0 --sort=name -cJf "$root/$archive" "$name"
 
-# Test the installed payload, including the executable bit stored in the tarball.
+# Test the installed payload, including the executable bit and sidecar fonts.
 mkdir "$root/check"
-tar -C "$root/check" -xzf "$root/$archive"
+tar -C "$root/check" -xJf "$root/$archive"
 unpacked="$root/check/$name/bin/wavora"
 cmp "$binary" "$unpacked"
 cmp packaging/com.hihusky.wavora.metainfo.xml "$root/check/$name/share/metainfo/com.hihusky.wavora.metainfo.xml"
 for family in "${families[@]}"; do
   cmp "assets/fonts/$family/OFL.txt" "$root/check/$name/share/licenses/wavora/$family/OFL.txt"
+done
+for font in "${fonts[@]}"; do
+  cmp "assets/fonts/$font" "$root/check/$name/share/wavora/fonts/$font"
 done
 test "$("$unpacked" --version)" = "wavora $version"
 "$unpacked" --help > "$root/help"

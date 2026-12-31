@@ -743,7 +743,7 @@ fn vfx_inspector(
     if let Some(mgr) = vfx {
         let mut config_dirty = pack_param_changed;
         if import_pack_clicked
-            && let Ok(uris) = optics_window::pick_files(Some(text(language, Key::VfxImportPack)))
+            && let Ok(uris) = portico_window::pick_files(Some(text(language, Key::VfxImportPack)))
         {
             let paths: Vec<std::path::PathBuf> = uris
                 .iter()
@@ -758,7 +758,7 @@ fn vfx_inspector(
         }
         if import_folder_clicked
             && let Some(uri) =
-                optics_window::pick_folder(Some(text(language, Key::VfxImportFolder)))
+                portico_window::pick_folder(Some(text(language, Key::VfxImportFolder)))
         {
             let path = wavora_media::file_uri_to_path(&uri)
                 .unwrap_or_else(|| std::path::PathBuf::from(&uri));

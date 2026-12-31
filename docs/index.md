@@ -1,7 +1,7 @@
 # Wavora Documentation
 
 Wavora is a local-first music player for Linux, written in Rust on the
-[Optics](https://github.com/ming2k/optics) graphics stack, with durable
+[Portico](https://github.com/formastack/portico) and [Optics](https://github.com/formastack/optics) graphics stack, with durable
 library identities, embedded and sidecar lyrics, pitch-preserving playback speed
 control, and an audio-reactive visual stage. Start with the
 [README](../README.md) for the project overview and release downloads.
@@ -15,7 +15,7 @@ control, and an audio-reactive visual stage. Start with the
 | [Explanation](explanation/index.md) | Architecture, identity model, and design rationale |
 | [Reference](reference/index.md) | CLI, configuration, lyrics, visuals, workspace, and NFR tables |
 | [Architecture Decision Records](adr/index.md) | Durable technical decisions and invariants |
-| [Contributor docs](dev/index.md) | Setup, local Optics worktree, layout, workflow, and standards |
+| [Contributor docs](dev/index.md) | Setup, local framework worktrees, layout, workflow, and standards |
 
 ## Orientation
 
