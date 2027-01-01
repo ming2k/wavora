@@ -64,6 +64,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.33" date="2027-01-01">
+      <description>
+        <p>Wavora now uses Optics 0.0.143 and Portico 0.0.7. On Windows, the built-in Chroma Wave effect runs on Direct3D 12, with software rendering available when no compatible GPU is present.</p>
+        <p xml:lang="zh-CN">Wavora 现已升级至 Optics 0.0.143 和 Portico 0.0.7。Windows 版支持使用 Direct3D 12 渲染内置的流光渐变效果，在没有兼容显卡时自动回退到软件渲染。</p>
+      </description>
+    </release>
     <release version="0.0.32" date="2027-01-01">
       <description>
         <p>Install Wavora on Linux with the included desktop integration script. Windows 11 users can choose an installer or a portable ZIP, with native media controls and a custom title bar.</p>

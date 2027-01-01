@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.33] - 2027-01-01
+
 ### Added
 
 - Render the built-in Chroma Wave effect on Windows in Settings and on
@@ -595,7 +597,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.32...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.33...HEAD
+[0.0.33]: https://github.com/ming2k/wavora/releases/tag/v0.0.33
 [0.0.32]: https://github.com/ming2k/wavora/releases/tag/v0.0.32
 [0.0.31]: https://github.com/ming2k/wavora/releases/tag/v0.0.31
 [0.0.30]: https://github.com/ming2k/wavora/releases/tag/v0.0.30
