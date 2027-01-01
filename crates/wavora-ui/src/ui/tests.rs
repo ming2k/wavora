@@ -3,7 +3,7 @@ use super::player::{PlayerIcon, playback_speed_button, player_icon_button};
 use super::queue::{queue_item, queue_layout, queue_panel, queue_panel_animation};
 use super::shared::track_metadata;
 use super::*;
-use portico_ui::{Input, MouseButton, Ui};
+use portico_app::ui::{Input, MouseButton, Ui};
 use wavora_app::{AppConfig, PersistenceStore};
 use wavora_visuals::SharedVisualState;
 
@@ -190,7 +190,7 @@ fn album_keyboard_focus_and_pointer_hover_preserve_playback_layout() {
     let rect = render(&idle, kit::PlaybackMark::Paused).rect;
     let mut tab = Input::new((400., 400.), 1. / 60.);
     tab.set_cursor(350., 350.)
-        .push_key(portico_ui::key::TAB, true, false);
+        .push_key(portico_app::ui::key::TAB, true, false);
     render(&tab, kit::PlaybackMark::Playing(400));
     let focused = render(&idle, kit::PlaybackMark::Playing(500));
     assert!(focused.focus_visible && !focused.clicked && !focused.hovered);
@@ -784,7 +784,11 @@ fn every_destination_has_an_outline_and_a_solid_glyph() {
     ] {
         let outline = chrome::view_icon(&app_icons, view, false);
         let solid = chrome::view_icon(&app_icons, view, true);
-        assert_ne!(outline, portico_ui::IconId::NONE, "{view:?} has no glyph");
+        assert_ne!(
+            outline,
+            portico_app::ui::IconId::NONE,
+            "{view:?} has no glyph"
+        );
         assert_ne!(outline, solid, "{view:?} has no solid (selected) form");
     }
     app_icons.unregister(&mut ui);
@@ -886,7 +890,7 @@ fn track_menu_cascade_toggles_membership_and_creates_for_the_context_track() {
     assert!(target.x > trigger.x);
     hover.set_cursor(target.x + target.w * 0.5, target.y + target.h * 0.5);
     {
-        use optics_gfx::{Canvas, CanvasPassOptions};
+        use portico_app::gfx::{Canvas, CanvasPassOptions};
 
         let (_, _, snapshot) = render(&mut app, &hover);
         let mut canvas = Canvas::new_cpu(800, 480, 1.).unwrap();
@@ -942,7 +946,7 @@ fn track_menu_cascade_toggles_membership_and_creates_for_the_context_track() {
     typing.set_text("Night drive");
     render(&mut app, &typing);
     let mut enter = Input::new(size, 0.05);
-    enter.push_key(portico_ui::key::RETURN, true, false);
+    enter.push_key(portico_app::ui::key::RETURN, true, false);
     render(&mut app, &enter);
     let created = app
         .playlists()
@@ -1202,14 +1206,14 @@ fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
     render(&mut app, &press);
     assert!(render(&mut app, &release));
     let mut escape = Input::new(size, 1.0 / 60.0);
-    escape.push_key(portico_ui::key::ESCAPE, true, false);
+    escape.push_key(portico_app::ui::key::ESCAPE, true, false);
     render(&mut app, &escape);
     assert!(!render(&mut app, &idle));
     assert_eq!(app.playlists().len(), 0);
     render(&mut app, &press);
     assert!(render(&mut app, &release));
     let mut enter = Input::new(size, 1.0 / 60.0);
-    enter.push_key(portico_ui::key::RETURN, true, false);
+    enter.push_key(portico_app::ui::key::RETURN, true, false);
     assert!(render(&mut app, &enter));
     assert!(render(&mut app, &Input::new((268., size.1), 1.0 / 60.0)));
     assert_eq!(app.playlists().len(), 0);
@@ -1480,7 +1484,7 @@ fn empty_favorites_centers_browse_action_and_opens_songs() {
             assert!(
                 !nodes
                     .iter()
-                    .any(|n| n.role == portico_ui::A11yRole::TextField
+                    .any(|n| n.role == portico_app::ui::A11yRole::TextField
                         || n.name.as_deref() == Some(text(language, Key::Play)))
             );
             nodes
@@ -1570,7 +1574,7 @@ fn collection_toolbar_fits_narrow_and_wide_panels_without_duplicate_titles() {
                     assert!(find(Key::BrowseSongs).is_none());
                     let field = nodes
                         .iter()
-                        .find(|n| n.role == portico_ui::A11yRole::TextField)
+                        .find(|n| n.role == portico_app::ui::A11yRole::TextField)
                         .expect("search field")
                         .bounds;
                     if favorites && w >= 1120.0 && query.is_empty() {
@@ -1678,7 +1682,7 @@ fn library_scanning_indicator_does_not_leak_theme_fg() {
     });
 }
 
-fn dark_theme() -> portico_ui::Theme {
+fn dark_theme() -> portico_app::ui::Theme {
     use crate::ui_widgets::{Appearance, Palette};
     Palette::new(Appearance::Dark, wavora_visuals::DEFAULT_STAGE_ACCENT).theme()
 }
@@ -3090,7 +3094,7 @@ fn lyrics_curtain_suppresses_frame_scrollbar_theme_and_restores_when_closed() {
     let album_gallery = RefCell::new(ArtworkGallery::default());
     let mut search_buf = WindowUi::new("");
     let mut playlist_buf = PlaylistDialog::default();
-    let input = portico_ui::Input::new((1280.0, 800.0), 1.0 / 60.0);
+    let input = portico_app::ui::Input::new((1280.0, 800.0), 1.0 / 60.0);
 
     // Closed: standard slim auto-hiding scrollbar theme is active.
     let mut closed_theme = None;
@@ -3101,7 +3105,7 @@ fn lyrics_curtain_suppresses_frame_scrollbar_theme_and_restores_when_closed() {
             &app_icons,
             1280.0,
             800.0,
-            portico_window::WindowState::default(),
+            portico_app::window::WindowState::default(),
             Galleries {
                 current: None,
                 playlists: &playlist_gallery,
@@ -3129,7 +3133,7 @@ fn lyrics_curtain_suppresses_frame_scrollbar_theme_and_restores_when_closed() {
             &app_icons,
             1280.0,
             800.0,
-            portico_window::WindowState::default(),
+            portico_app::window::WindowState::default(),
             Galleries {
                 current: None,
                 playlists: &playlist_gallery,
@@ -3240,8 +3244,8 @@ fn lyrics_stream_scrolls_optics_viewport_on_seek_and_supports_direct_pointer_dra
     let (w, h) = (1280.0_f32, 800.0_f32);
 
     // Frame 1 at t=0: scroll starts at 0.
-    let mut run_frame = |app: &mut App| -> (Option<f32>, portico_ui::CursorHint) {
-        let input = portico_ui::Input::new((w, h), 1.0 / 60.0);
+    let mut run_frame = |app: &mut App| -> (Option<f32>, portico_app::ui::CursorHint) {
+        let input = portico_app::ui::Input::new((w, h), 1.0 / 60.0);
         ui.frame(&input, |frame| {
             lyrics::lyrics(app, frame, &app_icons, w, h, Language::English, None, spec);
         });
@@ -3277,7 +3281,7 @@ fn lyrics_stream_scrolls_optics_viewport_on_seek_and_supports_direct_pointer_dra
     // At rest over lyrics -> normal default cursor (never clickable hand).
     app.set_pointer_state((820.0, 400.0), false, false, false);
     let (_, cursor_idle) = run_frame(&mut app);
-    assert_eq!(cursor_idle, portico_ui::CursorHint::Default);
+    assert_eq!(cursor_idle, portico_app::ui::CursorHint::Default);
 
     // Pressing inside lyrics column -> starts drag and switches cursor to Grabbing (closed fist).
     app.set_pointer_state((820.0, 400.0), true, true, false);
@@ -3286,11 +3290,11 @@ fn lyrics_stream_scrolls_optics_viewport_on_seek_and_supports_direct_pointer_dra
         app.lyrics_drag_active(),
         "pressing inside lyrics column must start drag"
     );
-    assert_eq!(cursor_press, portico_ui::CursorHint::Grabbing);
+    assert_eq!(cursor_press, portico_app::ui::CursorHint::Grabbing);
 
     app.set_pointer_state((820.0, 220.0), true, false, false);
     let (_, cursor_drag) = run_frame(&mut app);
-    assert_eq!(cursor_drag, portico_ui::CursorHint::Grabbing);
+    assert_eq!(cursor_drag, portico_app::ui::CursorHint::Grabbing);
     assert!(
         (app.lyrics_scroll_current - (before_drag + 180.0)).abs() < 2.0,
         "dragging upward by 180px must scroll forward by +180px (before={before_drag}, now={})",
@@ -3301,7 +3305,7 @@ fn lyrics_stream_scrolls_optics_viewport_on_seek_and_supports_direct_pointer_dra
     app.set_pointer_state((820.0, 220.0), false, false, true);
     let (_, cursor_release) = run_frame(&mut app);
     assert!(!app.lyrics_drag_active());
-    assert_eq!(cursor_release, portico_ui::CursorHint::Default);
+    assert_eq!(cursor_release, portico_app::ui::CursorHint::Default);
     assert!(
         app.position_ms > before_pos,
         "releasing upward drag must seek to a later cue (before={before_pos}, after={})",
@@ -3418,8 +3422,8 @@ fn lyrics_curtain_geometry_and_elevation_choreography() {
     assert!(!open.mid_flight);
 
     let p = Palette::new(Appearance::Dark, [88, 166, 255]);
-    assert_eq!(p.elevation_curtain(0.0), portico_ui::Shadow::NONE);
-    assert_eq!(p.elevation_curtain(1.0), portico_ui::Shadow::NONE);
+    assert_eq!(p.elevation_curtain(0.0), portico_app::ui::Shadow::NONE);
+    assert_eq!(p.elevation_curtain(1.0), portico_app::ui::Shadow::NONE);
     let lift = p.elevation_curtain(0.5);
     assert!(lift.offset_y < 0.0 && lift.blur > 0.0 && lift.color.a() > 0);
     assert_eq!(p.curtain_scrim(0.0).a(), 0);
@@ -3465,7 +3469,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
             &app_icons,
             w,
             h,
-            portico_window::WindowState::default(),
+            portico_app::window::WindowState::default(),
             galleries,
             None,
             &mut search_buf,
@@ -3493,7 +3497,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
             &app_icons,
             w,
             h,
-            portico_window::WindowState::default(),
+            portico_app::window::WindowState::default(),
             galleries,
             None,
             &mut search_buf,
@@ -3513,7 +3517,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
             &app_icons,
             w,
             h,
-            portico_window::WindowState::default(),
+            portico_app::window::WindowState::default(),
             galleries,
             None,
             &mut search_buf,
@@ -3539,7 +3543,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
             &app_icons,
             w,
             h,
-            portico_window::WindowState::default(),
+            portico_app::window::WindowState::default(),
             galleries,
             None,
             &mut search_buf,
@@ -3560,7 +3564,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
             &app_icons,
             w,
             h,
-            portico_window::WindowState::default(),
+            portico_app::window::WindowState::default(),
             galleries,
             None,
             &mut search_buf,
@@ -3576,7 +3580,7 @@ fn full_build_lyrics_curtain_has_zero_layout_overflow_closed_mid_flight_and_open
 
 #[test]
 fn mid_flight_lyrics_curtain_occludes_itself_dismisses_above_and_moves_chrome_unclamped() {
-    use portico_ui::MouseButton;
+    use portico_app::ui::MouseButton;
     use wavora_app::{AppConfig, PersistenceStore};
 
     let sandbox = tempfile::tempdir().expect("create sandbox dir");
@@ -3629,7 +3633,7 @@ fn mid_flight_lyrics_curtain_occludes_itself_dismisses_above_and_moves_chrome_un
                 &app_icons,
                 w,
                 h,
-                portico_window::WindowState::default(),
+                portico_app::window::WindowState::default(),
                 galleries,
                 None,
                 &mut search_buf,
@@ -4038,9 +4042,9 @@ fn sfx_settings_renders_cleanly_across_column_breakpoint() {
                     .unwrap_or_else(|| panic!("missing {key:?} at {w}"))
                     .bounds
             };
-            let preamp = bounds(portico_ui::A11yRole::Slider, Key::Preamp);
-            let stereo = bounds(portico_ui::A11yRole::Slider, Key::StereoWidth);
-            let limiter = bounds(portico_ui::A11yRole::Checkbox, Key::SoftLimiter);
+            let preamp = bounds(portico_app::ui::A11yRole::Slider, Key::Preamp);
+            let stereo = bounds(portico_app::ui::A11yRole::Slider, Key::StereoWidth);
+            let limiter = bounds(portico_app::ui::A11yRole::Checkbox, Key::SoftLimiter);
             assert!(preamp.w <= control::FADER_MAX + 1.0);
             assert!((preamp.w - stereo.w).abs() < 1.0);
             if width < pair {
@@ -4057,8 +4061,8 @@ fn sfx_settings_renders_cleanly_across_column_breakpoint() {
             } else {
                 assert!(stereo.x + stereo.w < limiter.x, "{width}: {limiter:?}");
             }
-            let speed = bounds(portico_ui::A11yRole::Label, Key::PlaybackSpeed);
-            let mode = bounds(portico_ui::A11yRole::Label, Key::TimeStretchMode);
+            let speed = bounds(portico_app::ui::A11yRole::Label, Key::PlaybackSpeed);
+            let mode = bounds(portico_app::ui::A11yRole::Label, Key::TimeStretchMode);
             assert!(limiter.w <= control::LIMITER_WIDTH + 1.0);
             assert!(speed.w <= control::SPEED_MAX + 1.0);
             assert!(mode.w <= control::MODE_MAX + 1.0);
@@ -4079,7 +4083,7 @@ fn sfx_settings_renders_cleanly_across_column_breakpoint() {
 
 #[test]
 fn sfx_settings_readouts_switch_and_choices_update_their_own_parameters() {
-    use portico_ui::A11yRole::{Button, Checkbox};
+    use portico_app::ui::A11yRole::{Button, Checkbox};
     let (_sandbox, mut app) = sfx_test_app();
     let mut ui = Ui::headless().expect("create headless ui");
     let app_icons = Icons::register(&mut ui);
@@ -4521,7 +4525,7 @@ fn fullbleed_floating_lyrics_allows_top_edge_drag_while_excluding_floating_butto
     let geom = lyrics::StageFloatingChromeGeometry::resolve(w, h, 0.0, spec, false);
 
     let mut run_frame = |app: &mut App| {
-        let input = portico_ui::Input::new((w, h), 1.0 / 60.0);
+        let input = portico_app::ui::Input::new((w, h), 1.0 / 60.0);
         ui.frame(&input, |frame| {
             lyrics::lyrics(app, frame, &app_icons, w, h, Language::English, None, spec);
         });
@@ -4626,7 +4630,7 @@ fn hidden_lyrics_overlay_suppresses_scroll_stream_and_keeps_dock() {
 
     // Pressing anywhere on the stage center must NOT start a lyrics drag.
     app.set_pointer_state((w * 0.5, h * 0.5), true, true, false);
-    let input = portico_ui::Input::new((w, h), 1.0 / 60.0);
+    let input = portico_app::ui::Input::new((w, h), 1.0 / 60.0);
     ui.frame(&input, |frame| {
         lyrics::lyrics(
             &mut app,
@@ -4705,12 +4709,12 @@ fn slider_does_not_hijack_ancestor_scroll() {
 
     // Use actual hit boxes so layout changes cannot turn this into a test
     // that only scrolls empty space between controls.
-    let slider_center = |snap: &portico_ui::Snapshot, name: &str| {
+    let slider_center = |snap: &portico_app::ui::Snapshot, name: &str| {
         let rect = snap
             .accessibility_nodes()
             .into_iter()
             .find(|node| {
-                node.role == portico_ui::A11yRole::Slider && node.name.as_deref() == Some(name)
+                node.role == portico_app::ui::A11yRole::Slider && node.name.as_deref() == Some(name)
             })
             .unwrap_or_else(|| panic!("missing slider {name}"))
             .bounds;
@@ -4939,8 +4943,8 @@ fn settings_reset_controls_render_cleanly_across_languages_and_viewports() {
 
 #[test]
 fn window_controls_clear_navigation_queue_and_lyrics_at_each_breakpoint() {
-    let client = portico_window::WindowState {
-        decoration: portico_window::DecorationMode::Client,
+    let client = portico_app::window::WindowState {
+        decoration: portico_app::window::DecorationMode::Client,
         can_minimize: true,
         can_maximize: true,
         ..Default::default()
@@ -4978,7 +4982,7 @@ fn window_controls_clear_navigation_queue_and_lyrics_at_each_breakpoint() {
 
 #[test]
 fn lyrics_curtain_covers_window_controls_and_owns_their_input() {
-    use portico_window::{DecorationMode, WindowState};
+    use portico_app::window::{DecorationMode, WindowState};
     let root = tempfile::tempdir().unwrap();
     let mut app = App::new(
         AppConfig::default(),
@@ -5233,7 +5237,7 @@ fn typography_expanded_picker_fits_both_locales_at_maximum_scale() {
 #[test]
 #[allow(unsafe_code)]
 fn lyrics_curtain_keeps_gpu_pixels_and_rounded_corners_during_repeated_slides() {
-    use optics_gfx::{Canvas, CanvasPassOptions, Device, Surface};
+    use portico_app::gfx::{Canvas, CanvasPassOptions, Device, Surface};
     let device = match Device::new(true, &[], &[], 0) {
         Ok(device) => device,
         Err(err) => {

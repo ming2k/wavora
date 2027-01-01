@@ -99,7 +99,7 @@ struct PreviewLayoutKey {
     generation: u64,
     context: usize,
     width_bits: u32,
-    family: portico_ui::FontFamily,
+    family: portico_app::ui::FontFamily,
     interface_percent: u16,
     display_scale_bits: u32,
     is_plain: bool,
@@ -994,8 +994,8 @@ fn render_virtual_preview(
     scroll_pad: Insets,
     max_scroll_height: f32,
     key: PreviewLayoutKey,
-    lyrics_family: portico_ui::FontFamily,
-    interface_family: portico_ui::FontFamily,
+    lyrics_family: portico_app::ui::FontFamily,
+    interface_family: portico_app::ui::FontFamily,
     measure: impl FnOnce(&Frame) -> (Vec<f32>, Vec<Range<usize>>),
     has_row: impl Fn(&PreviewLayout, usize) -> bool,
     mut render_row: impl FnMut(&mut Frame, &PreviewLayout, usize),
@@ -1044,7 +1044,7 @@ fn render_virtual_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use portico_ui::{Input, MouseButton, Ui};
+    use portico_app::ui::{Input, MouseButton, Ui};
     use std::path::PathBuf;
     use wavora_domain::{LyricText, LyricTrack, LyricsMetadata, TrackId};
 

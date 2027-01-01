@@ -1,5 +1,9 @@
 # Development Setup
 
+For Windows, follow the [Windows build guide](../../how-to/build-windows.md)
+and [Windows CI instructions](../../../platforms/windows/ci.md).
+The steps below target Linux.
+
 ## Build from a clean checkout
 
 Use Rust 1.92 or newer, GCC 15 or Clang 19 with C23 `#embed`, Meson 1.8+,
@@ -7,13 +11,14 @@ Ninja, pkg-config, Python 3.11+ and libclang. For Optics, choose the verified so
 archive or install `slangc` to compile from Git. Install development packages for
 Vulkan, Wayland, XKB, libopus, GStreamer, PipeWire, systemd and the font stack.
 The [CI workflow](../../../.github/workflows/ci.yml) lists Ubuntu packages.
-Install cargo-nextest for unit and integration tests. To reproduce the CI
-build without Slang, follow the [archive setup](../../how-to/build-and-run.md#build-wavora).
+Install cargo-nextest for unit and integration tests. See the
+[Linux build guide](../../how-to/build-and-run.md#build-wavora) to reproduce the CI build.
 
 ```bash
-cargo check -p wavora --locked
-cargo run --locked -- --help
-cargo run --locked -- ~/Music
+config=$(scripts/build-release.py --prepare-only)
+cargo --config "$config" check -p wavora --frozen
+cargo --config "$config" run --frozen -- --help
+cargo --config "$config" run --frozen -- ~/Music
 ```
 
 The GUI needs a Wayland session, Vulkan 1.3 and GStreamer 1.20+ with an
@@ -22,11 +27,17 @@ catalog. See the [CLI reference](../../reference/cli.md).
 
 ## Portico and Optics sources and linking
 
-CI runs `scripts/fetch-optics.py` once and configures Cargo source replacement.
-The frozen build reads all three Optics packages and the native Meson project
-from the same verified archive. Cargo fetches the eight Portico packages
-from the Git release pinned in the lockfile. The script requires the Cargo checksums
-shipped with each Optics crate. GitHub's automatic snapshots lack bundled shaders.
+CI runs `scripts/build-release.py --prepare-only`, repeats it offline and
+uses the generated Cargo configuration for all jobs in that checkout.
+Portico 0.0.6 pins Optics 0.0.142 in its graphics workspace. Wavora uses
+the same Optics Git revision for the Rust bindings and native Meson build.
+The lockfile records three Optics packages and eight Portico packages.
+The release script builds one static SDK for all Portico bindings with
+audio and gamepad support disabled. It verifies the matching Optics
+source archive with precompiled shaders and Cargo checksums, so the
+Linux build needs no local Slang installation. GitHub's automatic source
+snapshots lack those shaders. Keep `scripts/fetch-optics.py` in sync with
+Optics' `tools/prepare-source.py` (MIT) when the archive format changes.
 The system Vulkan loader, Wayland and GStreamer remain runtime
 dependencies. A separate system installation of Optics is unnecessary.
 
@@ -55,10 +66,11 @@ checkout and the committed lockfile.
 scripts/check-packaging-sync.sh
 scripts/check-nfr-sync.sh
 cargo fmt --all --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo nextest run --workspace --locked --profile ci --all-targets
-cargo test --doc --workspace --locked
-cargo build --workspace --release --locked
+config=$(scripts/build-release.py --prepare-only)
+cargo --config "$config" clippy --frozen --workspace --all-targets -- -D warnings
+cargo nextest run --config "$config" --workspace --frozen --profile ci --all-targets
+cargo --config "$config" test --doc --workspace --frozen
+scripts/build-release.py --offline
 scripts/package-release.sh
 ```
 
@@ -71,9 +83,11 @@ the packaged executable with `--version` and `--help`. It creates and reads
 a playlist in an isolated catalog. The archive and checksum go to
 `$CARGO_TARGET_DIR/stage/` (default `target/stage/`) or `WAVORA_STAGE_DIR`
 when set. Pass a release tag to check it against the binary version.
-The release job requires both `wavora-<tag>-x86_64-linux.tar.xz` and
-`wavora-<tag>-aarch64-linux.tar.xz` and their matching SHA-256 files.
-It checks both archives and rejects extra files before publishing.
+The [Release workflow](workflow.md#release-workflow) combines both Linux
+archives and their individual checksums with the Windows installer and
+portable ZIP from the same commit. It verifies all four packages, including
+the Windows installation check, before publication. Use a manual dry run
+to rehearse the whole process without publishing.
 
 On a Wayland desktop, verify playback, seek, pause, timed lyrics, fullscreen
 transitions and GPU effects. Set `WAVORA_VFX_DIR` to a pack collection

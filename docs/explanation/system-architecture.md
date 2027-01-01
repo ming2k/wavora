@@ -14,8 +14,19 @@ For exact crate responsibilities and dependency edges, see the
 The interface runs on the Portico host thread. It owns headless `App` state
 (`wavora-app`), builds the `portico-ui` tree (`wavora-ui`), and dispatches
 commands to dedicated workers. The GUI owns the optional
-[MPRIS session](../adr/0019-mpris.md). Its bus worker reads snapshots and
-forwards commands to the host thread. Headless commands never register a player.
+`wavora-platform` desktop session. Linux uses [MPRIS](../adr/0019-mpris.md)
+and Windows uses [SMTC](../../platforms/windows/validation.md). Both adapters
+publish transport snapshots and forward commands to the host thread.
+Headless commands never register a player. The Windows session attaches
+to Wavora's active window after a track is selected. The UI thread rejects
+seek requests for a superseded selection.
+
+[Platform packaging](../../platforms/README.md) belongs to Wavora. Portico
+owns window events, native frame behavior and DPI handling. Optics owns
+graphics devices and shader dispatch. See the
+[Windows build guide](../how-to/build-windows.md) for differences between
+the release pins and development SDKs. The [desktop integration
+proposal](../adr/0024-desktop-platform-integration.md) records the trade-offs.
 
 An ordered worker writes history and loads local lyrics. The app resolves history against current track metadata and ignores
 lyrics for superseded requests. `App::tick` batches scan observations by
@@ -43,7 +54,10 @@ decoders or filesystem walks, the audio worker does not touch UI or
 
 The scanner, player and preroll worker share a Symphonia decoder. It uses
 libopus for mono and stereo Ogg Opus and produces interleaved floating-point
-PCM. GStreamer handles output and requires no codec plugins for these files. Decoded PCM passes through the selectable time-stretcher
+PCM. GStreamer handles output and requires no codec plugins for these files.
+Windows prefers shared WASAPI and reports output device failures. The
+[device checks](../../platforms/windows/validation.md) cover endpoint changes.
+Decoded PCM passes through the selectable time-stretcher
 (`wavora-media::stretcher`: Music phase vocoder, Speech WSOLA, or Tape
 varispeed; zero-copy passthrough at `1.0×`) and real-time DSP effects chain
 (`wavora-media::dsp`: 15-band equalizer, stereo width, and soft-knee limiter),
@@ -85,7 +99,7 @@ visible and repairable.
 
 The scanner hashes the original encoded artwork bytes with BLAKE3 before
 decoding. It stores 384 px square JPEG thumbnails in a regenerable cache under
-`$XDG_CACHE_HOME/wavora/artwork/<ab>/<hash>.jpg`, while the SQLite catalog
+`artwork/<ab>/<hash>.jpg`, while the SQLite catalog
 records only the `tracks.artwork_hash` reference
 ([ADR-0008](../adr/0008-xdg-music-discovery-and-cas-artwork-cache.md)). The UI
 artwork worker reads cached thumbnails directly from disk without re-opening
@@ -122,10 +136,10 @@ Two storage backends (plus a regenerable cache) serve distinct lifetimes:
 
 - **SQLite WAL (`library.sqlite3`)**: Durable catalog, track identities,
   playlists, favorites, and playback history.
-- **CAS artwork cache (`$XDG_CACHE_HOME/wavora/artwork/`)**: Regenerable
+- **CAS artwork cache (`artwork/`)**: Regenerable
   384 px content-addressed JPEG cover thumbnails keyed by BLAKE3 hash.
 - **Atomic JSON (`config.json`)**: User preferences written via temp-file +
-  `fsync` + rename with `0600` permissions and automatic corruption recovery.
+  `fsync` + rename with automatic corruption recovery and `0600` permissions on Unix.
 
 See the [Configuration Reference](../reference/configuration.md) for paths,
 defaults and recovery behavior.

@@ -1,4 +1,5 @@
 /target/
+/.wavora-sdk/
 *.log
 *.bin
 .idea/
@@ -7,3 +8,5 @@
 # Local Cargo config (machine-specific paths, see .cargo/config.toml.example)
 /.cargo/config.toml
 
+
+/dist/

@@ -3,9 +3,9 @@
 use super::kit::{self, PlaybackMark};
 use super::style::palette;
 use crate::ui_widgets::tokens::{collection, radius, space, track_table, type_scale};
-use portico_ui::patterns::{MenuItem, PopupMenu};
-use portico_ui::sys;
-use portico_ui::{Frame, Rect, Theme};
+use portico_app::ui::patterns::{MenuItem, PopupMenu};
+use portico_app::ui::sys;
+use portico_app::ui::{Frame, Rect, Theme};
 
 /// Stable id of the track row context menu.
 pub(crate) const TRACK_MENU_ID: &str = "track-row-menu";

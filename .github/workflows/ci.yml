@@ -6,6 +6,11 @@ on:
   workflow_call:
     inputs:
       source_ref:
+        description: Exact commit selected by Release
+        type: string
+        required: true
+      tag:
+        description: Version tag checked against the packaged binary
         type: string
         required: true
   pull_request:
@@ -15,8 +20,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: linux-${{ inputs.source_ref && github.run_id || github.ref }}
+  cancel-in-progress: ${{ !inputs.source_ref }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -38,8 +43,12 @@ jobs:
       - name: NFR reference constants match code
         run: bash scripts/check-nfr-sync.sh
 
+      - name: Check release assembly and rejection of invalid packages
+        run: bash scripts/tests/assemble-release.sh
+
       - name: Generated icons match the shipped SVGs
         run: |
+          python3 platforms/windows/scripts/icon.py --check
           python3 tools/icons/generate.py "$RUNNER_TEMP/icons"
           diff -r assets/icons/outline "$RUNNER_TEMP/icons/outline"
           diff -r assets/icons/solid "$RUNNER_TEMP/icons/solid"
@@ -88,25 +97,20 @@ jobs:
       - name: Install Meson ≥ 1.8 (Portico needs the stable wayland module)
         run: sudo python3 -m pip install --break-system-packages 'meson>=1.8.0'
 
-      - name: Verify Optics release sources with bundled shaders
-        run: |
-          scripts/fetch-optics.py "$RUNNER_TEMP/optics"
-          ln -s "$RUNNER_TEMP/optics/source.toml" .cargo/config.toml
-
       - name: Cache Cargo dependencies and native build outputs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
+            .wavora-sdk
             target
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'scripts/build-release.py', 'scripts/fetch-optics.py') }}
 
-      - name: Fetch locked dependencies and verify the Optics source
+      - name: Prepare locked static SDKs and verify offline reuse
         run: |
-          cargo fetch --locked
-          cargo metadata --format-version=1 --frozen | jq -e --arg source "$RUNNER_TEMP/optics/crates/" '
-            [.packages[] | select(.name | startswith("optics-"))] |
-            length == 3 and all(.[]; .manifest_path | startswith($source))'
+          config=$(scripts/build-release.py --prepare-only)
+          test "$config" = "$(scripts/build-release.py --prepare-only --offline)"
+          ln -s "$config" .cargo/config.toml
 
       - name: cargo fmt
         run: cargo fmt --all --check
@@ -129,16 +133,24 @@ jobs:
       - name: Verify desktop controls on a private session bus
         run: |
           dbus-run-session -- env WAVORA_PRIVATE_BUS=1 cargo nextest run --frozen \
-            -p wavora-ui --lib --run-ignored only -E 'test(mpris::tests::private_bus)'
+            -p wavora-platform --lib --run-ignored only -E 'test(mpris::tests::private_bus)'
 
       - name: cargo build (release, frozen)
         run: cargo build --workspace --release --frozen
 
+      - name: Verify one archive per required native component
+        run: |
+          sdk=$(dirname "$(readlink -f .cargo/config.toml)")
+          printf '%s\n' liboptics_{gfx,text}.a libportico_{app,render,ui,window}.a > "$RUNNER_TEMP/expected"
+          find "$sdk" target/{debug,release}/build -type f -regextype posix-extended \
+            -regex '.*/lib(optics|portico)_.*\.(a|so(\..*)?)' -printf '%f\n' \
+            | LC_ALL=C sort | diff -u "$RUNNER_TEMP/expected" -
+
       - name: Check runtime dependencies and package the verified binary
         env:
           WAVORA_STAGE_DIR: ${{ runner.temp }}/wavora-stage
-          SOURCE_REF: ${{ inputs.source_ref }}
-        run: scripts/package-release.sh "${SOURCE_REF#refs/tags/}"
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: scripts/package-release.sh "$RELEASE_TAG"
 
       - name: Upload desktop archive and checksum
         if: inputs.source_ref != ''
@@ -147,4 +159,5 @@ jobs:
           name: wavora-linux-${{ matrix.arch }}
           path: ${{ runner.temp }}/wavora-stage/
           compression-level: 0
+          retention-days: 7
           if-no-files-found: error

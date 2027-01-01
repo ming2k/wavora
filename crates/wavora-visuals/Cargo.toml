@@ -29,3 +29,4 @@ workspace = true
 
 [build-dependencies]
 optics-build.workspace = true
+naga = { workspace = true, features = ["wgsl-in", "hlsl-out"] }

@@ -29,7 +29,8 @@ paths. A missing session bus must leave local playback usable.
 
 ## Decision Outcome
 
-The Linux GUI runner owns a single `mpris::Session`. Each process registers
+The Linux GUI runner owns one `wavora_platform::Session`, exported from
+the MPRIS adapter. Each process registers
 `org.mpris.MediaPlayer2.wavora.instance<PID>` on the session bus at
 `/org/mpris/MediaPlayer2`. The [root](https://specifications.freedesktop.org/mpris/latest/MediaPlayer2_Interface.html)
 and [Player](https://specifications.freedesktop.org/mpris/latest/Player_Interface.html)
@@ -115,12 +116,12 @@ broadcasts or extra render loop.
 
 ## Verification
 
-Unit tests in `wavora-ui/src/mpris/tests.rs` cover stale positions, bounds,
+Unit tests in [the MPRIS adapter](../../crates/wavora-platform/src/mpris/tests.rs) cover stale positions, bounds,
 silent navigation and cached artwork. CI runs the wire test separately on both architectures. To reproduce it locally, use
 `dbus-run-session`, `gdbus`, Bash and GNU timeout installed.
 
 ```sh
-dbus-run-session -- env WAVORA_PRIVATE_BUS=1 cargo nextest run -p wavora-ui --lib --run-ignored only -E 'test(mpris::tests::private_bus)'
+dbus-run-session -- env WAVORA_PRIVATE_BUS=1 cargo nextest run -p wavora-platform --lib --run-ignored only -E 'test(mpris::tests::private_bus)'
 ```
 
 The test creates a temporary catalog and two WAVs, uses the test audio sink,

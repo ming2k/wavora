@@ -32,7 +32,7 @@ pub(super) fn settings(
     artwork: Option<ArtworkTexture>,
     stage_host: Option<(
         &mut VisualRenderer,
-        Option<&optics_gfx::Device>,
+        Option<&portico_app::gfx::Device>,
         &SharedVisualState,
     )>,
 ) {
@@ -692,11 +692,14 @@ fn library_folders_card(
         folders::monitored_folder_rows(app, frame, app_icons, language);
     });
     if add_folder
-        && let Some(uri) = portico_window::pick_folder(Some(text(language, Key::AddMusicFolder)))
+        && let Some(uri) =
+            portico_app::window::pick_folder(Some(text(language, Key::AddMusicFolder)))
     {
         app.add_music_folder_by_uri(&uri);
     }
-    if add_files && let Ok(uris) = portico_window::pick_files(Some(text(language, Key::AddFile))) {
+    if add_files
+        && let Ok(uris) = portico_app::window::pick_files(Some(text(language, Key::AddFile)))
+    {
         for uri in uris {
             app.add_music_file_by_uri(&uri);
         }

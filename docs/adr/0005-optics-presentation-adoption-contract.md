@@ -54,10 +54,10 @@ Wavora builds on the pre-1.0 Portico and Optics graphics stack (`portico-app`,
 ## Decision Outcome
 
 1. **Paired SDK pins** (`tests/optics_pin.rs`)
-   - Since the split in Optics 0.0.138, the three Portico wrappers use
-     one release tag. `optics-gfx` and `optics-build` use the exact Git
+   - The UI consumes the window, UI and gfx re-exports of one pinned
+     `portico-app` release. `optics-gfx` and `optics-build` use the exact Git
      revision selected by Portico. This keeps GPU handles identical across
-     callbacks. All four wrappers request static linking.
+     callbacks. `portico-app` and `optics-gfx` request static linking.
    - The lockfile contains eight Portico and three Optics packages. Local
      patches replace each SDK as a unit. `optics_build::relay_rpaths` passes
      shared library paths to the executable and test binaries.

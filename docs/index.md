@@ -1,6 +1,6 @@
 # Wavora Documentation
 
-Wavora is a local-first music player for Linux, written in Rust on the
+Wavora is a local-first music player for Linux and Windows 11 x64, written in Rust on the
 [Portico](https://github.com/formastack/portico) and [Optics](https://github.com/formastack/optics) graphics stack, with durable
 library identities, embedded and sidecar lyrics, pitch-preserving playback speed
 control, and an audio-reactive visual stage. Start with the
@@ -21,8 +21,8 @@ control, and an audio-reactive visual stage. Start with the
 
 - First-time walkthrough: read
   [Getting Started with Wavora](tutorials/01-getting-started.md).
-- Installing a release tarball or building from source: read
-  [How to Build, Install, and Run Wavora](how-to/build-and-run.md).
+- [Install or build for Linux](how-to/build-and-run.md).
+- [Install, build or test Wavora on Windows 11](how-to/build-windows.md).
 - Organizing local music collections: read
   [How to Organize Music with Playlists](how-to/playlists.md).
 - New to the architecture: read
@@ -41,6 +41,6 @@ control, and an audio-reactive visual stage. Start with the
   [Non-Functional Reference](reference/nonfunctional.md).
 - Setting up a contributor checkout or developing alongside Optics: read
   [Development Setup](dev/guides/setup.md) and
-  [Local Optics Worktree](dev/guides/local-worktree.md).
+  [Local Portico and Optics Worktrees](dev/guides/local-worktree.md).
 - Looking for why a structural choice was made: scan the
   [ADR index](adr/index.md).

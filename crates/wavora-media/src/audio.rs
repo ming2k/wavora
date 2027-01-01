@@ -8,9 +8,11 @@ use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 use std::collections::VecDeque;
 
-#[cfg(not(any(test, feature = "test-audio")))]
+#[cfg(all(target_os = "linux", not(any(test, feature = "test-audio"))))]
 use std::io::BufReader;
-use std::path::{Path, PathBuf};
+#[cfg(any(test, unix))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -431,7 +433,7 @@ impl AudioController {
         let monitor_shutdown = Arc::new(AtomicBool::new(false));
         let monitor_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
         let wakeup: WakeupSlot = Arc::new(Mutex::new(None));
-        #[cfg(not(any(test, feature = "test-audio")))]
+        #[cfg(all(target_os = "linux", not(any(test, feature = "test-audio"))))]
         {
             spawn_pipewire_latency_monitor(
                 output_latency.clone(),
@@ -961,8 +963,9 @@ fn audio_worker(
                 && (!requested_state.is_active()
                     || (requested_state.is_playing()
                         && playback.as_ref().is_some_and(|p| {
-                            p.is_pipewire_sink
-                                || p.sink.factory().is_some_and(|f| f.name() == "pulsesink")
+                            p.sink
+                                .factory()
+                                .is_some_and(|f| shared_output(f.name().as_str()))
                         })))
         }));
 
@@ -1011,7 +1014,40 @@ fn audio_worker(
                             }
                         }
                     }
+                    gst::MessageView::ClockLost(_) if requested_state == PlaybackState::Playing => {
+                        // GStreamer only selects a replacement output clock when
+                        // crossing PAUSED -> PLAYING. Never resume a user pause.
+                        if let Err(error) = active.reselect_clock() {
+                            requested_state = PlaybackState::Stopped;
+                            let _ = active.set_state(gst::State::Null);
+                            emit_event(
+                                events,
+                                wakeup,
+                                AudioEvent::Error {
+                                    epoch: timeline_epoch,
+                                    error,
+                                },
+                            );
+                            break;
+                        }
+                    }
                     gst::MessageView::Error(error) => {
+                        let output_failed = error.src().is_some_and(|source| {
+                            source == active.sink.upcast_ref::<gst::Object>()
+                                || source.has_as_ancestor(&active.sink)
+                        });
+                        if cfg!(windows)
+                            && output_failed
+                            && error.error().is::<gst::ResourceError>()
+                            && requested_state == PlaybackState::Playing
+                            && active.reopen_output()
+                        {
+                            feedback.reset();
+                            position_monitor = PositionMonitor::default();
+                            stalled_since = None;
+                            last_diagnostics = None;
+                            break;
+                        }
                         requested_state = PlaybackState::Stopped;
                         // Halt the pipeline so audio cannot keep playing after
                         // the UI has shown the failure.
@@ -1025,7 +1061,11 @@ fn audio_worker(
                             wakeup,
                             AudioEvent::Error {
                                 epoch: timeline_epoch,
-                                error: AudioError::Pipeline(detail),
+                                error: if output_failed {
+                                    AudioError::Output(detail)
+                                } else {
+                                    AudioError::Pipeline(detail)
+                                },
                             },
                         );
                     }
@@ -1229,6 +1269,8 @@ struct Playback {
     /// value so the UI progress stays pinned at the pause point instead of
     /// snapping back to zero while the pipeline is parked.
     held_position_ms: u64,
+    /// Throttle device reopen attempts during endpoint removal.
+    last_reopen: Option<Instant>,
     /// Active flushing seek awaiting `GStreamer`'s `AsyncDone` preroll message.
     seek_in_flight: Option<PendingSeek>,
 }
@@ -1382,9 +1424,10 @@ impl Playback {
         let bus = pipeline
             .bus()
             .ok_or_else(|| AudioError::Pipeline("pipeline has no message bus".to_owned()))?;
-        pipeline
-            .set_state(gst::State::Playing)
-            .map_err(|error| AudioError::Output(error.to_string()))?;
+        if let Err(error) = pipeline.set_state(gst::State::Playing) {
+            let _ = pipeline.set_state(gst::State::Null);
+            return Err(AudioError::Output(error.to_string()));
+        }
         let sink_latency_ns = if is_pipewire_sink {
             Arc::clone(&output_latency.sink_latency_ns)
         } else {
@@ -1413,6 +1456,7 @@ impl Playback {
             pending_analysis: VecDeque::new(),
 
             held_position_ms: 0,
+            last_reopen: None,
             seek_in_flight: None,
         })
     }
@@ -1422,6 +1466,30 @@ impl Playback {
             .set_state(state)
             .map(|_| ())
             .map_err(|error| AudioError::Output(error.to_string()))
+    }
+
+    fn reselect_clock(&self) -> Result<(), AudioError> {
+        self.set_state(gst::State::Paused)?;
+        self.set_state(gst::State::Playing)
+    }
+
+    /// A lost Windows endpoint may have a new default device already.
+    /// Release the old endpoint and seek the same decoder back to the audible
+    /// position before playing. A failed attempt stops and reports the error.
+    fn reopen_output(&mut self) -> bool {
+        if self.held_position_ms == 0
+            || self.seek_in_flight.is_some()
+            || self
+                .last_reopen
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+        {
+            return false;
+        }
+        self.last_reopen = Some(Instant::now());
+        self.set_state(gst::State::Null).is_ok()
+            && self.set_state(gst::State::Paused).is_ok()
+            && self.seek(self.held_position_ms).is_ok()
+            && self.set_state(gst::State::Playing).is_ok()
     }
 
     fn seek(&mut self, milliseconds: u64) -> Result<(), AudioError> {
@@ -1531,7 +1599,7 @@ fn audible_stream_ns(raw_stream_ns: u64, sink_latency_ns: u64) -> u64 {
 /// sleeps at 0% CPU until an audio output route, stream link, device, codec,
 /// or latency changes (e.g. hot-switching between Speakers and Bluetooth while
 /// playing, paused, or idle), updating `output_latency` and waking the UI.
-#[cfg(not(any(test, feature = "test-audio")))]
+#[cfg(all(target_os = "linux", not(any(test, feature = "test-audio"))))]
 fn spawn_pipewire_latency_monitor(
     output_latency: SharedOutputLatency,
     shutdown: Arc<AtomicBool>,
@@ -1931,10 +1999,37 @@ fn pipewire_socket_reachable() -> bool {
     std::os::unix::net::UnixStream::connect(path).is_ok()
 }
 
-#[cfg(not(unix))]
-#[cfg_attr(any(test, feature = "test-audio"), allow(dead_code))]
-fn pipewire_socket_reachable() -> bool {
-    true
+/// Use explicit endpoint factories on Windows. An automatic sink can
+/// silently fall back to a fake device when no audio endpoint is available.
+#[cfg(any(windows, test))]
+pub(crate) const WINDOWS_AUDIO_SINKS: &[&str] = &["wasapi2sink", "wasapisink", "directsoundsink"];
+
+fn shared_output(factory: &str) -> bool {
+    matches!(
+        factory,
+        "pipewiresink" | "pulsesink" | "wasapi2sink" | "wasapisink"
+    )
+}
+
+#[cfg(not(any(test, feature = "test-audio")))]
+fn output_candidates() -> &'static [&'static str] {
+    #[cfg(windows)]
+    {
+        WINDOWS_AUDIO_SINKS
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // Construction alone does not prove that PipeWire accepts connections.
+        if pipewire_socket_reachable() {
+            &["pipewiresink", "pulsesink", "autoaudiosink", "alsasink"]
+        } else {
+            &["pulsesink", "autoaudiosink", "alsasink"]
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        &["autoaudiosink"]
+    }
 }
 
 fn build_audio_sink() -> Result<gst::Element, AudioError> {
@@ -1949,25 +2044,28 @@ fn build_audio_sink() -> Result<gst::Element, AudioError> {
     }
     #[cfg(not(any(test, feature = "test-audio")))]
     {
-        // `pipewiresink` succeeds element creation even when the PipeWire
-        // socket is absent (for example inside a Flatpak sandbox exposing only
-        // PulseAudio, or on a PulseAudio-only host with the plugin installed)
-        // and only fails later when transitioning to `PAUSED`. Skip it unless
-        // a live PipeWire socket is actually reachable.
-        let candidates: &[&str] = if pipewire_socket_reachable() {
-            &["pipewiresink", "pulsesink", "autoaudiosink", "alsasink"]
-        } else {
-            &["pulsesink", "autoaudiosink", "alsasink"]
-        };
+        let candidates = output_candidates();
         let sink = candidates
             .iter()
             .copied()
             .find_map(|factory| gst::ElementFactory::make(factory).build().ok())
             .ok_or_else(|| {
-                AudioError::Output(
-                    "no PipeWire, PulseAudio, automatic, or ALSA sink is installed".to_owned(),
-                )
+                AudioError::Output(format!(
+                    "no usable audio sink installed (tried {})",
+                    candidates.join(", ")
+                ))
             })?;
+        if sink
+            .factory()
+            .is_some_and(|f| matches!(f.name().as_str(), "wasapi2sink" | "wasapisink"))
+        {
+            // Both music and feedback must go through the Windows mixer.
+            // Keep the default endpoint dynamic and surface device failures.
+            sink.set_property("exclusive", false);
+            if sink.has_property("continue-on-error") {
+                sink.set_property("continue-on-error", false);
+            }
+        }
         // PulseAudio otherwise buffers 200 ms downstream of our gain element.
         if sink.factory().is_some_and(|f| f.name() == "pulsesink") {
             sink.set_property("buffer-time", 40_000_i64);
@@ -2156,6 +2254,50 @@ fn seek_decoder(state: &Mutex<DecodeState>, offset_ns: u64) -> bool {
 mod tests {
     use super::*;
     use crate::path_to_file_uri;
+
+    #[test]
+    fn windows_output_prefers_shared_wasapi_and_never_fakes_playback() {
+        assert_eq!(
+            WINDOWS_AUDIO_SINKS,
+            ["wasapi2sink", "wasapisink", "directsoundsink"]
+        );
+        assert!(shared_output("wasapi2sink"));
+        assert!(shared_output("wasapisink"));
+        assert!(!shared_output("autoaudiosink"));
+        assert!(!shared_output("alsasink"));
+    }
+
+    #[test]
+    fn reopening_an_output_preserves_the_playhead_and_limits_retries() {
+        gst::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reopen.wav");
+        write_test_wav_samples(&path, 32_000);
+        let mut playback = Playback::open(
+            &path_to_file_uri(&path),
+            0.0,
+            1.0,
+            TimeStretchMode::default(),
+            AudioEffects::default(),
+            Arc::new(AtomicBool::new(false)),
+            SharedOutputLatency::default(),
+        )
+        .unwrap();
+        assert!(
+            !playback.reopen_output(),
+            "do not retry missing outputs on startup"
+        );
+        playback.reselect_clock().unwrap();
+        playback.held_position_ms = 1_200;
+        assert!(playback.reopen_output());
+        assert_eq!(playback.held_position_ms, 1_200);
+        assert!(playback.seek_in_flight.is_some());
+        playback.seek_in_flight = None;
+        assert!(
+            !playback.reopen_output(),
+            "do not loop on an unplugged device"
+        );
+    }
 
     #[test]
     fn command_bursts_cannot_accelerate_position_reports_or_startup_timeout() {

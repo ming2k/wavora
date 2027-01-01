@@ -105,7 +105,7 @@ cards. Use the content width so opening the queue can also trigger
 this layout.
 
 Wavora owns its Wayland frame through `Config::client_side_decorations()`.
-Optics skips server decoration negotiation for this window. A preference
+Portico skips server decoration negotiation for this window. A preference
 alone would let Tessera's borderless policy take ownership and leave
 the window without controls. The applied `WindowState::needs_client_frame()`
 determines whether to draw them.
@@ -148,6 +148,20 @@ While the compositor reports `suspended`, continue processing playback,
 library and input events on host wakes. Defer artwork uploads, offscreen
 stage rendering and animation requests until the window resumes. Optics
 forces a full repaint on resume even when the window size stays the same.
+
+### Verify on Windows 11
+
+With Portico 0.0.6, Wavora publishes the visible drag areas and
+maximize button in logical pixels. Portico owns Win32 hit testing and
+native move, resize and maximize behavior. Wavora keeps keyboard activation
+and button painting. Withdraw the native button when lyrics cover it, and
+clear all caption targets while a playlist dialog covers the window.
+When maximized, the client fills the monitor work area. Restore returns to
+the previous normal rectangle. The window should show a single set
+of controls. In the [desktop check](../how-to/build-windows.md#open-the-player),
+verify hover over maximize with Snap Layouts enabled, drag across monitors
+at different scales, restore from maximized and test Alt+Space. Navigation
+and settings buttons should remain clickable throughout.
 
 ### Verify on Wayland
 

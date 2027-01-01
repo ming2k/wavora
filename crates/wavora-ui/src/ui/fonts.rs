@@ -1,6 +1,6 @@
 //! Context-local Optics font registrations, active-set reclamation, and
 //! ordered fallback chains (ADR-0018, ADR-0023).
-use portico_ui::{FontFaceDesc, FontFamily, Frame, TextBuf};
+use portico_app::ui::{FontFaceDesc, FontFamily, Frame, TextBuf};
 use std::{cell::Cell, collections::HashMap};
 use wavora_app::App;
 use wavora_fonts::{Catalog, Face, Resolved, Source, Typography};
@@ -222,7 +222,7 @@ impl WindowFonts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use portico_ui::{Input, Ui};
+    use portico_app::ui::{Input, Ui};
 
     #[test]
     fn typography_registration_is_context_local_and_reused() {

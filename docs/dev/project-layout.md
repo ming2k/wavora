@@ -9,6 +9,7 @@ is the minimal binary launcher.
 ```text
 src/
   main.rs                 binary entry point (-h/-V, delegates to cli or wavora_ui::run)
+  windows.rs              bundled GStreamer plugin and scanner discovery on Windows
   cli.rs                  headless `library` and `playlist` CLI dispatcher
   lib.rs                  re-exports for workspace integration tests
 crates/
@@ -19,7 +20,8 @@ crates/
   wavora-i18n             locale resolution and English / Simplified Chinese copy tables
   wavora-library          SQLite WAL catalog, epoch reconciliation, playlists, favorites, history, artwork_hash references
   wavora-media            file URIs, Symphonia/libopus decode, queue preroll, multi-mode stretcher (Music/Speech/Tape), real-time DSP (dsp.rs), GStreamer output, PipeWire/BlueZ5 latency tracking, scanner, notify watcher, Chromaprint, thumbnails, sidecar and embedded lyric selection
-  wavora-ui               Portico host loop (runner), MPRIS session, artwork worker and GPU texture caches, page views & product widgets (ui/, ui/kit.rs), theme & design tokens (ui_widgets/)
+  wavora-platform         desktop media sessions (Linux MPRIS and Windows SMTC), OS directory opening
+  wavora-ui               Portico host loop (runner), artwork worker and GPU texture caches, page views & product widgets (ui/, ui/kit.rs), theme & design tokens (ui_widgets/)
   wavora-visuals          unified GPU VFX pack runtime (vfx/), built-in Chroma Wave shader, optics-gfx renderer
 tests/
   optics_pin.rs           enforces SDK pin and 11-package Cargo.lock parity (ADR-0005)
@@ -28,14 +30,16 @@ assets/
   brand/                  Bounce brand mark SVGs (full and small-size variants)
   fonts/                  bundled UI/display font assets (`noto-sans-sc`, `cormorant-garamond`)
   icons/                  outline and solid SVG icons (+ tools/icons/generate.py)
+  screenshots/            shared screenshots referenced by Linux AppStream metadata
 examples/
   lyrics/                 CC0 audio and W3C TTML sidecar examples
-packaging/
-  com.hihusky.wavora.desktop
-  com.hihusky.wavora.metainfo.xml
-  com.hihusky.wavora.svg
-  icons/hicolor/          pre-rendered PNG app icons (16x16–512x512)
+platforms/
+  linux/                  launcher, AppStream metadata and raster application icons
+  windows/                Win32 resources, Inno Setup, native build, packaging and validation
 scripts/
+  assemble-release.sh     verifies the Linux and Windows packages and creates SHA256SUMS
+  build-release.py        prepares the pinned SDKs and builds the Linux player
+  install.sh              installs the Linux executable and sidecar assets
   check-nfr-sync.sh       two-way guard between code constants and docs/reference/nonfunctional.md
   check-packaging-sync.sh guard between SUPPORTED_AUDIO_MIME_TYPES and .desktop MimeType=
   package-release.sh      checks native dependencies and stages the verified Linux binary
@@ -47,9 +51,11 @@ scripts/
 | :--- | :--- |
 | `Cargo.toml` | Workspace members, shared dependencies (pinned Portico and Optics releases with `features = ["static"]`), `unsafe_code = "deny"`, pedantic Clippy lints |
 | `.config/nextest.toml` | Local (`15s` slow-timeout, 0 retries) and CI (`retries = 1`, `immediate-final`) test profiles |
-| `.cargo/optics-local.toml` | Opt-in local SDK `[patch]` and `OPTICS_DYNAMIC=1` template for `wavora-dev` |
+| `.cargo/optics-local.toml` | Opt-in local SDK `[patch]` and `OPTICS_DYNAMIC=1` template for `wavora-local` |
 | `.githooks/pre-commit` | Runs sync guards and protects `Cargo.lock` when local SDK patches are active |
 | `.github/workflows/ci.yml` | `sync-guards` (compile-free) and `verify` (`fmt`, `clippy`, `nextest`, doc tests, release build, ELF checks and packaged CLI smoke test) |
+| `.github/workflows/windows.yml` | Windows GNU build with pinned SDKs, installer packaging and validation when requested or called by Release |
+| `.github/workflows/release.yml` | [Release workflow](guides/workflow.md#release-workflow) for one commit, four packages and a shared SHA-256 manifest |
 
 ## Ownership Rules
 
@@ -58,6 +64,9 @@ scripts/
   backend dependencies.
 - **Headless boundary**: `wavora-app` owns all application state machines and
   never depends on `portico-app`, `portico-ui`, or `portico-window`.
+- **Desktop integration** lives in `wavora-platform`. Packaging and test
+  assets live under [platforms/](../../platforms/README.md). VM orchestration
+  stays outside the player repository.
 - **Presentation boundary**: `wavora-ui` composes `portico-ui` widgets and
   translates UI interactions into `wavora-app` actions. Reusable widget
   mechanics stay in Portico; product styling and tokens live in

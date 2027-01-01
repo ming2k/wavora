@@ -8,6 +8,7 @@ members = [
     "crates/wavora-i18n",
     "crates/wavora-library",
     "crates/wavora-media",
+    "crates/wavora-platform",
     "crates/wavora-ui",
     "crates/wavora-visuals",
 ]
@@ -21,7 +22,7 @@ license = "MIT"
 repository = "https://github.com/ming2k/wavora"
 
 [workspace.metadata.optics]
-sha256 = "94791cea161b99da5e0be5812c128430ba4fe05b26271b78649773e926c537f8"
+sha256 = "3102ad36c433d1d4af63f0c9e606f2e16bbc2e2dc7db481b42bfa847949ba896"
 
 [workspace.dependencies]
 crossbeam-channel = "0.5.15"
@@ -33,11 +34,9 @@ toml = "1.2"
 zip = { version = "4.0", default-features = false, features = ["deflate"] }
 # Match Portico's exact Optics revision so Cargo shares the gfx types and ABI.
 # Local development overrides both SDKs via .cargo/optics-local.toml.
-optics-build = { git = "https://github.com/formastack/optics", rev = "7b04eccfd24c6653fde3ec659c4a5e57b69dbe9c", version = "=0.0.138" }
-portico-app = { git = "https://github.com/formastack/portico", tag = "v0.0.1", features = ["static"] }
-optics-gfx = { git = "https://github.com/formastack/optics", rev = "7b04eccfd24c6653fde3ec659c4a5e57b69dbe9c", version = "=0.0.138", features = ["static"] }
-portico-ui = { git = "https://github.com/formastack/portico", tag = "v0.0.1", features = ["static"] }
-portico-window = { git = "https://github.com/formastack/portico", tag = "v0.0.1", features = ["static"] }
+optics-build = { git = "https://github.com/formastack/optics", rev = "4f2099d7f506d001dafac4f19b07c25862a8614d", version = ">=0.0.142, <0.1" }
+portico-app = { git = "https://github.com/formastack/portico", tag = "v0.0.6", features = ["static"] }
+optics-gfx = { git = "https://github.com/formastack/optics", rev = "4f2099d7f506d001dafac4f19b07c25862a8614d", version = ">=0.0.142, <0.1", features = ["static"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 roxmltree = "0.21"
 svgtypes = "0.16"
@@ -59,6 +58,7 @@ wavora-fonts = { path = "crates/wavora-fonts" }
 wavora-i18n = { path = "crates/wavora-i18n" }
 wavora-library = { path = "crates/wavora-library" }
 wavora-media = { path = "crates/wavora-media" }
+wavora-platform = { path = "crates/wavora-platform" }
 wavora-ui = { path = "crates/wavora-ui" }
 wavora-visuals = { path = "crates/wavora-visuals" }
 
@@ -77,9 +77,6 @@ serde_json.workspace = true
 wavora-library.workspace = true
 wavora-media.workspace = true
 wavora-domain.workspace = true
-# Direct dependency required so `build.rs` receives `DEP_PORTICO_APP_RS_RPATHS`
-# (Cargo only exposes `DEP_<LINKS>_*` to direct dependents).
-portico-app.workspace = true
 wavora-app.workspace = true
 wavora-ui.workspace = true
 

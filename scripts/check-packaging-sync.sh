@@ -3,7 +3,7 @@
 # - the desktop file's MimeType= registration must be an exact, deduplicated
 #   match of wavora-media's SUPPORTED_AUDIO_MIME_TYPES;
 # - the AppStream metainfo must describe the current workspace version and its
-#   screenshot URLs must point at files present in packaging/screenshots/.
+#   screenshot URLs must point at files present in assets/screenshots/.
 #
 # The Rust constant is the single source of truth for MIME types. This script
 # extracts the declared list from the .desktop file and compares it against the
@@ -14,8 +14,8 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-desktop_file="$repo_root/packaging/com.hihusky.wavora.desktop"
-metainfo_file="$repo_root/packaging/com.hihusky.wavora.metainfo.xml"
+desktop_file="$repo_root/platforms/linux/com.hihusky.wavora.desktop"
+metainfo_file="$repo_root/platforms/linux/com.hihusky.wavora.metainfo.xml"
 constant_file="$repo_root/crates/wavora-media/src/library.rs"
 manifest_file="$repo_root/Cargo.toml"
 
@@ -28,8 +28,8 @@ fail() {
 
 fail_meta() {
     echo "packaging sync: $*" >&2
-    echo "Fix: update packaging/com.hihusky.wavora.metainfo.xml and" >&2
-    echo "packaging/screenshots/ together." >&2
+    echo "Fix: update platforms/linux/com.hihusky.wavora.metainfo.xml and" >&2
+    echo "assets/screenshots/ together." >&2
     exit 1
 }
 
@@ -84,11 +84,11 @@ if versions[:1] != [version] or versions.count(version) != 1:
 images = root.findall("screenshots/screenshot/image")
 if not images:
     sys.exit("packaging sync: metainfo declares no screenshots")
-directory = Path(metainfo).parent / "screenshots"
+directory = Path(manifest).parent / "assets/screenshots"
 for image in images:
     url = (image.text or "").strip()
     name = url.rsplit("/", 1)[-1]
-    if not any(url == f"https://raw.githubusercontent.com/ming2k/wavora/{ref}/packaging/screenshots/{name}"
+    if not any(url == f"https://raw.githubusercontent.com/ming2k/wavora/{ref}/assets/screenshots/{name}"
                for ref in ("main", f"v{version}")) or not (directory / name).is_file():
         sys.exit(f"packaging sync: invalid or missing screenshot {url!r}")
 

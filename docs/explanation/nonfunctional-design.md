@@ -56,14 +56,15 @@ writes. A power loss can discard recent commits. Wavora checks
 versions. Optional v2 metadata can live in additional tables when existing
 readers can ignore them, as described in [ADR-0012](../adr/0012-playlist-automation.md).
 
-## Why zero network is a requirement, not a preference
+## Offline playback and desktop integration
 
-Local-first is Wavora's core promise. A single HTTP client anywhere in the
-dependency tree converts "local-first" into "local until update". The
-requirement is therefore checked structurally: no network crate appears in
-`cargo tree --workspace`, and the check is cheap enough to re-run anytime.
-Privacy follows for free: no telemetry, no crash reports, nothing leaves
-the machine. All state lives under XDG directories.
+Wavora keeps its catalog and preferences in [per-user directories](../reference/configuration.md#file-locations)
+and requires no network service for playback. The player has no telemetry
+or crash reporting client. Desktop media controls expose information about
+the selected track to the local session. Linux MPRIS also publishes
+[plain-text lyrics](../reference/lyrics-format.md#desktop-lyrics-over-mpris).
+Fetching build dependencies and accessing a user-selected network share
+can still require a network connection.
 
 ## Native boundaries
 

@@ -22,9 +22,10 @@ wavora (binary)
        │                       ├─> wavora-fonts
        │                       ├─> wavora-audio-analysis
        │                       └─> optics-gfx
+       ├─> wavora-platform ──> wavora-app, wavora-domain, wavora-media
        ├─> wavora-domain, wavora-fonts, wavora-i18n, wavora-library, wavora-media
        ├─> wavora-visuals
-       └─> Portico host / UI and Optics gfx (`portico-app`, `portico-window`, `portico-ui`, `optics-gfx`)
+       └─> portico-app (re-exports window, UI and graphics bindings)
 ```
 
 Dependencies point from the binary launcher and interface layer toward headless
@@ -38,7 +39,8 @@ and pure domain aggregates live in `wavora-domain` rather than an ambiguous "cor
 |-------|----------------|
 | `wavora` | GUI launcher, headless command dispatch and playlist exchange formats |
 | `wavora-app` | Headless application state, player orchestration, catalog coordination, queue operations, and persistence |
-| `wavora-ui` | Presentation surfaces, page composition, theme tokens, product widgets, Portico window loop and MPRIS session |
+| `wavora-ui` | Presentation surfaces, page composition, theme tokens, product widgets, Portico window loop |
+| `wavora-platform` | Desktop media session (Linux MPRIS or Windows SMTC) and native directory opening |
 | `wavora-fonts` | Offline font assets, system discovery, managed imports and role resolution shared by both renderers |
 | `wavora-domain` | Pure domain models: track identity, playback queue and mode semantics, audio effects & equalizer schema, lyrics schema and timing validation |
 | `wavora-audio-analysis` | Backend-independent PCM spectrum, pitch, loudness, band, and transient features |
@@ -61,6 +63,7 @@ The workspace cleanly splits UI presentation and business logic:
 
 | Boundary | Owns | Must not access |
 |----------|------|-----------------|
+| Desktop media session | Transport snapshots and requests from MPRIS or SMTC | Independent queue mutations or decoder control |
 | Portico host thread | `portico-ui` UI, input, application state, and command dispatch | Decoder internals and filesystem traversal |
 | Audio worker | Decoder, output pipeline, seek coordination, and audible transition timing | UI, gfx, and application-state locks |
 | Preroll worker | Open and prime one compatible successor | Output device and queue cursor |
@@ -106,6 +109,8 @@ The exact identity and matching rules are listed in the
 |------------|-------|
 | Table cell, row virtualization, and clipping primitives | `portico-ui` |
 | Nested-clip replay and drawing primitives | `optics-gfx` |
+| Win32 non-client hit testing, native resize and maximize behavior | `portico-window` in the local Windows SDK |
+| Caption layout, controls and drag regions | `wavora-ui::ui::window_chrome` |
 | Wayland physical-to-logical scroll-axis conversion | `portico-window` |
 | Wavora palette and design tokens | `ui_widgets` (`theme.rs`, `tokens.rs`) |
 | Reusable product widget recipes | `ui/kit.rs` (in-tree) |
@@ -128,9 +133,12 @@ component results into domain actions.
 
 Portico uses one Git release tag. Both Optics dependencies use Portico's
 exact Optics revision. The pin test verifies one source and version per SDK.
-Cargo builds static libraries from Git or the matching
+Linux release builds link static SDK libraries from Git or the matching
 [Optics source archive](../how-to/build-and-run.md#build-wavora) with bundled
-shaders. Local worktrees can use dynamic libraries. Each SDK has its own
+shaders. The [Windows build](../how-to/build-windows.md) uses matched
+native DLLs. Local Windows SDKs additionally expose caption regions and
+a D3D12 storage kernel. The [platform directories](../../platforms/README.md)
+contain product packaging for each target. Each SDK has its own
 minimum version. The Portico window and UI headers must match at compile
 time. Startup checks each linked library against its SDK's full version
 because a pre-1.0 patch release can change C layouts.

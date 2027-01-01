@@ -885,7 +885,8 @@ fn welcome(
                 Tone::Primary,
             )
             .clicked
-                && let Some(uri) = portico_window::pick_folder(Some(text(language, Key::AddFolder)))
+                && let Some(uri) =
+                    portico_app::window::pick_folder(Some(text(language, Key::AddFolder)))
             {
                 app.add_music_folder_by_uri(&uri);
             }

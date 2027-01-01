@@ -1,0 +1,27 @@
+#include <winver.h>
+1 ICON "wavora.ico"
+1 24 "app.manifest"
+1 VERSIONINFO
+FILEVERSION WAVORA_VERSION_NUM
+PRODUCTVERSION WAVORA_VERSION_NUM
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "Wavora Music Player"
+      VALUE "ProductName", "Wavora"
+      VALUE "CompanyName", "Wavora contributors"
+      VALUE "OriginalFilename", "wavora.exe"
+      VALUE "FileVersion", WAVORA_VERSION_STR
+      VALUE "ProductVersion", WAVORA_VERSION_STR
+      VALUE "LegalCopyright", "Copyright Wavora contributors"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

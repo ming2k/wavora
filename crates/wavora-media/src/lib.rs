@@ -16,6 +16,10 @@ mod scan;
 mod stretcher;
 mod uri;
 mod watcher;
+#[cfg(windows)]
+mod windows_runtime;
+#[cfg(windows)]
+pub use windows_runtime::check_windows_runtime;
 
 pub use artwork::{
     ARTWORK_CACHE_VERSION, ArtworkData, ArtworkDiskCache, THUMBNAIL_MAX_EDGE, artwork_hash,

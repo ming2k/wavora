@@ -56,12 +56,13 @@ the accent tint instead of a second glyph.
 | Window | `window-minimize` `window-maximize` `window-restore` |
 | Brand | `wavora` — the logo's waveform W on the glyph grid |
 
-The application logo,
-[`packaging/com.hihusky.wavora.svg`](../../packaging/com.hihusky.wavora.svg)
-(sourced from [`assets/brand/wavora-bounce.svg`](../brand/wavora-bounce.svg),
-with 16–32 px raster icons rendered from
-[`assets/brand/wavora-bounce-small.svg`](../brand/wavora-bounce-small.svg)),
-uses the Bounce brand mark on a warm cream tile.
+The Linux installer uses [the shared Bounce mark](../brand/wavora-bounce.svg)
+for its scalable icon. The [16–32 px exports](../../platforms/linux/icons/hicolor/)
+use [the small-size variant](../brand/wavora-bounce-small.svg).
+After updating the 16–256 px PNGs, run
+`python3 platforms/windows/scripts/icon.py` from the repository root to regenerate [wavora.ico](../../platforms/windows/wavora.ico)
+for the executable and installer. Add `--check` to verify the icon without
+writing it.
 
 ## Checks
 

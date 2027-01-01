@@ -3,7 +3,7 @@
 Wavora stores user preferences in `config.json` and durable library state in
 `library.sqlite3`. The settings interface displays the exact path for the
 current system. Wavora replaces the JSON file atomically and commits catalog
-updates through SQLite transactions. Both files use private Unix permissions.
+updates through SQLite transactions. On Unix, both files use private permissions.
 
 ## File locations
 
@@ -12,7 +12,10 @@ artwork cache, located in the platform-native directories. On Linux, these
 honor the XDG Base Directory Specification. The catalog owns durable track
 relationships.
 
-The project ID is `com.hihusky.wavora`.
+The project ID is `com.hihusky.wavora`. Windows uses per-user application
+directories chosen by `ProjectDirs`. Extracting the portable ZIP leaves the
+default data locations unchanged. Check Settings for the actual paths on
+that machine. The following table lists the Linux defaults.
 
 | File | Location | Content |
 |---|---|---|
@@ -32,7 +35,7 @@ history, and session recovery are keyed on durable track identities.
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `version` | `u32` | `11` | Configuration schema version |
-| `library_roots` | `PathBuf[]` | `[]` | Scanned music directories (seeded once from `XDG_MUSIC_DIR` on first launch) |
+| `library_roots` | `PathBuf[]` | `[]` | Scanned directories, seeded once from the default music folder on first launch without explicit media paths |
 | `default_music_root_seeded` | `bool` | `false` | Records whether first-launch default music directory discovery has run |
 | `volume` | `f32` | `0.72` | Range `0.0`–`1.0` |
 | `volume_preview` | `bool` | `true` | Play a short reference sound at the adjusted volume |
@@ -95,7 +98,21 @@ a malformed configuration from permanently breaking startup.
 
 ## Environment variables
 
-The following environment variables influence behavior on Linux:
+For a desktop test, set `WAVORA_SANDBOX` to an **absolute** directory.
+The GUI stores its preferences, catalog, artwork cache and VFX state under
+that directory and skips default music folder discovery. Relative values
+are ignored. The headless `library` and `playlist` commands still open the
+default catalog. The variable does not isolate Windows installer registry
+changes. Use [a disposable guest](../../platforms/windows/validation.md)
+for setup tests.
+
+On Windows, Optics 0.0.142 uses Direct3D 12 hardware by default. Set
+`OPTICS_GFX_D3D12_WARP=1` before launch to select [software rendering](../how-to/build-windows.md#software-rendering-in-a-vm).
+The [desktop test helper](../how-to/build-windows.md#open-the-player)
+defaults to WARP and accepts `0` to select hardware. Automatic fallback
+to WARP requires an unpublished Optics change.
+
+The following variables apply to Linux.
 
 | Variable | Description |
 |---|---|
@@ -108,7 +125,7 @@ The following environment variables influence behavior on Linux:
 | `XDG_MUSIC_DIR` | Default user music directory discovered once on first launch (`~/.config/user-dirs.dirs`) |
 
 With `language` set to `system`, Wavora first uses the locale supplied by
-Optics. If unavailable, it uses the first nonempty value from `LC_ALL`,
+Portico. If unavailable, it uses the first nonempty value from `LC_ALL`,
 `LC_MESSAGES`, `LANGUAGE` and `LANG`, in that order.
 
 ## Adjustment sounds
@@ -119,9 +136,9 @@ arrow keys locally.
 
 Both previews follow the player volume while paused or stopped. Faders
 use a distinct tick at neutral (0 dB or 100% stereo width). During playback,
-both previews require a shared PipeWire or PulseAudio
-output. Both previews stay silent while muted or buffering. Buttons, including
-mute and unmute, are silent.
+previews require shared PipeWire or PulseAudio output on Linux, or shared
+WASAPI output on Windows. Both previews stay silent while muted or
+buffering. Buttons, including mute and unmute, are silent.
 
 ## Equalizer
 

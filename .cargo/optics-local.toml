@@ -1,21 +1,14 @@
 # Copy to .cargo/config.toml for local development. Paths are workspace-relative.
 [patch."https://github.com/formastack/optics"]
-optics-build = { path = "../forma/workspace/optics/crates/optics-build" }
-optics-gfx = { path = "../forma/workspace/optics/crates/optics-gfx" }
-optics-gfx-sys = { path = "../forma/workspace/optics/crates/optics-gfx-sys" }
+optics-build = { path = "../forma/workspace/optics-local/crates/optics-build" }
+optics-gfx = { path = "../forma/workspace/optics-local/crates/optics-gfx" }
+optics-gfx-sys = { path = "../forma/workspace/optics-local/crates/optics-gfx-sys" }
+
+# Portico resolves the remaining components by relative path.
 [patch."https://github.com/formastack/portico"]
-portico-build = { path = "../forma/workspace/portico-local/crates/portico-build" }
 portico-app = { path = "../forma/workspace/portico-local/crates/portico-app" }
-portico-app-sys = { path = "../forma/workspace/portico-local/crates/portico-app-sys" }
-portico-render-sys = { path = "../forma/workspace/portico-local/crates/portico-render-sys" }
-portico-ui = { path = "../forma/workspace/portico-local/crates/portico-ui" }
-portico-ui-sys = { path = "../forma/workspace/portico-local/crates/portico-ui-sys" }
-portico-window = { path = "../forma/workspace/portico-local/crates/portico-window" }
-portico-window-sys = { path = "../forma/workspace/portico-local/crates/portico-window-sys" }
 
 [env]
-OPTICS_SOURCE_DIR = { value = "../forma/workspace/optics", relative = true }
-OPTICS_BUILD_DIR = { value = "../forma/workspace/optics/build", relative = true }
+OPTICS_BUILD_DIR = { value = "../forma/workspace/optics-local/build", relative = true }
 OPTICS_DYNAMIC = "1"
-PORTICO_SOURCE_DIR = { value = "../forma/workspace/portico-local", relative = true }
 PORTICO_BUILD_DIR = { value = "../forma/workspace/portico-local/build", relative = true }

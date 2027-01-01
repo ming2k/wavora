@@ -1,9 +1,15 @@
 # Visual Reference
 
-Wavora includes one built-in GPU effect, **Chroma Wave** (流光渐变). Choose an
-external effect in **Settings → VFX**. When GPU compute is unavailable or a
-pack fails to compile, the stage presents an explicit diagnostic state with
-in-app recovery actions rather than falling back to a 2D renderer.
+Wavora includes one built-in GPU effect, **Chroma Wave** (流光渐变).
+On Linux, choose an external effect in **Settings → VFX**. The stage
+reports unavailable compute or compilation failures with a diagnostic.
+
+The [Windows 11 release](../how-to/build-windows.md) uses D3D12.
+Optics 0.0.142 lacks the storage kernel required to render Chroma Wave.
+With the unpublished Optics extension, Chroma Wave uses a 512 × 288
+image scaled to the viewport. The shader receives the viewport aspect
+ratio. Windows cannot render external packs, including packs whose
+metadata can be read successfully.
 
 Chroma Wave uses the same shader in Settings and on the lyrics stage.
 Quiet passages retain a visible gradient and ring. The Settings preview
@@ -37,7 +43,7 @@ second. To load an edited archive, rescan, reinstall or reselect the pack.
 
 ## Installing packs
 
-Wavora supports three equivalent ways to install external VFX packs:
+Linux supports three ways to install external VFX packs.
 
 - **In-app import (recommended)**: In **Settings → VFX**, use the toolbar
   actions to **Import VFX pack (`.wvfx`/`.zip`)**, **Import VFX folder**,

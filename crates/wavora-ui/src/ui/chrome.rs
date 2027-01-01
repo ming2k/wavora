@@ -3,7 +3,7 @@
 use super::kit;
 use super::shared::metric_alpha;
 use super::*;
-use portico_ui::IconId;
+use portico_app::ui::IconId;
 use wavora_app::AppearancePreference;
 
 const TOOLS_WIDTH: f32 = control::SM * 2.0 + space::XS;
@@ -326,7 +326,7 @@ pub(super) fn main_content(
     galleries: Galleries<'_>,
     stage_host: Option<(
         &mut VisualRenderer,
-        Option<&optics_gfx::Device>,
+        Option<&portico_app::gfx::Device>,
         &SharedVisualState,
     )>,
     search_buf: &mut WindowUi,

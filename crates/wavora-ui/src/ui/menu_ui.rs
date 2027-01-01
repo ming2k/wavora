@@ -4,7 +4,7 @@
 //! Optics own dismissal so Escape and outside clicks stay dismissed.
 use super::compose::TRACK_MENU_ID;
 use super::*;
-use portico_ui::patterns::MenuItem;
+use portico_app::ui::patterns::MenuItem;
 use wavora_app::TrackMenuAction;
 
 pub(super) fn open_track_row_menu(app: &mut App, track_id: TrackId, anchor: Rect) {

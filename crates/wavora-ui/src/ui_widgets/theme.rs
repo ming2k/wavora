@@ -6,7 +6,7 @@
 //! the active visual theme, so light/dark and personalization stay in one
 //! place.
 
-use portico_ui::{Color, Shadow, Style, Theme};
+use portico_app::ui::{Color, Shadow, Style, Theme};
 use wavora_app::StageTextEdge;
 
 use super::tokens::{radius, space, type_scale};

@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Build a Linux release without Slang using `scripts/build-release.py`.
+  A prepared checkout also supports offline builds.
+- Install the player, fonts and desktop files together with
+  `PREFIX=/path scripts/install.sh` from a source build or release archive.
+- Add Windows 11 x64 to the same release as Linux. Choose a per-user
+  installer or a portable ZIP. Both are unsigned by default. See the
+  [Windows guide](docs/how-to/build-windows.md) for verification.
+- Add Windows media controls, shared WASAPI playback, Windows file URI
+  handling and device error recovery.
+- Draw the Windows title bar in Wavora using Portico 0.0.6 for native
+  hit testing, resizing and window placement. Optics 0.0.142 renders the
+  interface on Direct3D 12. Windows packages do not include Chroma Wave
+  or support external visual effects.
+
+### Changed
+
+- Prepare Linux x86_64 and aarch64 archives, Windows Setup and the
+  portable ZIP from the same tagged commit for a single GitHub release.
+  Keep Linux `.sha256` files and add `SHA256SUMS` for all four packages.
+  Manual [release runs](docs/dev/guides/workflow.md#release-workflow)
+  default to a dry run. Publication requires both platforms and the
+  Windows installation check to pass.
+- The Windows desktop launcher now opens Coastline with synchronized lyrics for audible playback checks.
+- Move desktop media sessions into `wavora-platform`. Linux retains MPRIS.
+- Group packaging by target under `platforms/` and keep shared screenshots
+  in `assets/screenshots/`.
+
+### Fixed
+
+- On Windows, keep the initial window within the
+  available desktop and restore its position and size after maximizing.
+  A playlist dialog also blocks the caption controls underneath it.
+
 ## [0.0.31] - 2026-12-31
 
 ### Added

@@ -5,13 +5,23 @@
 
 use crate::vfx::abi::{
     VfxLyricFrame, VfxPointerInput, VfxPointerTracker, VfxTrackMeta, VfxUniforms,
+};
+#[cfg(target_os = "linux")]
+use crate::vfx::abi::{
     normalize_frequency_hz, normalize_loudness_db, pack_conditioned_audio_texture,
     srgb_to_linear_vec4,
 };
-use crate::vfx::compiler::{compile_vfx_wgsl, prepare_vfx_particle_shader, prepare_vfx_shader};
-use crate::vfx::conditioning::{AudioConditioner, AudioConditioningConfig};
+#[cfg(target_os = "linux")]
+use crate::vfx::compiler::compile_vfx_wgsl;
+use crate::vfx::compiler::{prepare_vfx_particle_shader, prepare_vfx_shader};
+#[cfg(any(target_os = "linux", optics_dxil_kernel))]
+use crate::vfx::conditioning::AudioConditioner;
+use crate::vfx::conditioning::AudioConditioningConfig;
+#[cfg(target_os = "linux")]
 use crate::vfx::gpu::VfxGpuState;
-use crate::vfx::lyrics_raster::{AsyncLyricRasterizer, LYRIC_TEX_HEIGHT, LYRIC_TEX_WIDTH};
+use crate::vfx::lyrics_raster::AsyncLyricRasterizer;
+#[cfg(target_os = "linux")]
+use crate::vfx::lyrics_raster::{LYRIC_TEX_HEIGHT, LYRIC_TEX_WIDTH};
 use crate::vfx::manifest::{
     LyricsStyle, MAX_VFX_PARAMS, ResolvedPresentation, VfxConfig, VfxDiagnostic, VfxPack,
     VfxPackOrigin, VfxPackSource, VfxPaths, VfxPresentationSpec, discover_packs,
@@ -26,7 +36,9 @@ use std::time::{Duration, Instant, SystemTime};
 use wavora_audio_analysis::AudioFeatures;
 
 const HOT_RELOAD_POLL_INTERVAL: Duration = Duration::from_millis(500);
+#[cfg(target_os = "linux")]
 const BUILTIN_CHROMA_WAVE_ID: &str = "__builtin_chroma_wave";
+#[cfg(target_os = "linux")]
 const BUILTIN_CHROMA_WAVE_WGSL: &str = include_str!("builtin_chroma_wave.wgsl");
 
 /// Built-in `Chroma Wave` parameter key inside [`VfxConfig::pack_params`].
@@ -104,6 +116,7 @@ enum FailedLatch {
 #[derive(Clone, Copy)]
 struct InstalledPack {
     stamp: Option<SystemTime>,
+    #[cfg(target_os = "linux")]
     first_dispatch: bool,
 }
 
@@ -120,6 +133,7 @@ pub struct VfxManager {
     active_pack_id: Option<String>,
     // None means explicit invalidation. An installed archive has no mtime.
     installed: Option<InstalledPack>,
+    #[cfg(target_os = "linux")]
     warmup: Option<std::thread::JoinHandle<Option<PreparedPack>>>,
     failed_latch: FailedLatch,
     last_poll: Instant,
@@ -128,6 +142,7 @@ pub struct VfxManager {
     render_scale: f32,
     display_scale: f32,
     conditioning: AudioConditioningConfig,
+    #[cfg(any(target_os = "linux", optics_dxil_kernel))]
     conditioner: AudioConditioner,
     frame_index: u64,
     /// `VisualState::elapsed` anchor captured on the first frame after
@@ -142,11 +157,16 @@ pub struct VfxManager {
     load_state: VfxLoadState,
     failure_seq: u64,
     state_revision: u64,
+    #[cfg(target_os = "linux")]
     gpu: Option<VfxGpuState>,
+    #[cfg(optics_dxil_kernel)]
+    chroma: Option<super::storage::ChromaWave>,
     fonts: wavora_fonts::Resolved,
     lyric_raster: Option<AsyncLyricRasterizer>,
     last_lyric_keys: [Option<u64>; 3],
+    #[cfg(target_os = "linux")]
     lyric_cue_gen: u32,
+    #[cfg(target_os = "linux")]
     last_track_pos_sec: Option<f32>,
     pointer: VfxPointerTracker,
     track_meta: Option<VfxTrackMeta>,
@@ -180,6 +200,7 @@ impl VfxManager {
             startup_notices,
             active_pack_id: None,
             installed: None,
+            #[cfg(target_os = "linux")]
             warmup: None,
             failed_latch: FailedLatch::None,
             last_poll: Instant::now(),
@@ -188,6 +209,7 @@ impl VfxManager {
             render_scale: defaults.render_scale,
             display_scale: 1.0,
             conditioning: defaults.conditioning(),
+            #[cfg(any(target_os = "linux", optics_dxil_kernel))]
             conditioner: AudioConditioner::default(),
             frame_index: 0,
             pack_start_elapsed: None,
@@ -195,11 +217,16 @@ impl VfxManager {
             load_state: VfxLoadState::Ready,
             failure_seq: 0,
             state_revision: 1,
+            #[cfg(target_os = "linux")]
             gpu: None,
+            #[cfg(optics_dxil_kernel)]
+            chroma: None,
             fonts: wavora_fonts::Resolved::default(),
             lyric_raster: None,
             last_lyric_keys: [None; 3],
+            #[cfg(target_os = "linux")]
             lyric_cue_gen: 0,
+            #[cfg(target_os = "linux")]
             last_track_pos_sec: None,
             pointer: VfxPointerTracker::default(),
             track_meta: None,
@@ -221,14 +248,23 @@ impl VfxManager {
         self.fonts = fonts.clone();
         self.lyric_raster = None;
         self.last_lyric_keys = [None; 3];
+        #[cfg(target_os = "linux")]
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.invalidate_text();
         }
         self.bump_revision();
     }
 
+    fn cancel_warmup(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.warmup = None;
+        }
+    }
+
     /// Prepare the startup selection without reading shader assets on the UI thread.
     /// A rescan, explicit selection or retry discards the outstanding result.
+    #[cfg(target_os = "linux")]
     pub fn start_warmup(&mut self) {
         if self.warmup.is_some() || self.gpu.is_some() || self.failed_latch != FailedLatch::None {
             return;
@@ -247,6 +283,7 @@ impl VfxManager {
 
     /// Called after the shell's first frame. GPU creation remains on the device
     /// thread. No simulation, viewport textures or crash sentinel until display.
+    #[cfg(target_os = "linux")]
     pub fn finish_warmup(&mut self, device: &Device) {
         if !self
             .warmup
@@ -261,6 +298,7 @@ impl VfxManager {
         self.install_prepared(device, &prepared);
     }
 
+    #[cfg(target_os = "linux")]
     fn install_prepared(&mut self, device: &Device, prepared: &PreparedPack) {
         let id = self
             .active_pack_id
@@ -275,6 +313,7 @@ impl VfxManager {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn take_warmup(&mut self) -> Option<PreparedPack> {
         let prepared = self.warmup.take()?.join().ok()??;
         (prepared.stamp == self.active_pack().and_then(VfxPack::hot_reload_stamp))
@@ -318,7 +357,7 @@ impl VfxManager {
     /// hot-reload stamps and failure latches so modified packs recompile on
     /// the next frame. Returns `(valid_pack_count, diagnostic_count)`.
     pub fn rescan(&mut self) -> (usize, usize) {
-        self.warmup = None;
+        self.cancel_warmup();
         let (packs, diagnostics) = discover_packs(&self.paths);
         self.packs = packs;
         self.diagnostics = diagnostics;
@@ -447,12 +486,24 @@ impl VfxManager {
         self.bump_revision();
     }
 
-    /// Whether any external GPU VFX pass (backdrop, stage, or lyrics overlay)
-    /// is currently active. Always `true` when rendering on GPU because the
-    /// built-in `Chroma Wave` default itself runs on the GPU compute pipeline.
+    /// External packs require the Vulkan bindless ABI. A single-storage
+    /// kernel can independently provide the built-in on D3D12.
     #[must_use]
     pub fn has_active_gpu_vfx(&self) -> bool {
-        true
+        #[cfg(optics_dxil_kernel)]
+        {
+            self.chroma.is_some() && self.active_pack_id.is_none()
+        }
+        #[cfg(not(optics_dxil_kernel))]
+        {
+            cfg!(target_os = "linux")
+        }
+    }
+
+    /// The external pack ABI requires Vulkan bindless images and buffers.
+    #[must_use]
+    pub const fn supports_external_packs() -> bool {
+        cfg!(target_os = "linux")
     }
 
     /// Currently selected unified VFX pack ID (`None` = built-in `Chroma Wave`).
@@ -465,13 +516,16 @@ impl VfxManager {
     /// foreground overlay (`overlay_pass`).
     #[must_use]
     pub fn has_active_overlay(&self) -> bool {
-        self.active_pack()
-            .is_some_and(|p| p.manifest.overlay_pass.is_some())
+        self.has_active_gpu_vfx()
+            && self
+                .active_pack()
+                .is_some_and(|p| p.manifest.overlay_pass.is_some())
     }
 
     /// Whether [`Self::render_scene_pack`] succeeded and staged conditioned
     /// uniforms for an immediate [`Self::render_overlay_over_image`] pass.
     #[must_use]
+    #[cfg(target_os = "linux")]
     pub fn has_pending_overlay(&self) -> bool {
         self.pending_overlay_uniforms.is_some()
             && self
@@ -528,7 +582,11 @@ impl VfxManager {
     /// and queue a structured [`VfxStartupNotice`] without leaving a stuck error.
     pub fn apply_config(&mut self, config: &VfxConfig) {
         self.saved_pack_params = config.pack_params.clone();
-        if let Some(pack_id) = config.active_pack_id.as_deref() {
+        if let Some(pack_id) = config
+            .active_pack_id
+            .as_deref()
+            .filter(|_| Self::supports_external_packs())
+        {
             if self.sentinel.is_quarantined(pack_id) {
                 let already_noticed = self.startup_notices.iter().any(
                     |n| matches!(n, VfxStartupNotice::Quarantined { pack_id: id } if id == pack_id),
@@ -678,7 +736,7 @@ impl VfxManager {
     /// # Errors
     /// Returns a diagnostic if the pack is quarantined or missing.
     pub fn select_pack(&mut self, pack_id: Option<&str>) -> Result<(), String> {
-        self.warmup = None;
+        self.cancel_warmup();
         self.clear_failure();
         self.pointer.reset_clicks();
         self.pending_overlay_uniforms = None;
@@ -700,6 +758,7 @@ impl VfxManager {
             let defaults = VfxConfig::default();
             self.render_scale = defaults.render_scale;
             self.conditioning = defaults.conditioning();
+            #[cfg(target_os = "linux")]
             if let Some(gpu) = &mut self.gpu {
                 gpu.clear_pack_pipelines();
             }
@@ -718,6 +777,7 @@ impl VfxManager {
             );
             self.active_pack_id = Some(id.to_owned());
             self.installed = None;
+            #[cfg(target_os = "linux")]
             if let Some(gpu) = &mut self.gpu {
                 gpu.clear_pack_pipelines();
             }
@@ -764,7 +824,7 @@ impl VfxManager {
     /// Clears the failure latch and forces the active pack to recompile on the
     /// next rendered frame.
     pub fn retry_active_pack(&mut self) {
-        self.warmup = None;
+        self.cancel_warmup();
         self.installed = None;
         self.pending_overlay_uniforms = None;
         self.clear_failure();
@@ -1030,6 +1090,7 @@ impl VfxManager {
     /// Drop viewport-sized ping-pong images while retaining compiled pipelines.
     pub(crate) fn release_targets(&mut self) {
         self.pending_overlay_uniforms = None;
+        #[cfg(target_os = "linux")]
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.reset_targets();
         }
@@ -1037,8 +1098,15 @@ impl VfxManager {
 
     /// Releases all GPU resources before Optics destroys the device.
     pub fn release(&mut self) {
-        self.warmup = None;
-        self.gpu = None;
+        self.cancel_warmup();
+        #[cfg(target_os = "linux")]
+        {
+            self.gpu = None;
+        }
+        #[cfg(optics_dxil_kernel)]
+        {
+            self.chroma = None;
+        }
         if let Some(raster) = &mut self.lyric_raster {
             raster.clear();
         }
@@ -1050,6 +1118,7 @@ impl VfxManager {
     /// shader `iTime.x` starting at `0.0` when the pack activates and advancing
     /// continuously without wrapping.
     #[allow(clippy::cast_possible_truncation)]
+    #[cfg(any(target_os = "linux", test, optics_dxil_kernel))]
     pub(crate) fn shader_time_sec(&mut self, elapsed_sec: f64) -> f32 {
         let start = match self.pack_start_elapsed {
             Some(s) if elapsed_sec >= s => s,
@@ -1134,6 +1203,7 @@ impl VfxManager {
     /// (typically the offscreen `HiDPI` canvas containing Pass 1+2 + native UI
     /// cover art & scrolling lyrics).
     #[allow(clippy::cast_precision_loss)]
+    #[cfg(target_os = "linux")]
     pub fn render_overlay_over_image(
         &mut self,
         device: &Device,
@@ -1203,6 +1273,7 @@ impl VfxManager {
         clippy::cast_sign_loss,
         clippy::cast_precision_loss
     )]
+    #[cfg(target_os = "linux")]
     fn render_pack_internal(
         &mut self,
         device: &Device,
@@ -1570,6 +1641,7 @@ impl VfxManager {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn compile_and_install(
         &mut self,
         device: &Device,
@@ -1584,6 +1656,7 @@ impl VfxManager {
         self.install_shaders(device, id, &compiled)
     }
 
+    #[cfg(target_os = "linux")]
     fn install_shaders(
         &mut self,
         device: &Device,
@@ -1617,11 +1690,13 @@ impl VfxManager {
     }
 }
 
+#[cfg(target_os = "linux")]
 struct PreparedPack {
     stamp: Option<SystemTime>,
     shaders: CompiledPackShaders,
 }
 
+#[cfg(target_os = "linux")]
 fn compile_selection(pack: Option<&VfxPack>, cache: &Path) -> Result<CompiledPackShaders, String> {
     if let Some(pack) = pack {
         return compile_pack_shaders(pack, Some(cache));
@@ -1636,6 +1711,8 @@ fn compile_selection(pack: Option<&VfxPack>, cache: &Path) -> Result<CompiledPac
     })
 }
 
+// Non-Vulkan hosts validate all pack shaders on install but never dispatch them.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct CompiledPackShaders {
     main: crate::vfx::compiler::CompiledVfxShader,
     buffer_a: Option<crate::vfx::compiler::CompiledVfxShader>,
@@ -1725,9 +1802,118 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// Keep pack metadata available on platforms without Vulkan compute.
+#[cfg(not(target_os = "linux"))]
+impl VfxManager {
+    pub fn start_warmup(&mut self) {}
+
+    #[cfg_attr(not(optics_dxil_kernel), allow(unused_variables))]
+    pub fn finish_warmup(&mut self, device: &Device) {
+        #[cfg(optics_dxil_kernel)]
+        self.prepare_chroma(device);
+    }
+
+    #[cfg(optics_dxil_kernel)]
+    fn prepare_chroma(&mut self, device: &Device) {
+        if self.chroma.is_some()
+            || self.active_pack_id.is_some()
+            || self.failed_latch != FailedLatch::None
+        {
+            return;
+        }
+        if !optics_gfx::StorageKernel::supports_dxil(device) {
+            return;
+        }
+        match super::storage::ChromaWave::new(device) {
+            Ok(wave) => self.chroma = Some(wave),
+            Err(err) => self.record_failure(
+                BUILTIN_PACK_PARAMS_KEY.into(),
+                "Chroma Wave".into(),
+                VfxFailureStage::GpuPipeline,
+                err.to_string(),
+                None,
+            ),
+        }
+    }
+
+    pub fn has_pending_overlay(&self) -> bool {
+        false
+    }
+
+    pub fn render_overlay_over_image(
+        &mut self,
+        _device: &Device,
+        _phys_size: (u32, u32),
+        _display_scale: f32,
+        _backdrop_image: *mut sys::optics_gfx_image,
+        _cover_image: Option<*mut c_void>,
+    ) -> Option<*mut sys::optics_gfx_image> {
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(not(optics_dxil_kernel), allow(unused_variables))]
+    fn render_pack_internal(
+        &mut self,
+        device: &Device,
+        viewport_size: (f32, f32),
+        elapsed_sec: f64,
+        dt_sec: f32,
+        _track_pos_sec: f32,
+        is_playing: bool,
+        features: &AudioFeatures,
+        _accent_srgb: [u8; 3],
+        _secondary_srgb: [u8; 3],
+        _cover_image: Option<*mut c_void>,
+        _lyrics: Option<&VfxLyricFrame>,
+        _include_overlay: bool,
+    ) -> Option<*mut sys::optics_gfx_image> {
+        #[cfg(optics_dxil_kernel)]
+        {
+            if self.active_pack_id.is_some() {
+                return None;
+            }
+            self.prepare_chroma(device);
+            let time = self.shader_time_sec(elapsed_sec);
+            let wave = self.chroma.as_mut()?;
+            let audio = self
+                .conditioner
+                .update(features, is_playing, dt_sec, self.conditioning);
+            self.pointer.advance(dt_sec);
+            self.pointer.clear_dirty();
+            let aspect = viewport_size.0 / viewport_size.1.max(1.0);
+            if let Err(err) = wave.render(aspect, time, &audio, &self.params) {
+                self.chroma = None;
+                self.record_failure(
+                    BUILTIN_PACK_PARAMS_KEY.into(),
+                    "Chroma Wave".into(),
+                    VfxFailureStage::GpuPipeline,
+                    err.to_string(),
+                    None,
+                );
+                return None;
+            }
+            Some(wave.image.as_raw())
+        }
+        #[cfg(not(optics_dxil_kernel))]
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn unsupported_compute_skips_shader_warmup() {
+        let root = tempfile::tempdir().unwrap();
+        let mut manager = VfxManager::new(VfxPaths::isolated(root.path()));
+        manager.start_warmup();
+        assert!(!manager.has_active_gpu_vfx());
+        assert!(!manager.has_pending_overlay());
+        assert!(manager.load_failure().is_none());
+    }
 
     #[test]
     fn vfx_directory_poll_is_throttled_and_recovers_after_an_edit() {
@@ -1770,6 +1956,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn vfx_archive_stays_resident_across_polls_and_reopens_until_retry() {
         use std::io::Write;
         let device = match Device::new(true, &[], &[], 0) {

@@ -164,7 +164,8 @@ impl PlaylistDialog {
     }
 
     fn pick(&mut self, language: Language) {
-        let Some(uri) = portico_window::pick_file(Some(text(language, Key::ChooseCover))) else {
+        let Some(uri) = portico_app::window::pick_file(Some(text(language, Key::ChooseCover)))
+        else {
             return;
         };
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -773,7 +774,7 @@ fn playlist_actions(
     id: PlaylistId,
     anchor: Response,
 ) -> Option<Action> {
-    use portico_ui::patterns::MenuItem;
+    use portico_app::ui::patterns::MenuItem;
     const MENU: &str = "playlist-actions-menu";
     if anchor.clicked {
         frame.place_toggle(MENU);
@@ -1184,7 +1185,7 @@ fn playlist_grid(
 
 #[test]
 fn record_target_stays_on_the_vinyl_and_accepts_keyboard_play() {
-    use portico_ui::{Input, Ui, key};
+    use portico_app::ui::{Input, Ui, key};
     let mut ui = Ui::headless().unwrap();
     let icons = Icons::register(&mut ui);
     let viewport = (320., 320.);

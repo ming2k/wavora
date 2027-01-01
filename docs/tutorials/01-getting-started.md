@@ -4,6 +4,9 @@ This tutorial installs or builds Wavora, scans your first local music
 directory, plays a track with pitch-preserving speed control, and opens the
 audio-reactive Visual Stage.
 
+This walkthrough uses Linux. For Windows 11, start with
+[Build and test Wavora on Windows 11](../how-to/build-windows.md).
+
 ## Prerequisites
 
 Wavora runs on Linux under a native Wayland session with libopus, Vulkan 1.3 and

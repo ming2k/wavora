@@ -2,7 +2,7 @@
 //!
 //! Optics v0.0.88+ carries no format parsers (Optics ADR-0174): Wavora embeds
 //! its SVG icon assets at compile time, decodes them into format-agnostic
-//! vector commands via [`vector`], and registers them per `portico_ui::Ui`
+//! vector commands via [`vector`], and registers them per `portico_app::ui::Ui`
 //! context in [`Icons::register`].
 //!
 //! Every glyph is named once, in the [`glyphs!`] table below, which generates
@@ -13,7 +13,7 @@
 
 mod vector;
 
-use portico_ui::{IconId, UiContext};
+use portico_app::ui::{IconId, UiContext};
 
 macro_rules! asset {
     (outline, $file:literal) => {
@@ -138,7 +138,7 @@ glyphs! {
 
 const GLYPH_COUNT: usize = Glyph::ALL.len();
 
-/// Registered glyphs for one `portico_ui::Ui` context.
+/// Registered glyphs for one `portico_app::ui::Ui` context.
 ///
 /// `Copy` so frame builders can thread it across nested closures without
 /// borrowing conflicts. [`Icons::EMPTY`] resolves every glyph to "no icon".
@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn every_glyph_decodes_and_registers() {
-        let mut ui = portico_ui::Ui::headless().expect("headless ui");
+        let mut ui = portico_app::ui::Ui::headless().expect("headless ui");
         let icons = Icons::register(&mut ui);
         for glyph in Glyph::ALL {
             assert!(icons.has(*glyph), "{} failed to register", glyph.file());
@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(decoded.runs.len(), 1);
         assert_eq!(
             decoded.runs[0].color,
-            vector::RunColor::Fixed(portico_ui::Color::rgba(0x78, 0x84, 0xa2, 51))
+            vector::RunColor::Fixed(portico_app::ui::Color::rgba(0x78, 0x84, 0xa2, 51))
         );
     }
 }

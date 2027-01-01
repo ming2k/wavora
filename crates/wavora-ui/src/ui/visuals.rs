@@ -28,7 +28,7 @@ pub(super) fn vfx_studio(
     artwork: Option<ArtworkTexture>,
     mut stage_host: Option<(
         &mut VisualRenderer,
-        Option<&optics_gfx::Device>,
+        Option<&portico_app::gfx::Device>,
         &SharedVisualState,
     )>,
 ) {
@@ -152,8 +152,10 @@ fn vfx_inspector(
     let builtin_copy = builtin_theme_text(language);
 
     // Snapshot pack metadata so closures never fight borrows.
+    let external = wavora_visuals::vfx::VfxManager::supports_external_packs();
     let all_packs: Vec<(String, String, String, bool)> = vfx
         .as_deref()
+        .filter(|_| external)
         .map(|m| {
             m.packs()
                 .iter()
@@ -248,6 +250,11 @@ fn vfx_inspector(
                         .gap(space::MD)
                         .cross(Align::Stretch)
                         .show(|frame| {
+                        if !external {
+                            frame.text(text(language, Key::VfxExternalUnavailable))
+                                .size(type_scale::CAPTION).color(p.text_secondary).wrap(true)
+                                .max_width(inner_w).show();
+                        }
                         // 1. Unified Visual Effect Dropdown + Pack Actions
                         frame
                             .column()
@@ -266,6 +273,9 @@ fn vfx_inspector(
                                             .weight(650.0)
                                             .color(p.text)
                                             .show();
+                                        if !external {
+                                            return;
+                                        }
                                         frame.flex(1.0);
                                         frame.spacer(0.0);
                                         if kit::frameless_icon_button(
@@ -743,7 +753,8 @@ fn vfx_inspector(
     if let Some(mgr) = vfx {
         let mut config_dirty = pack_param_changed;
         if import_pack_clicked
-            && let Ok(uris) = portico_window::pick_files(Some(text(language, Key::VfxImportPack)))
+            && let Ok(uris) =
+                portico_app::window::pick_files(Some(text(language, Key::VfxImportPack)))
         {
             let paths: Vec<std::path::PathBuf> = uris
                 .iter()
@@ -758,7 +769,7 @@ fn vfx_inspector(
         }
         if import_folder_clicked
             && let Some(uri) =
-                portico_window::pick_folder(Some(text(language, Key::VfxImportFolder)))
+                portico_app::window::pick_folder(Some(text(language, Key::VfxImportFolder)))
         {
             let path = wavora_media::file_uri_to_path(&uri)
                 .unwrap_or_else(|| std::path::PathBuf::from(&uri));
@@ -846,6 +857,10 @@ pub(crate) fn install_vfx_paths(
     paths: &[std::path::PathBuf],
     language: Language,
 ) -> bool {
+    if !wavora_visuals::vfx::VfxManager::supports_external_packs() {
+        app.set_toast(text(language, Key::VfxExternalUnavailable).to_owned(), true);
+        return false;
+    }
     let expanded: Vec<std::path::PathBuf> = paths
         .iter()
         .flat_map(|p| wavora_visuals::vfx::expand_import_path(p))
@@ -922,25 +937,7 @@ pub(crate) fn install_vfx_paths(
 fn open_vfx_directory(dir: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(dir)
         .map_err(|err| format!("failed to create {}: {err}", dir.display()))?;
-    #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("open");
-        c.arg(dir);
-        c
-    };
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("explorer");
-        c.arg(dir);
-        c
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let mut cmd = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(dir);
-        c
-    };
-    cmd.spawn().map(|_| ()).map_err(|err| err.to_string())
+    wavora_platform::open_directory(dir).map_err(|err| err.to_string())
 }
 
 /// Computes the exact popup height for `item_count` rows, clamped to `max_h`.

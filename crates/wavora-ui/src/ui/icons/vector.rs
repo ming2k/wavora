@@ -2,7 +2,7 @@
 //!
 //! Optics v0.0.88+ carries no format parsers (Optics ADR-0174): this module
 //! decodes Wavora's embedded SVG artwork with `roxmltree` and `svgtypes` into
-//! pure-Rust 24×24 path runs and builds safe [`portico_ui::VectorIcon`] values
+//! pure-Rust 24×24 path runs and builds safe [`portico_app::ui::VectorIcon`] values
 //! with zero raw FFI types.
 
 #![allow(clippy::many_single_char_names)]
@@ -10,7 +10,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use portico_ui::{Color, IconPath, VectorIcon};
+use portico_app::ui::{Color, IconPath, VectorIcon};
 
 /// The icon runtime's logical box edge, in icon units.
 const ICON_BOX: f64 = 24.0;
@@ -54,14 +54,14 @@ pub(crate) struct IconRun {
     pub(crate) color: RunColor,
 }
 
-/// A decoded icon: pure-Rust runs that lower directly into [`portico_ui::VectorIcon`].
+/// A decoded icon: pure-Rust runs that lower directly into [`portico_app::ui::VectorIcon`].
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DecodedIcon {
     pub(crate) runs: Vec<IconRun>,
 }
 
 impl DecodedIcon {
-    /// Converts the decoded SVG runs into a safe [`portico_ui::VectorIcon`].
+    /// Converts the decoded SVG runs into a safe [`portico_app::ui::VectorIcon`].
     #[must_use]
     pub(crate) fn to_vector_icon(&self) -> VectorIcon {
         let mut icon = VectorIcon::new();

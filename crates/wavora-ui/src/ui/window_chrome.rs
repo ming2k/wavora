@@ -3,7 +3,7 @@ use super::{
     Band, Frame, Glyph, HEADER_HEIGHT, Icons, Key, Language, PlaceOpts, ROOT_PAD, Rect, control,
     icon_size, kit, palette, radius, space, text,
 };
-use portico_window::{Cursor, ResizeEdge, WindowState};
+use portico_app::window::{Cursor, ResizeEdge, WindowState};
 use std::time::{Duration, Instant};
 
 const BUTTON: f32 = control::SM;
@@ -24,12 +24,12 @@ pub enum Action {
 impl Action {
     pub fn apply(self) {
         match self {
-            Self::Minimize => portico_window::window_minimize(),
-            Self::Maximize => portico_window::window_maximize(),
-            Self::Restore => portico_window::window_unmaximize(),
-            Self::Close => portico_window::window_close(),
-            Self::Move => portico_window::window_start_move(),
-            Self::Resize(edge) => portico_window::window_start_resize(edge),
+            Self::Minimize => portico_app::window::window_minimize(),
+            Self::Maximize => portico_app::window::window_maximize(),
+            Self::Restore => portico_app::window::window_unmaximize(),
+            Self::Close => portico_app::window::window_close(),
+            Self::Move => portico_app::window::window_start_move(),
+            Self::Resize(edge) => portico_app::window::window_start_resize(edge),
         }
     }
 }
@@ -90,21 +90,88 @@ pub(super) fn cluster(state: WindowState, width: f32) -> Option<Cluster> {
     Some(Cluster { buttons })
 }
 
+/// The topmost layer determines which parts of the client header are reachable.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Caption {
+    #[default]
+    Shell,
+    Lyrics,
+    Modal,
+}
+
+impl Caption {
+    pub(crate) fn visible(lyrics: bool, modal: bool) -> Self {
+        if modal {
+            Self::Modal
+        } else if lyrics {
+            Self::Lyrics
+        } else {
+            Self::Shell
+        }
+    }
+}
+
 impl Cluster {
-    fn draggable(self, width: f32, x: f32, y: f32, lyrics: bool) -> bool {
-        if !(0.0..width).contains(&x) || !(0.0..ROOT_PAD + HEADER_HEIGHT).contains(&y) {
-            return false;
+    fn drag_regions(self, width: f32, caption: Caption) -> [Rect; 3] {
+        if caption == Caption::Modal {
+            return [Rect::ZERO; 3];
         }
-        if y < ROOT_PAD {
-            return true;
-        }
-        if lyrics {
-            return false;
+        let strip = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: width,
+            h: ROOT_PAD,
+        };
+        if caption == Caption::Lyrics {
+            return [strip, Rect::ZERO, Rect::ZERO];
         }
         let header = super::chrome::header(width, Some(self));
-        (header.nav.x + header.nav.w..header.tools_start).contains(&x)
-            || (self.buttons.x - super::GAP..self.buttons.x).contains(&x)
+        let gap = |x: f32, end: f32| Rect {
+            x: x.max(0.0),
+            y: ROOT_PAD,
+            w: (end - x.max(0.0)).max(0.0),
+            h: HEADER_HEIGHT,
+        };
+        [
+            strip,
+            gap(header.nav.x + header.nav.w, header.tools_start),
+            gap(self.buttons.x - super::GAP, self.buttons.x),
+        ]
     }
+
+    fn draggable(self, width: f32, x: f32, y: f32, caption: Caption) -> bool {
+        self.drag_regions(width, caption)
+            .iter()
+            .any(|r| (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y))
+    }
+
+    #[cfg(any(test, windows))]
+    fn maximize_rect(self, state: WindowState, caption: Caption) -> Option<Rect> {
+        if caption != Caption::Shell {
+            return None;
+        }
+        let index = controls(state)
+            .position(|(action, ..)| matches!(action, Action::Maximize | Action::Restore))?;
+        Some(Rect {
+            x: self.buttons.x + INSET + index as f32 * BUTTON,
+            y: self.buttons.y + INSET,
+            w: BUTTON,
+            h: BUTTON,
+        })
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn publish_caption(state: WindowState, width: f32, caption: Caption) {
+    use portico_app::window::{CaptionRect, window_set_caption_regions};
+
+    let Some(cluster) = cluster(state, width).filter(|_| caption != Caption::Modal) else {
+        window_set_caption_regions(&[], None);
+        return;
+    };
+    let native = |Rect { x, y, w, h }| CaptionRect { x, y, w, h };
+    let drag = cluster.drag_regions(width, caption).map(native);
+    window_set_caption_regions(&drag, cluster.maximize_rect(state, caption).map(native));
 }
 
 pub(super) fn draw(
@@ -200,12 +267,11 @@ pub(crate) fn cursor(state: WindowState, size: (f32, f32), pos: (f32, f32)) -> C
 }
 
 /// Handle native grabs before the input accumulator can merge a press and release.
-/// Window buttons remain ordinary Optics controls with their own click semantics.
+/// Win32 handles pointer activation of the published maximize target natively.
 #[derive(Default)]
 pub(crate) struct Gestures {
-    /// Read by the event callback before the next UI build. The lyrics
-    /// curtain replaces the navigation with its own interactive targets.
-    pub(crate) lyrics_visible: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Last completed layout, shared with the native hit-test regions.
+    pub(crate) caption: std::rc::Rc<std::cell::Cell<Caption>>,
     last_drag_press: Option<(Instant, f32, f32)>,
 }
 
@@ -222,7 +288,7 @@ impl Gestures {
             return Some(Action::Resize(edge));
         }
         let c = cluster(state, size.0)?;
-        if !c.draggable(size.0, x, y, self.lyrics_visible.get()) {
+        if !c.draggable(size.0, x, y, self.caption.get()) {
             return None;
         }
         if state.can_maximize
@@ -240,31 +306,31 @@ impl Gestures {
         state.can_show_window_menu
             && resize_edge(state, size, pos).is_none()
             && cluster(state, size.0)
-                .is_some_and(|c| c.draggable(size.0, pos.0, pos.1, self.lyrics_visible.get()))
+                .is_some_and(|c| c.draggable(size.0, pos.0, pos.1, self.caption.get()))
     }
 
-    pub(crate) fn on_event(&mut self, event: &portico_window::Event) -> bool {
-        if let Some(pos) = portico_window::event::secondary_press(event) {
+    pub(crate) fn on_event(&mut self, event: &portico_app::window::Event) -> bool {
+        if let Some(pos) = portico_app::window::event::secondary_press(event) {
             self.last_drag_press = None;
-            if let Some(size) = portico_window::window_get_geometry()
+            if let Some(size) = portico_app::window::window_get_geometry()
                 && self.menu_target(
-                    portico_window::window_state(),
+                    portico_app::window::window_state(),
                     (size.width as f32, size.height as f32),
                     pos,
                 )
             {
-                return !portico_window::window_show_window_menu(pos.0 as i32, pos.1 as i32);
+                return !portico_app::window::window_show_window_menu(pos.0 as i32, pos.1 as i32);
             }
             return true;
         }
-        let Some(pos) = portico_window::event::primary_press(event) else {
+        let Some(pos) = portico_app::window::event::primary_press(event) else {
             return true;
         };
-        let Some(size) = portico_window::window_get_geometry() else {
+        let Some(size) = portico_app::window::window_get_geometry() else {
             return true;
         };
         if let Some(action) = self.press(
-            portico_window::window_state(),
+            portico_app::window::window_state(),
             (size.width as f32, size.height as f32),
             pos,
             Instant::now(),
@@ -279,8 +345,8 @@ impl Gestures {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use portico_ui::{Input, MouseButton, Ui};
-    use portico_window::DecorationMode;
+    use portico_app::ui::{Input, MouseButton, Ui};
+    use portico_app::window::DecorationMode;
 
     fn client() -> WindowState {
         WindowState {
@@ -289,6 +355,56 @@ mod tests {
             can_minimize: true,
             ..WindowState::default()
         }
+    }
+
+    #[test]
+    fn snap_target_tracks_the_visible_maximize_or_restore_button() {
+        for can_minimize in [false, true] {
+            for maximized in [false, true] {
+                let mut state = WindowState {
+                    can_minimize,
+                    maximized,
+                    ..client()
+                };
+                let c = cluster(state, 800.0).unwrap();
+                let target = c.maximize_rect(state, Caption::Shell).unwrap();
+                assert_eq!(
+                    target.x + target.w,
+                    c.buttons.x + c.buttons.w - INSET - BUTTON
+                );
+                assert!(!c.draggable(800.0, target.x, target.y, Caption::Shell));
+                assert!(c.maximize_rect(state, Caption::Lyrics).is_none());
+                state.can_maximize = false;
+                assert!(c.maximize_rect(state, Caption::Shell).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn modal_scrim_withdraws_all_caption_targets_until_closed() {
+        let state = WindowState {
+            can_show_window_menu: true,
+            ..client()
+        };
+        let mut gestures = Gestures::default();
+        let size = (800.0, 600.0);
+        let cluster = cluster(state, size.0).unwrap();
+        for lyrics in [false, true] {
+            let caption = Caption::visible(lyrics, true);
+            gestures.caption.set(caption);
+            assert!(cluster.maximize_rect(state, caption).is_none());
+            for pos in [(120.0, 10.0), (680.0, 36.0)] {
+                assert!(!gestures.menu_target(state, size, pos));
+                assert_eq!(gestures.press(state, size, pos, Instant::now()), None);
+            }
+        }
+        gestures.caption.set(Caption::visible(false, false));
+        assert!(gestures.menu_target(state, size, (120.0, 10.0)));
+        assert!(
+            cluster
+                .maximize_rect(state, gestures.caption.get())
+                .is_some()
+        );
     }
 
     #[test]
@@ -412,7 +528,7 @@ mod tests {
         for x in [nav.x + nav.w, 780.0, 940.0, 1050.0] {
             assert_eq!(g.press(client(), size, (x, y), now), Some(Action::Move));
         }
-        g.lyrics_visible.set(true);
+        g.caption.set(Caption::Lyrics);
         for x in [40.0, size.0 * 0.5, 940.0, 1030.0] {
             assert_eq!(g.press(client(), size, (x, y), now), None);
         }

@@ -53,7 +53,7 @@ use crate::ui_widgets::tokens::{
 };
 use compose::{TableColumn, TableOpts, adjust_float_on_scroll, place_hovered, table, with_theme};
 use icons::{Glyph, Icons};
-use portico_ui::{
+use portico_app::ui::{
     Align, Band, Color, Frame, Insets, LayoutOpts, PlaceMode, PlaceOpts, Rect, Response, TextBuf,
 };
 use std::cell::RefCell;
@@ -125,7 +125,7 @@ pub(super) fn lyrics_curtain_geometry(height: f32, progress: f32) -> LyricsCurta
 // second, full-window rounded layer to this translated viewport.
 fn stage_viewport(
     frame: &mut Frame,
-    list: &optics_gfx::DisplayList,
+    list: &portico_app::gfx::DisplayList,
     revision: u64,
     width: f32,
     height: f32,
@@ -230,7 +230,7 @@ pub struct Galleries<'a> {
     pub playlists: &'a RefCell<ArtworkGallery<PlaylistId>>,
     pub queue: &'a ArtworkGallery<TrackId>,
     pub albums: &'a RefCell<ArtworkGallery<u64>>,
-    pub device: Option<&'a optics_gfx::Device>,
+    pub device: Option<&'a portico_app::gfx::Device>,
 }
 
 impl Galleries<'_> {
@@ -317,10 +317,10 @@ fn shell_geometry(width: f32, height: f32, queue_progress: f32) -> Shell {
 /// headless UI tests pass `None`.
 pub struct StageHost<'a> {
     pub renderer: &'a mut wavora_visuals::VisualRenderer,
-    pub device: Option<&'a optics_gfx::Device>,
+    pub device: Option<&'a portico_app::gfx::Device>,
     pub visuals: &'a wavora_visuals::SharedVisualState,
     pub compositor: &'a mut Option<StageCompositor>,
-    pub input: &'a portico_ui::Input,
+    pub input: &'a portico_app::ui::Input,
 }
 
 /// Optics releases a scroll node while its page is absent. Keep the offset
@@ -370,7 +370,7 @@ pub fn build(
     app_icons: &Icons,
     width: f32,
     height: f32,
-    window: portico_window::WindowState,
+    window: portico_app::window::WindowState,
     galleries: Galleries<'_>,
     stage_host: Option<StageHost<'_>>,
     search_buf: &mut WindowUi,
@@ -659,7 +659,7 @@ pub fn build(
                         let display_scale = frame.scale();
                         #[allow(unsafe_code)]
                         let text_scale = unsafe {
-                            portico_ui::sys::portico_ui_text_scale(frame.as_raw().cast_const())
+                            portico_app::ui::sys::portico_ui_text_scale(frame.as_raw().cast_const())
                         };
                         compositor.capture(
                             &search_buf.fonts.resolved,
@@ -720,7 +720,7 @@ pub fn build(
 
                     style::install(palette);
                     if let Some(captured) = capture {
-                        if captured.cursor_hint != portico_ui::CursorHint::Default {
+                        if captured.cursor_hint != portico_app::ui::CursorHint::Default {
                             frame.set_cursor_hint(captured.cursor_hint);
                         }
                         if captured.anim_pending {
@@ -948,7 +948,7 @@ pub fn build(
     transient_toast(app, frame, app_icons, width, height);
     kit::render_tooltip(frame, height);
     equalizer::end_frame();
-    action
+    action.filter(|_| !playlist_dialog.is_open())
 }
 
 pub(super) fn sync_vfx_track_meta(app: &App, vfx: &mut wavora_visuals::vfx::VfxManager) {

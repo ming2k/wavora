@@ -37,7 +37,9 @@ The packaging guard checks MIME registrations against the media crate.
 truth for what Wavora claims to open. The .desktop `MimeType=` line and the
 MIME mapping are derived from it; `crates/wavora-media/tests/packaging_sync.rs` and
 `scripts/check-packaging-sync.sh` fail the build on drift in either
-direction.
+direction. The [Windows packager](../../platforms/windows/scripts/package.py)
+generates Open With registrations from the extension list. Check those
+entries after installation and removal in a [disposable VM](../../platforms/windows/validation.md).
 
 | Extension | MIME type(s) |
 |---|---|
@@ -99,9 +101,10 @@ GStreamer decoder plugins.
 
 ## Security and Privacy
 
-**Local-first.** Zero network dependencies (verified: `cargo tree
---workspace` contains no HTTP/TLS client). All state lives under XDG
-directories; nothing leaves the machine. No telemetry, no crash reporting.
+**Local-first.** Wavora has no telemetry or crash reporting service.
+Playback works offline. [User data](configuration.md#file-locations)
+resides in per-user directories. Local desktop clients can read media
+metadata via MPRIS or Windows media controls.
 
 **Unsafe code.** All workspace packages deny unsafe code by default. Review
 local exceptions at the native boundaries, including image dimensions,
@@ -112,9 +115,11 @@ over-claiming. The Opus and ALAC tests decode real containers and verify the sam
 
 ## Portability and Internationalization
 
-**Platform matrix.** Linux with native Wayland; Vulkan 1.3 through Optics;
-GStreamer 1.20 or newer for output (see README for the build matrix). X11
-is not supported.
+**Platform matrix.** Linux releases use native Wayland, Optics Vulkan 1.3
+and GStreamer 1.20 or newer. X11 is unsupported. The [Windows 11 x64 release](../how-to/build-windows.md)
+uses Win32, Optics D3D12 and bundled
+GStreamer output plugins. See the [validation plan](../../platforms/windows/validation.md)
+for checks requiring a desktop and physical devices.
 
 **Internationalization.** Wavora supports English and Simplified Chinese. External packs supply their own names and descriptions. The [offline defaults](../adr/0018-typography.md) cover Latin and Simplified Chinese. Other scripts and emoji can depend on system fallback.
 

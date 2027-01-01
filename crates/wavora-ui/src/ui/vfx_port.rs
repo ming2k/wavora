@@ -74,7 +74,7 @@ thread_local! {
 /// Host resources required by [`vfx_viewport`] to prepare and display a frame.
 pub(super) struct VfxPortHost<'a> {
     pub renderer: &'a mut VisualRenderer,
-    pub device: Option<&'a optics_gfx::Device>,
+    pub device: Option<&'a portico_app::gfx::Device>,
     pub visuals: &'a SharedVisualState,
     pub artwork: Option<ArtworkTexture>,
 }

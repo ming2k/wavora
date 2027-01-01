@@ -241,8 +241,8 @@ fn choices_list(
         );
     }
     if kit::button_sm(frame, "import", t(Key::FontImport), None, Tone::Filled).clicked
-        && let Some(path) = portico_window::pick_file(Some(t(Key::FontImport)))
-            .and_then(|uri| portico_window::file_uri_to_path(&uri))
+        && let Some(path) = portico_app::window::pick_file(Some(t(Key::FontImport)))
+            .and_then(|uri| portico_app::window::file_uri_to_path(&uri))
     {
         match picker.catalog.import(Path::new(&path)) {
             Ok(faces) => {

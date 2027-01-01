@@ -4,7 +4,7 @@ use super::{
     ANALYZER_BANDS, EQ_BAND_COUNT, EQ_BAND_FREQUENCIES, EQ_MAX_GAIN_DB, EqualizerSettings, Palette,
 };
 use crate::ui_widgets::tokens::{analyzer::*, space};
-use optics_gfx::{CornerRadii, DisplayList, Encoder, Error};
+use portico_app::gfx::{CornerRadii, DisplayList, Encoder, Error};
 use wavora_domain::EQ_BAND_OCTAVES;
 use wavora_media::{ANALYZER_FREQUENCIES, DspChain};
 
@@ -286,7 +286,7 @@ fn stroke(enc: &mut Encoder, a: Point, b: Point, width: f32, color: u32) {
 mod tests {
     use super::*;
     use crate::ui_widgets::Appearance;
-    use optics_gfx::{Canvas, CanvasPassOptions};
+    use portico_app::gfx::{Canvas, CanvasPassOptions};
 
     fn chart(appearance: Appearance) -> Chart {
         Chart {

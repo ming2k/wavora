@@ -22,8 +22,9 @@ fn repo_root() -> PathBuf {
 
 #[test]
 fn desktop_mime_registration_matches_supported_mimes() {
-    let desktop = std::fs::read_to_string(repo_root().join("packaging/com.hihusky.wavora.desktop"))
-        .expect("packaging/com.hihusky.wavora.desktop");
+    let desktop =
+        std::fs::read_to_string(repo_root().join("platforms/linux/com.hihusky.wavora.desktop"))
+            .expect("platforms/linux/com.hihusky.wavora.desktop");
 
     let mut declared: Vec<&str> = desktop
         .lines()
@@ -41,7 +42,7 @@ fn desktop_mime_registration_matches_supported_mimes() {
 
     assert_eq!(
         declared, expected,
-        "packaging/com.hihusky.wavora.desktop MimeType= drifted from \
+        "platforms/linux/com.hihusky.wavora.desktop MimeType= drifted from \
          wavora_media::SUPPORTED_AUDIO_MIME_TYPES"
     );
 }

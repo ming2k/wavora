@@ -9,9 +9,9 @@ use super::icons::{Glyph, Icons};
 use super::style::palette;
 use crate::artwork::ArtworkTexture;
 use crate::ui_widgets::tokens::{collection, control, icon, radius, space, type_scale};
-use portico_ui::IconId;
-use portico_ui::motion::{Spring, SpringParams};
-use portico_ui::{
+use portico_app::ui::IconId;
+use portico_app::ui::motion::{Spring, SpringParams};
+use portico_app::ui::{
     Align, Band, Color, Frame, Insets, LayoutOpts, PlaceMode, PlaceOpts, Rect, Response,
     SliderOpts, Style, TextBuf,
 };
@@ -495,7 +495,7 @@ pub fn take_search_focus_request() -> bool {
 #[allow(unsafe_code)]
 pub fn clear_focus(frame: &mut Frame) {
     // SAFETY: `as_raw()` is live inside this frame; 0 is the documented "no widget" id.
-    unsafe { portico_ui::sys::portico_ui_set_focus(frame.as_raw(), 0) };
+    unsafe { portico_app::ui::sys::portico_ui_set_focus(frame.as_raw(), 0) };
     mark_animation_pending();
 }
 
@@ -827,13 +827,13 @@ pub enum Tone {
 fn muted_ink_motion(
     rest: Color,
     p: crate::ui_widgets::Palette,
-    motion: portico_ui::NodeMotion,
+    motion: portico_app::ui::NodeMotion,
 ) -> Color {
     rest.lerp(p.text, motion.hover_t)
         .lerp(p.text_secondary, motion.active_t * 0.25)
 }
 
-fn accent_ink_motion(p: crate::ui_widgets::Palette, motion: portico_ui::NodeMotion) -> Color {
+fn accent_ink_motion(p: crate::ui_widgets::Palette, motion: portico_app::ui::NodeMotion) -> Color {
     p.accent_ink
         .lerp(p.accent_ink_hover, motion.hover_t)
         .lerp(p.accent, motion.active_t * 0.30)
@@ -842,7 +842,7 @@ fn accent_ink_motion(p: crate::ui_widgets::Palette, motion: portico_ui::NodeMoti
 fn icon_button_style(
     p: crate::ui_widgets::Palette,
     tone: Tone,
-    motion: portico_ui::NodeMotion,
+    motion: portico_app::ui::NodeMotion,
 ) -> (Color, Color, f32) {
     match tone {
         Tone::Danger => {
@@ -877,7 +877,7 @@ fn icon_button_style(
 fn frameless_icon_button_fg(
     p: crate::ui_widgets::Palette,
     active: bool,
-    motion: portico_ui::NodeMotion,
+    motion: portico_app::ui::NodeMotion,
 ) -> Color {
     if active {
         accent_ink_motion(p, motion)
@@ -889,7 +889,7 @@ fn frameless_icon_button_fg(
 fn button_style(
     p: crate::ui_widgets::Palette,
     tone: Tone,
-    motion: portico_ui::NodeMotion,
+    motion: portico_app::ui::NodeMotion,
 ) -> (Color, Color) {
     match tone {
         Tone::Danger => (
@@ -935,7 +935,7 @@ fn render_icon_button(
     bg: Color,
     fg: Color,
     round: f32,
-    motion: portico_ui::NodeMotion,
+    motion: portico_app::ui::NodeMotion,
 ) -> Response {
     let drawn_glyph = glyph_size * (1.0 - 0.06 * motion.active_t);
     let (response, ()) = frame
@@ -2305,7 +2305,7 @@ pub const CARD_PADDING: f32 = space::LG;
 /// Scrollable cards put padding inside the scroll area to keep its gutter clear.
 pub fn card_surface<'a, 'frame>(
     frame: &'a mut Frame<'frame>,
-) -> portico_ui::FlexBuilder<'a, 'frame> {
+) -> portico_app::ui::FlexBuilder<'a, 'frame> {
     frame
         .column()
         .cross(Align::Stretch)
@@ -2450,12 +2450,12 @@ mod tests {
     fn frameless_tones_stay_transparent_across_rest_hover_and_press() {
         use crate::ui_widgets::{Appearance, Palette};
 
-        let rest = portico_ui::NodeMotion::default();
-        let hovered = portico_ui::NodeMotion {
+        let rest = portico_app::ui::NodeMotion::default();
+        let hovered = portico_app::ui::NodeMotion {
             hover_t: 1.0,
             active_t: 0.0,
         };
-        let pressed = portico_ui::NodeMotion {
+        let pressed = portico_app::ui::NodeMotion {
             hover_t: 1.0,
             active_t: 1.0,
         };
@@ -2671,7 +2671,7 @@ mod tests {
 
     #[test]
     fn segmented_switches_selection_on_click_and_triggers_spring() {
-        use portico_ui::{Input, MouseButton, Ui};
+        use portico_app::ui::{Input, MouseButton, Ui};
 
         let mut ui = Ui::headless().expect("headless optics ui");
         let size = (320.0, 80.0);
@@ -2747,7 +2747,7 @@ mod tests {
 
     #[test]
     fn unipolar_fader_slider_responds_to_pointer_drag() {
-        use portico_ui::{Input, MouseButton, Ui};
+        use portico_app::ui::{Input, MouseButton, Ui};
 
         let mut ui = Ui::headless().expect("headless optics ui");
         let size = (240.0, 60.0);

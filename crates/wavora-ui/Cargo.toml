@@ -5,15 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Optics interface presentation, widgets, and frame rendering for Wavora"
+links = "wavora_ui"
+description = "Portico interface presentation, widgets, and frame rendering for Wavora"
 
 [dependencies]
 crossbeam-channel.workspace = true
 image.workspace = true
 portico-app.workspace = true
-optics-gfx.workspace = true
-portico-ui.workspace = true
-portico-window.workspace = true
 roxmltree.workspace = true
 svgtypes.workspace = true
 thiserror.workspace = true
@@ -24,6 +22,7 @@ wavora-i18n.workspace = true
 wavora-library.workspace = true
 wavora-media.workspace = true
 wavora-visuals.workspace = true
+wavora-platform.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
@@ -46,9 +45,3 @@ cast_precision_loss = "allow"
 
 [build-dependencies]
 optics-build.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-async-channel = "2.5"
-zruntime = { version = "0.2", features = ["helper"] }
-futures-lite = "2.6"
-mpris-server = "0.11"

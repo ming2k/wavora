@@ -12,11 +12,29 @@
 pub mod abi;
 pub mod compiler;
 pub mod conditioning;
+#[cfg(target_os = "linux")]
 pub mod gpu;
 pub mod lyrics_raster;
 pub mod manager;
 pub mod manifest;
 pub mod sentinel;
+#[cfg(optics_dxil_kernel)]
+mod storage;
+
+/// Verify an offscreen Chroma Wave dispatch and pixel readback.
+///
+/// # Errors
+/// Fails if the device or shader cannot produce an opaque, nonuniform frame.
+#[cfg(windows)]
+pub fn check_graphics() -> Result<&'static str, String> {
+    #[cfg(optics_dxil_kernel)]
+    {
+        storage::check()?;
+        Ok("Optics D3D12 Chroma Wave frame OK")
+    }
+    #[cfg(not(optics_dxil_kernel))]
+    Err("This Optics build has no D3D12 storage kernel API".into())
+}
 
 pub use abi::{
     VFX_ACCUM_CHANNELS, VFX_AUDIO_TEX_HEIGHT, VFX_AUDIO_TEX_WIDTH, VFX_CLICK_DRAG_THRESHOLD_PX,
@@ -38,6 +56,7 @@ pub use conditioning::{
     DEFAULT_SMOOTHING, DEFAULT_SPECTRUM_SPATIAL_SMOOTH, DEFAULT_SPECTRUM_TILT, PitchVisualTracker,
     VfxConditioningOverrides, condition_spectrum, condition_spectrum_for_vfx,
 };
+#[cfg(target_os = "linux")]
 pub use gpu::VfxGpuState;
 pub use lyrics_raster::{
     AsyncLyricRasterizer, LYRIC_TEX_HEIGHT, LYRIC_TEX_WIDTH, RasterizedLyric, RasterizedTrackInfo,

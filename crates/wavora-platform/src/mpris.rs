@@ -238,7 +238,7 @@ impl Player {
     }
 }
 
-pub(super) struct Session {
+pub struct Session {
     requests: Receiver<Request>,
     state: Shared,
     changed: Sender<()>,
@@ -247,7 +247,7 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub(super) fn start(app: &App, wake: impl Fn() + Send + Sync + 'static) -> Option<Self> {
+    pub fn start(app: &App, wake: impl Fn() + Send + Sync + 'static) -> Option<Self> {
         let initial = Snapshot::read(app, None);
         let state = Arc::new(Mutex::new(initial.clone()));
         let (tx, requests) = bounded(32);
@@ -284,7 +284,7 @@ impl Session {
         })
     }
 
-    pub(super) fn dispatch(&self, app: &mut App) -> bool {
+    pub fn dispatch(&self, app: &mut App) -> bool {
         let mut applied = false;
         for _ in 0..self.requests.len() {
             let Ok(request) = self.requests.try_recv() else {
@@ -300,7 +300,7 @@ impl Session {
         applied
     }
 
-    pub(super) fn publish(&self, app: &App) {
+    pub fn publish(&self, app: &App) {
         if self.changed.is_closed() {
             return;
         }
@@ -475,6 +475,10 @@ impl PlayerInterface for Player {
     async fn volume(&self) -> fdo::Result<f64> {
         Ok(self.snapshot().volume)
     }
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "MPRIS sends doubles, App stores unit gain as f32"
+    )]
     async fn set_volume(&self, value: f64) -> zbus::Result<()> {
         if !value.is_finite() {
             return Err(fdo::Error::InvalidArgs("Volume must be finite".into()).into());

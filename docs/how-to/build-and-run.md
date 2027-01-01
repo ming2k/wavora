@@ -1,14 +1,19 @@
 # How to Build, Install, and Run Wavora
 
-This guide covers installing a prebuilt release tarball, building Wavora from
-source with statically linked Portico and Optics libraries, and verifying the desktop
-install layout.
+This guide covers Linux tarballs, source builds with statically linked
+Portico and Optics, and desktop installation. For Windows, see the
+[Windows 11 build guide](build-windows.md).
 
 ## Install a Release Tarball
 
 Run `uname -m` to identify your Linux architecture (`x86_64` or `aarch64`).
 Download the corresponding `.tar.xz` archive and its matching `.sha256`
 file from the [latest release](https://github.com/ming2k/wavora/releases/latest).
+For tag `vX.Y.Z`, choose `wavora-vX.Y.Z-x86_64-linux.tar.xz` or
+`wavora-vX.Y.Z-aarch64-linux.tar.xz`. Releases with Windows packages
+also include `SHA256SUMS` for all four packages. You only need the
+matching archive and its `.sha256` file for the commands below.
+
 The archive includes statically linked Portico and Optics and sidecar read-only font assets.
 The system must provide libopus, Vulkan 1.3, Wayland and GStreamer 1.20+ with
 an audio sink.
@@ -40,35 +45,17 @@ sha256sum -c wavora-v*-"$arch"-linux.tar.xz.sha256 &&
   cd wavora-v*-"$arch"-linux
 ```
 
-For desktop integration, run the following from the extracted directory.
+For desktop integration, run the installer from the extracted directory.
+It copies the player, both fonts, licenses, icons, desktop entry and AppStream
+metadata. Older archives without the script can still run in place with
+`./bin/wavora`. Keep `bin/` and `share/` together when moving the player.
 
 ```bash
-PREFIX=${PREFIX:-$HOME/.local}
-install -Dm755 bin/wavora "$PREFIX/bin/wavora"
-install -Dm644 share/applications/com.hihusky.wavora.desktop \
-    "$PREFIX/share/applications/com.hihusky.wavora.desktop"
-install -Dm644 share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg \
-    "$PREFIX/share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg"
-for size in 16 24 32 48 64 128 256 512; do
-    install -Dm644 "share/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png" \
-        "$PREFIX/share/icons/hicolor/${size}x${size}/apps/com.hihusky.wavora.png"
-done
-install -Dm644 share/metainfo/com.hihusky.wavora.metainfo.xml \
-    "$PREFIX/share/metainfo/com.hihusky.wavora.metainfo.xml"
-install -Dm644 share/wavora/fonts/cormorant-garamond/CormorantGaramond-Variable.ttf \
-    "$PREFIX/share/wavora/fonts/cormorant-garamond/CormorantGaramond-Variable.ttf"
-install -Dm644 share/wavora/fonts/noto-sans-sc/NotoSansSC-Variable.ttf \
-    "$PREFIX/share/wavora/fonts/noto-sans-sc/NotoSansSC-Variable.ttf"
-install -Dm644 LICENSE "$PREFIX/share/licenses/wavora/LICENSE"
-install -Dm644 share/licenses/wavora/cormorant-garamond/OFL.txt \
-    "$PREFIX/share/licenses/wavora/cormorant-garamond/OFL.txt"
-install -Dm644 share/licenses/wavora/noto-sans-sc/OFL.txt \
-    "$PREFIX/share/licenses/wavora/noto-sans-sc/OFL.txt"
+PREFIX="$HOME/.local" scripts/install.sh
 ```
 
-Ensure `$PREFIX/bin` is on the desktop session's `PATH` so the launcher
-can find Wavora. For a system-wide installation, set `PREFIX=/usr/local`
-before running the block with write access to that directory.
+Ensure the desktop session has `$HOME/.local/bin` on its `PATH`. For a system
+installation, use `PREFIX=/usr/local` with write access to that directory.
 
 ## Build from Source
 
@@ -90,31 +77,34 @@ before running the block with write access to that directory.
 
 ### Build Wavora
 
-Use a clean checkout without a local Cargo patch. The archive supplies
-both the Rust packages and the native libraries with bundled shaders.
-Cargo keeps the pinned Git identities in `Cargo.lock`. The following
-commands set up that source for every Cargo command in this checkout.
+From a clean checkout with the published Git pins in `Cargo.lock`, run
 
 ```bash
-set -eu
-scripts/fetch-optics.py ../wavora-optics
-ln -s "$PWD/../wavora-optics/source.toml" .cargo/config.toml
-cargo fetch --locked
-cargo build --workspace --release --frozen
+scripts/build-release.py
 ```
 
-The script checks the SHA-256 pinned in `Cargo.toml` before extracting into
-a new directory. To use a local archive, pass `--archive FILE` to the script.
-With all registry crates staged, skip `cargo fetch` and build offline.
-Leave `OPTICS_SOURCE_DIR` and `OPTICS_BUILD_DIR` unset. Cargo reads the
-Rust crates directly from the archive and Meson finds the same source tree.
+This command fetches the pinned Optics release with compiled shaders, verifies
+its SHA-256 and resolves Portico through Cargo. It builds the required static
+libraries once, then runs Cargo with the lockfile frozen. The generated
+configuration and native SDKs stay in `.wavora-sdk/` inside this checkout.
+The script leaves `.cargo/config.toml` alone. Running `cargo clean` clears
+Cargo outputs and keeps the verified SDK cache available offline.
 
-The archive includes Cargo checksums and each crate names its own workspace.
-You can also extract it inside the application directory in a sandbox.
-On an upgrade, move the old extraction aside and run the fetch script
-again at the same location. To use Git and Slang instead, remove only
-the symlink created above. Leave the local development patch in place
-in linked worktrees.
+Use `scripts/build-release.py --offline` to rebuild from the cache. For a
+disconnected first build, provide `--offline --archive /path/to/optics-VERSION.tar.xz`
+and a Cargo cache containing the locked Portico and registry dependencies.
+The script checks the cached sources against the archive on each run.
+If it reports changed files, move the affected extraction directory aside
+and prepare it again from a trusted archive.
+
+To use Git sources with Slang installed, run
+`cargo build --workspace --release --locked` directly. To reuse the
+prepared SDKs with other Cargo commands, run
+
+```bash
+config=$(scripts/build-release.py --prepare-only)
+cargo --config "$config" check --frozen -p wavora
+```
 
 Check runtime libraries and create the archive in `target/stage/`. The
 script uses `CARGO_TARGET_DIR` when set. It checks runtime dependencies and
@@ -125,6 +115,30 @@ patches so the release uses the version in `Cargo.lock`.
 ```bash
 scripts/package-release.sh
 ```
+
+## Install from Source
+
+After the release build, run the same installer from the repository root.
+It reads `$CARGO_TARGET_DIR/release/wavora` (default `target/release/wavora`).
+Installation is explicit and works offline.
+
+```bash
+PREFIX="$HOME/.local" scripts/install.sh
+```
+
+If Cargo manages the executable, use the same absolute prefix for both
+steps. The second command installs only the contents of `share/`, leaving
+Cargo's binary untouched. Repeat it after upgrades to refresh the assets.
+
+```bash
+config=$(scripts/build-release.py --prepare-only)
+cargo --config "$config" install --path . --frozen --root "$HOME/.local"
+PREFIX="$HOME/.local" scripts/install.sh --assets-only
+```
+
+Distribution packagers can stage a complete installation under a temporary
+root with `DESTDIR="$PWD/pkg" PREFIX=/usr scripts/install.sh`. The player
+locates its fonts relative to the executable when moved to the final prefix.
 
 ## Run Wavora
 
@@ -144,16 +158,17 @@ command.
 
 ## Install Manifest
 
-The files below make up a complete desktop installation and match the source
-paths under `packaging/`:
+The [Linux installer](../../scripts/install.sh) combines the player,
+desktop files and shared assets into the following layout.
 
 | Installed Path | Source in Repository | Purpose |
 | :--- | :--- | :--- |
 | `$PREFIX/bin/wavora` | `target/release/wavora` | Main application binary |
-| `$PREFIX/share/applications/com.hihusky.wavora.desktop` | `packaging/com.hihusky.wavora.desktop` | Freedesktop launcher entry and supported audio MIME registrations |
-| `$PREFIX/share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg` | `packaging/com.hihusky.wavora.svg` | Scalable application icon |
-| `$PREFIX/share/icons/hicolor/<size>/apps/com.hihusky.wavora.png` | `packaging/icons/hicolor/<size>/apps/com.hihusky.wavora.png` | Raster application icons (`16x16`–`512x512`) |
-| `$PREFIX/share/metainfo/com.hihusky.wavora.metainfo.xml` | `packaging/com.hihusky.wavora.metainfo.xml` | AppStream metadata |
+| `$PREFIX/share/licenses/wavora/LICENSE` | `LICENSE` | Wavora license |
+| `$PREFIX/share/applications/com.hihusky.wavora.desktop` | `platforms/linux/com.hihusky.wavora.desktop` | Freedesktop launcher entry and supported audio MIME registrations |
+| `$PREFIX/share/icons/hicolor/scalable/apps/com.hihusky.wavora.svg` | `assets/brand/wavora-bounce.svg` | Scalable application icon |
+| `$PREFIX/share/icons/hicolor/<size>/apps/com.hihusky.wavora.png` | `platforms/linux/icons/hicolor/<size>/apps/com.hihusky.wavora.png` | Raster application icons (`16x16`–`512x512`) |
+| `$PREFIX/share/metainfo/com.hihusky.wavora.metainfo.xml` | `platforms/linux/com.hihusky.wavora.metainfo.xml` | AppStream metadata |
 | `$PREFIX/share/wavora/fonts/cormorant-garamond/CormorantGaramond-Variable.ttf` | `assets/fonts/cormorant-garamond/CormorantGaramond-Variable.ttf` | Offline display typeface (optional when unbundled) |
 | `$PREFIX/share/wavora/fonts/noto-sans-sc/NotoSansSC-Variable.ttf` | `assets/fonts/noto-sans-sc/NotoSansSC-Variable.ttf` | Offline Latin + Simplified Chinese typeface (optional when unbundled) |
 | `$PREFIX/share/licenses/wavora/{cormorant-garamond,noto-sans-sc}/OFL.txt` | `assets/fonts/{cormorant-garamond,noto-sans-sc}/OFL.txt` | SIL Open Font License notices |

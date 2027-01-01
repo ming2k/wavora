@@ -1,7 +1,7 @@
 use crossbeam_channel::Sender;
 use image::imageops::FilterType;
-use optics_gfx::{Device, Format, Image};
 use portico_app::Application;
+use portico_app::gfx::{Device, Format, Image};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;

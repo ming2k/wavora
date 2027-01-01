@@ -1,0 +1,36 @@
+[package]
+name = "wavora-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Desktop media sessions and OS integrations for Wavora"
+
+[dependencies]
+wavora-app.workspace = true
+wavora-domain.workspace = true
+wavora-media.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+crossbeam-channel.workspace = true
+windows = { version = "0.62.2", features = [
+    "Foundation", "Media", "Win32_Foundation", "Win32_System_WinRT",
+    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+async-channel = "2.5"
+zruntime = { version = "0.2", features = ["helper"] }
+futures-lite = "2.6"
+mpris-server = "0.11"
+
+[dev-dependencies]
+crossbeam-channel.workspace = true
+tempfile = "3"
+wavora-library.workspace = true
+wavora-media = { workspace = true, features = ["test-audio"] }
+wavora-visuals.workspace = true
+
+[lints]
+workspace = true

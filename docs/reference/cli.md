@@ -19,10 +19,18 @@ wavora playlist --help
 | `-V`, `--version` | Show the version. |
 | `--visuals` | Alias for `--lyrics`. |
 | `--lyrics` | Opens the lyrics stage on startup. |
+| `--check-runtime` | Windows. Load the playback plugins and send silent PCM to a test sink. |
+| `--check-graphics` | Windows development builds with the Optics storage kernel. Dispatch built-in Chroma Wave offscreen and check that the returned pixels are opaque and vary across the frame. Optics 0.0.142 lacks this kernel. |
+
+Each Windows probe takes the first argument position and exits with a
+nonzero status on failure. Test the [interactive desktop](../how-to/build-windows.md#open-the-player)
+separately for window behavior and audible playback.
 
 ## Positional Arguments
 
-Pass existing local paths or `file://` URIs. Wavora ignores nonexistent paths.
+Pass existing local paths or `file://` URIs. On Windows, examples include
+`file:///C:/Music/Track%201.flac` and `file://server/share/Track.flac`.
+Wavora ignores nonexistent paths.
 
 - `AUDIO_FILE` adds a supported file to the scan. Wavora starts playback
   with the first supported file once it appears in the catalog. The library
@@ -30,7 +38,7 @@ Pass existing local paths or `file://` URIs. Wavora ignores nonexistent paths.
 - `MUSIC_DIRECTORY` adds a watched library root and scans it immediately,
   including when the saved scan policy is manual.
 - `VFX_PACK` installs a local `.wvfx` archive. Use **Settings → VFX** for
-  [other pack formats](visuals.md#installing-packs).
+  [other pack formats](visuals.md#installing-packs). External packs render on Linux.
 
 ## Examples
 
