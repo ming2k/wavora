@@ -106,11 +106,19 @@ default catalog. The variable does not isolate Windows installer registry
 changes. Use [a disposable guest](../../platforms/windows/validation.md)
 for setup tests.
 
-On Windows, Optics 0.0.142 uses Direct3D 12 hardware by default. Set
-`OPTICS_GFX_D3D12_WARP=1` before launch to select [software rendering](../how-to/build-windows.md#software-rendering-in-a-vm).
+On Windows, set `OPTICS_GFX_D3D12_WARP` before starting Wavora.
+The value applies to the whole Direct3D 12 device, including Chroma Wave.
+
+| Value | Adapter selection |
+|---|---|
+| `auto` | Wavora default. Try hardware first, then WARP if no compatible hardware adapter is found. |
+| `0` | Require compatible hardware. |
+| `1` | Force [software rendering with WARP](../how-to/build-windows.md#software-rendering-in-a-vm). |
+
 The [desktop test helper](../how-to/build-windows.md#open-the-player)
-defaults to WARP and accepts `0` to select hardware. Automatic fallback
-to WARP requires an unpublished Optics change.
+defaults to `1` for repeatability. Set `auto` explicitly to reproduce
+normal launch behavior. Adapter enumeration errors, driver failures and
+allocation failures can still prevent device creation in automatic mode.
 
 The following variables apply to Linux.
 

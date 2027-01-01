@@ -3,11 +3,13 @@ use std::{env, fs, path::PathBuf, process::Command};
 fn main() {
     optics_build::relay_rpaths(&["DEP_OPTICS_GFX_RS_RPATHS"], false);
     println!("cargo::rustc-check-cfg=cfg(optics_dxil_kernel)");
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
-        || env::var("DEP_OPTICS_GFX_RS_STORAGE_KERNEL").as_deref() != Ok("1")
-    {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    assert!(
+        env::var("DEP_OPTICS_GFX_RS_STORAGE_KERNEL").as_deref() == Ok("1"),
+        "Windows requires the Optics D3D12 storage kernel API"
+    );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let module = naga::front::wgsl::parse_str(concat!(
         include_str!("src/vfx/storage.wgsl"),

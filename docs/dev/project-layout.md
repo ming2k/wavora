@@ -51,7 +51,7 @@ scripts/
 | :--- | :--- |
 | `Cargo.toml` | Workspace members, shared dependencies (pinned Portico and Optics releases with `features = ["static"]`), `unsafe_code = "deny"`, pedantic Clippy lints |
 | `.config/nextest.toml` | Local (`15s` slow-timeout, 0 retries) and CI (`retries = 1`, `immediate-final`) test profiles |
-| `.cargo/optics-local.toml` | Opt-in local SDK `[patch]` and `OPTICS_DYNAMIC=1` template for `wavora-local` |
+| `.cargo/optics-local.toml` | Windows guest SDK overrides and template for the [Linux host config](guides/local-worktree.md#linux-development-build) |
 | `.githooks/pre-commit` | Runs sync guards and protects `Cargo.lock` when local SDK patches are active |
 | `.github/workflows/ci.yml` | `sync-guards` (compile-free) and `verify` (`fmt`, `clippy`, `nextest`, doc tests, release build, ELF checks and packaged CLI smoke test) |
 | `.github/workflows/windows.yml` | Windows GNU build with pinned SDKs, installer packaging and validation when requested or called by Release |

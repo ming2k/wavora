@@ -9,11 +9,12 @@ elevation of the controls.
 
 The host owns navigation and playback. Linux uses the Vulkan bindless
 shader interface. The [Windows release](../how-to/build-windows.md)
-uses D3D12 for the UI. Running Chroma Wave on Windows requires an
-unpublished Optics extension. That development build compiles the WGSL
-effect to DXIL at build time and transfers one fixed-size image per
-update. This limits the transfer size on WARP. The development kernel cannot
-bind the multiple images and buffers required by external packs.
+uses D3D12 for the UI and built-in Chroma Wave. The build translates
+the shared WGSL source to HLSL, compiles it to DXIL and embeds it in the
+player. Each update reads back one 512 × 288 image and uploads it to
+the canvas. This bounds the transfer size on WARP. The Windows kernel
+accepts a single storage buffer. External packs require multiple images
+and buffers.
 
 On Linux, each external GPU VFX pack is a
 self-contained visual experience with an optional internal multi-pass pipeline

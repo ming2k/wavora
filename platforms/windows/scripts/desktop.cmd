@@ -30,9 +30,7 @@ if not exist "%exe%" (
 if /i "%~1"=="--check" (
     "%exe%" --version || exit /b 1
     "%exe%" --check-runtime || exit /b 1
-    if exist "%sdk%\optics-local\libs\gfx\include\optics\gfx\storage_kernel.h" (
-        "%exe%" --check-graphics || exit /b 1
-    )
+    "%exe%" --check-graphics || exit /b 1
     exit /b 0
 )
 rem The decoder seek fixture consists of sample counters, not audible audio.

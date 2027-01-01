@@ -131,11 +131,8 @@ def probe(exe, tmp):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GST_", "WAVORA_", "OPTICS_"))}
     env.update(PATH=str(Path(env["SYSTEMROOT"]) / "System32"),
                GST_REGISTRY_1_0=str(tmp / "registry.bin"), WAVORA_SANDBOX=str(tmp))
-    checks = ["--version", "--check-runtime"]
-    if os.getenv("WAVORA_CHECK_GRAPHICS") == "1":
-        env["OPTICS_GFX_D3D12_WARP"] = "1"
-        checks.append("--check-graphics")
-    for arg in checks:
+    env["OPTICS_GFX_D3D12_WARP"] = "1"
+    for arg in ("--version", "--check-runtime", "--check-graphics"):
         check = subprocess.run([exe, arg], cwd=tmp, env=env, capture_output=True, timeout=45)
         output = (check.stdout + check.stderr).decode(errors="replace").strip()
         print(arg, output, flush=True)

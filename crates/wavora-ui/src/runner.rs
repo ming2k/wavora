@@ -93,9 +93,9 @@ pub enum UiError {
     Window(#[from] portico_app::RunError),
 }
 
-/// First releases after the native platform split.
-pub const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 142);
-pub const MINIMUM_LINKED_PORTICO: (u32, u32, u32) = (0, 0, 6);
+/// Minimum graphics SDK pair for Windows storage kernels and native captions.
+pub const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 143);
+pub const MINIMUM_LINKED_PORTICO: (u32, u32, u32) = (0, 0, 7);
 
 // A pre-1.0 patch release may change C descriptor layouts. The dependency
 // floor controls the release pin. The selected headers control the binary ABI.

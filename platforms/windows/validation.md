@@ -17,15 +17,18 @@ Extract the portable ZIP on a Windows desktop. Run the following
 from the project root, pointing to the extracted executable. The probe
 uses a fresh test data directory, logs errors there and closes its own
 window. It checks the app-drawn frame and native Win32 hit regions
-provided by Portico 0.0.6.
+provided by Portico.
 
 ```powershell
 .\platforms\windows\scripts\verify-window.ps1 -Exe .\Wavora\bin\wavora.exe
 ```
 
-On hardware with a compatible Direct3D 12 adapter, run once with default
-adapter selection and again with `-Warp` for software rendering. In a VM
-without such an adapter, use `-Warp` on every run. The probe checks hit testing and sends three pairs of
+Run once with the default adapter policy, then repeat with `-Warp`
+to force software rendering. In a VM without compatible Direct3D 12
+hardware, the default policy should try WARP automatically. A successful
+run in that environment exercises software rendering.
+
+The probe checks hit testing and sends three pairs of
 maximize and restore clicks directly to the new window. It leaves the mouse
 pointer alone. The maximized **client** must fill the monitor work area.
 The restored window must return to its original position and size, with a
@@ -74,15 +77,20 @@ The script checks the portable distribution before installation. It removes
 inherited development and GStreamer paths from each child process, uses a
 fresh plugin cache and starts the program from outside its installation
 directory. It checks the exact version and exercises a silent PCM pipeline.
-It then performs a per-user installation, a same-version reinstall and an
+For the current build, `--check-graphics` also validates one offscreen
+Chroma Wave frame with the default adapter selection. Check the log for
+`Optics D3D12 Chroma Wave frame OK`. The installation sequence includes
+a per-user installation, a same-version reinstall and an
 uninstall. It checks the registered version, install location, Open With
 command and advertised audio extensions. A sentinel in the isolated data
 directory must survive. A reinstall alone cannot verify version upgrades.
 
-On a second fresh overlay, repeat the check with an older compatible
-release supporting the same CLI probes and file registrations. Substitute
-its version for `A.B.C`. If no compatible older build exists, record that
-the upgrade path remains untested.
+On a second fresh overlay, supply an older installer such as Wavora
+0.0.32. The earlier build must support the runtime check and file
+registrations. The script skips the graphics check for that installer,
+then runs it on the upgraded player. Substitute the earlier version for
+`A.B.C`. If there is no compatible older build, record that the upgrade
+path remains untested.
 
 ```powershell
 .\verify-install.ps1 @release -DisposableVM -PreviousInstaller '.\Wavora-A.B.C-x64-Setup.exe' -PreviousVersion 'A.B.C'
@@ -108,7 +116,7 @@ the sample folder outside the installation directory.
 $env:WAVORA_SANDBOX = Join-Path $env:TEMP ([guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $env:WAVORA_SANDBOX
 $env:GST_REGISTRY_1_0 = Join-Path $env:WAVORA_SANDBOX 'registry.bin'
-$env:OPTICS_GFX_D3D12_WARP = '1'
+$env:OPTICS_GFX_D3D12_WARP = 'auto'
 & "$env:LOCALAPPDATA\Programs\Wavora\bin\wavora.exe" "$PWD\Samples"
 ```
 
@@ -129,10 +137,14 @@ $env:OPTICS_GFX_D3D12_WARP = '1'
 5. Upgrade while retaining the same sandbox. Check actual library entries,
    preferences and playlist contents before and after upgrade. Uninstall
    and confirm that user files and the original music remain intact.
-6. On supported physical hardware set `OPTICS_GFX_D3D12_WARP=0` and repeat
-   the graphics and audio checks. Collect frame timings, memory and device
-   loss diagnostics for each GPU. Software rendering cannot qualify a
-   hardware driver.
+6. Play the sample in **Settings → VFX** and verify that Chroma Wave
+   animates. Adjust **Audio Response** and **Glow**. Open the lyrics
+   stage and check the effect behind the timed lyrics. Resize the window
+   and confirm both views still show the effect at the new aspect ratio.
+7. Relaunch with `OPTICS_GFX_D3D12_WARP=1` for software rendering. On a
+   compatible physical GPU, repeat with `0` to require hardware. Collect
+   frame timings, memory and device loss diagnostics for each adapter.
+   Software rendering cannot qualify a hardware driver.
 
 ## Runtime boundaries
 

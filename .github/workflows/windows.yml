@@ -227,12 +227,7 @@ jobs:
               bash platforms/windows/scripts/build.sh verify
               profile=build-release
           fi
-          # The first public Optics SDK predates the D3D12 storage test.
-          checks=()
-          if [[ ! -f ../forma/workspace/optics-local/libs/gfx/include/optics/gfx/storage_kernel.h ]]; then
-              checks+=(--window-only)
-          fi
-          bash platforms/windows/scripts/sdk-tests.sh "$profile" "${checks[@]}"
+          bash platforms/windows/scripts/sdk-tests.sh "$profile"
 
       - name: Retain unsigned packages for testing
         if: inputs.package

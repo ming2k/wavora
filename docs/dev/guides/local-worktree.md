@@ -1,14 +1,20 @@
 # Local Portico and Optics development
 
 Use a linked Wavora worktree to keep local paths out of release builds.
-The template assumes these paths relative to Wavora.
+The Linux host and Windows guest use different paths relative to Wavora.
 
-- `../forma/workspace/optics-local` supplies graphics and text.
-- `../forma/workspace/portico-local` supplies the window, render adapter, UI and app.
+| Source | Linux host | Windows guest and CI |
+|---|---|---|
+| Optics graphics and text | `../forma/main/optics` | `../forma/workspace/optics-local` |
+| Portico window, render adapter, UI and app | `../forma/workspace/portico-local` | `../forma/workspace/portico-local` |
 
-Keep the three `local` branches together when testing unpublished SDK
-features. Each platform needs its own native build and Cargo output
-directories. For Windows, follow the [native Windows guide](../../how-to/build-windows.md).
+The host uses the primary Optics checkout. It needs no extra
+`optics-local` worktree. Match the Optics revision to the one in
+Portico's `crates/Cargo.toml`. When syncing to Windows, map the source
+trees to the guest paths in the table. Keep `.cargo/config.toml` and all
+Cargo and Meson outputs on the machine that created them. The
+[Windows build](../../how-to/build-windows.md) uses the checked-in
+[`.cargo/optics-local.toml`](../../../.cargo/optics-local.toml) unchanged.
 
 ## Linux development build
 
@@ -16,7 +22,7 @@ Build Optics first. Configure Portico with the same Optics pkg-config directory
 that Wavora will use. For new Meson trees, run the following from Wavora.
 
 ```bash
-optics="$PWD/../forma/workspace/optics-local"
+optics="$PWD/../forma/main/optics"
 portico="$PWD/../forma/workspace/portico-local"
 meson setup "$optics/build" "$optics" -Ddefault_library=both
 meson compile -C "$optics/build"
@@ -26,11 +32,19 @@ PKG_CONFIG_PATH="$optics/build/meson-uninstalled${PKG_CONFIG_PATH:+:$PKG_CONFIG_
 meson compile -C "$portico/build"
 ```
 
-If both trees are already configured, run just the two compile commands.
-Install the local Cargo overrides in a worktree without a custom Cargo config.
+If both Meson trees already use the paths above, run just the two compile
+commands. If Portico still points to a removed Optics build, configure it
+against the current Optics pkg-config directory before compiling.
+
+For a fresh Linux checkout, generate the ignored host config from the
+guest template. This rewrites the three Optics crate paths and
+`OPTICS_BUILD_DIR`. If `.cargo/config.toml` already exists, update those
+four paths in place and keep any unrelated settings.
 
 ```bash
-cp .cargo/optics-local.toml .cargo/config.toml
+( set -C
+  sed 's|forma/workspace/optics-local|forma/main/optics|g' .cargo/optics-local.toml > .cargo/config.toml
+)
 git config core.hooksPath .githooks
 cargo check -p wavora
 cargo tree -i portico-app

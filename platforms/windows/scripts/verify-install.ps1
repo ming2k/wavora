@@ -75,7 +75,7 @@ function Invoke-Checked([string] $File, [string] $Arguments, [string] $Step) {
     # Keep the developer's PATH and plugin registry out of every probe.
     $vars = $info.EnvironmentVariables
     foreach ($key in @($vars.Keys)) {
-        if ($key -like 'GST_*' -or $key -like 'WAVORA_*') { $vars.Remove($key) }
+        if ($key -like 'GST_*' -or $key -like 'WAVORA_*' -or $key -like 'OPTICS_*') { $vars.Remove($key) }
     }
     $vars['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
     $vars['WAVORA_SANDBOX'] = $sandbox
@@ -108,6 +108,12 @@ function Test-Distribution([string] $Exe, [version] $Expected, [string] $Step) {
     if ($reported -cne "wavora $Expected") { throw "Unexpected $Step version '$reported'" }
     $runtime = Invoke-Checked $Exe '--check-runtime' "$Step-runtime"
     if ($runtime -notmatch 'PCM pipeline OK') { throw "Unexpected $Step runtime result '$runtime'" }
+    # An older installer supplied for upgrade testing may lack this probe.
+    if ($Expected -eq $Version) {
+        $frame = Invoke-Checked $Exe '--check-graphics' "$Step-graphics"
+        if ($frame -notmatch 'D3D12 Chroma Wave frame OK') { throw "Unexpected $Step graphics result '$frame'" }
+        Write-Host "Passed $Step with the default adapter policy. $frame"
+    }
     Assert-UserData
     Write-Host "Passed $Step, Wavora $Expected and PCM playback plugins"
 }

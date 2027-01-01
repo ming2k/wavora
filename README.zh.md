@@ -10,7 +10,7 @@ Wavora 是一款适用于 **Linux（Wayland）** 和 **Windows 11 x64** 的本�
 
 ## 主要功能
 
-- **Linux 视效（VFX）** — 画面随音乐的频谱和响度实时变化。在「设置 → 视效」中可调节内置的「流光渐变」，也可[导入自定义视效包](docs/reference/visuals.md#installing-packs)（`.wvfx` 或 `.zip`）。
+- **视效（VFX）** — 在「设置 → 视效」中调节内置的「流光渐变」，在歌词舞台上观看随音乐变化的画面。Linux 还支持[导入自定义视效包](docs/reference/visuals.md#installing-packs)（`.wvfx` 或 `.zip`）。
 - **音效（SFX）** — 内置 [15 段均衡器（EQ）](docs/reference/configuration.md#equalizer)，支持预设和逐频段调节。还可调整前级增益、声场宽度，开启峰值限幅。
 - **[歌词](docs/reference/lyrics-format.md)** — 读取音频内嵌歌词及同名 TTML、LRC 文件，支持逐行同步、逐字高亮、和声与译文，也可自由滚动阅读纯文本。
 - **音乐库** — 自动跟踪本地目录变化，移动或重命名文件后保留歌单和播放记录。支持以 M3U8 或 JSON 格式[导入和导出歌单](docs/how-to/playlists.md)。
@@ -47,7 +47,7 @@ Wavora 内置 Noto Sans SC 和 Cormorant Garamond。在「设置 → 界面 → 
 
 先[校验下载文件](docs/how-to/build-windows.md#download-and-run)，再运行安装程序，或完整解压 ZIP 后打开 `Wavora\bin\wavora.exe`。播放器依赖随包提供的 DLL、插件和字体，不能单独分发 `wavora.exe`。
 
-Wavora 自行绘制标题栏，使用 Direct3D 12 渲染界面。虚拟机没有兼容显卡时，可[启用 WARP 软件渲染](docs/how-to/build-windows.md#software-rendering-in-a-vm)。Windows 发行包暂不支持内置「流光渐变」及第三方视效包。开发构建的功能差异见 [SDK 对照表](docs/how-to/build-windows.md#choose-the-source-set)。
+Wavora 自行绘制标题栏，使用 Direct3D 12 渲染界面。搭载 Optics 0.0.143 的版本支持「流光渐变」，找不到兼容显卡时会自动尝试 [WARP 软件渲染](docs/how-to/build-windows.md#software-rendering-in-a-vm)。如仍在使用 Wavora 0.0.32，请参阅[版本差异](docs/how-to/build-windows.md#choose-the-source-set)。
 
 [使用文档](docs/index.md) · [项目治理](docs/governance.md)
 

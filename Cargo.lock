@@ -1308,8 +1308,8 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "optics-build"
-version = "0.0.142"
-source = "git+https://github.com/formastack/optics?rev=4f2099d7f506d001dafac4f19b07c25862a8614d#4f2099d7f506d001dafac4f19b07c25862a8614d"
+version = "0.0.143"
+source = "git+https://github.com/formastack/optics?rev=e54b6cdd6109df9f6e8c737e78c2bdd4557855b0#e54b6cdd6109df9f6e8c737e78c2bdd4557855b0"
 dependencies = [
  "bindgen",
  "pkg-config",
@@ -1317,8 +1317,8 @@ dependencies = [
 
 [[package]]
 name = "optics-gfx"
-version = "0.0.142"
-source = "git+https://github.com/formastack/optics?rev=4f2099d7f506d001dafac4f19b07c25862a8614d#4f2099d7f506d001dafac4f19b07c25862a8614d"
+version = "0.0.143"
+source = "git+https://github.com/formastack/optics?rev=e54b6cdd6109df9f6e8c737e78c2bdd4557855b0#e54b6cdd6109df9f6e8c737e78c2bdd4557855b0"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -1326,8 +1326,8 @@ dependencies = [
 
 [[package]]
 name = "optics-gfx-sys"
-version = "0.0.142"
-source = "git+https://github.com/formastack/optics?rev=4f2099d7f506d001dafac4f19b07c25862a8614d#4f2099d7f506d001dafac4f19b07c25862a8614d"
+version = "0.0.143"
+source = "git+https://github.com/formastack/optics?rev=e54b6cdd6109df9f6e8c737e78c2bdd4557855b0#e54b6cdd6109df9f6e8c737e78c2bdd4557855b0"
 dependencies = [
  "optics-build",
 ]
@@ -1420,8 +1420,8 @@ dependencies = [
 
 [[package]]
 name = "portico-app"
-version = "0.0.6"
-source = "git+https://github.com/formastack/portico?tag=v0.0.6#8fa81cd8d31eef065e38f73fdf48d2ca1dfc9dff"
+version = "0.0.7"
+source = "git+https://github.com/formastack/portico?tag=v0.0.7#546b0715c29d8e0f772fd15d095c0f136755ca3b"
 dependencies = [
  "optics-build",
  "optics-gfx",
@@ -1433,8 +1433,8 @@ dependencies = [
 
 [[package]]
 name = "portico-app-sys"
-version = "0.0.6"
-source = "git+https://github.com/formastack/portico?tag=v0.0.6#8fa81cd8d31eef065e38f73fdf48d2ca1dfc9dff"
+version = "0.0.7"
+source = "git+https://github.com/formastack/portico?tag=v0.0.7#546b0715c29d8e0f772fd15d095c0f136755ca3b"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -1446,8 +1446,8 @@ dependencies = [
 
 [[package]]
 name = "portico-build"
-version = "0.0.6"
-source = "git+https://github.com/formastack/portico?tag=v0.0.6#8fa81cd8d31eef065e38f73fdf48d2ca1dfc9dff"
+version = "0.0.7"
+source = "git+https://github.com/formastack/portico?tag=v0.0.7#546b0715c29d8e0f772fd15d095c0f136755ca3b"
 dependencies = [
  "bindgen",
  "pkg-config",
@@ -1455,8 +1455,8 @@ dependencies = [
 
 [[package]]
 name = "portico-render-sys"
-version = "0.0.6"
-source = "git+https://github.com/formastack/portico?tag=v0.0.6#8fa81cd8d31eef065e38f73fdf48d2ca1dfc9dff"
+version = "0.0.7"
+source = "git+https://github.com/formastack/portico?tag=v0.0.7#546b0715c29d8e0f772fd15d095c0f136755ca3b"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -1466,8 +1466,8 @@ dependencies = [
 
 [[package]]
 name = "portico-ui"
-version = "0.0.6"
-source = "git+https://github.com/formastack/portico?tag=v0.0.6#8fa81cd8d31eef065e38f73fdf48d2ca1dfc9dff"
+version = "0.0.7"
+source = "git+https://github.com/formastack/portico?tag=v0.0.7#546b0715c29d8e0f772fd15d095c0f136755ca3b"
 dependencies = [
  "optics-build",
  "optics-gfx",
@@ -1476,8 +1476,8 @@ dependencies = [
 
 [[package]]
 name = "portico-ui-sys"
-version = "0.0.6"
-source = "git+https://github.com/formastack/portico?tag=v0.0.6#8fa81cd8d31eef065e38f73fdf48d2ca1dfc9dff"
+version = "0.0.7"
+source = "git+https://github.com/formastack/portico?tag=v0.0.7#546b0715c29d8e0f772fd15d095c0f136755ca3b"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -1486,8 +1486,8 @@ dependencies = [
 
 [[package]]
 name = "portico-window"
-version = "0.0.6"
-source = "git+https://github.com/formastack/portico?tag=v0.0.6#8fa81cd8d31eef065e38f73fdf48d2ca1dfc9dff"
+version = "0.0.7"
+source = "git+https://github.com/formastack/portico?tag=v0.0.7#546b0715c29d8e0f772fd15d095c0f136755ca3b"
 dependencies = [
  "portico-build",
  "portico-window-sys",
@@ -1495,8 +1495,8 @@ dependencies = [
 
 [[package]]
 name = "portico-window-sys"
-version = "0.0.6"
-source = "git+https://github.com/formastack/portico?tag=v0.0.6#8fa81cd8d31eef065e38f73fdf48d2ca1dfc9dff"
+version = "0.0.7"
+source = "git+https://github.com/formastack/portico?tag=v0.0.7#546b0715c29d8e0f772fd15d095c0f136755ca3b"
 dependencies = [
  "portico-build",
 ]

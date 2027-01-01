@@ -24,8 +24,8 @@ seek requests for a superseded selection.
 [Platform packaging](../../platforms/README.md) belongs to Wavora. Portico
 owns window events, native frame behavior and DPI handling. Optics owns
 graphics devices and shader dispatch. See the
-[Windows build guide](../how-to/build-windows.md) for differences between
-the release pins and development SDKs. The [desktop integration
+[Windows build guide](../how-to/build-windows.md) for graphics support,
+adapter selection and compatible SDK versions. The [desktop integration
 proposal](../adr/0024-desktop-platform-integration.md) records the trade-offs.
 
 An ordered worker writes history and loads local lyrics. The app resolves history against current track metadata and ignores

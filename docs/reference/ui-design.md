@@ -151,7 +151,7 @@ forces a full repaint on resume even when the window size stays the same.
 
 ### Verify on Windows 11
 
-With Portico 0.0.6, Wavora publishes the visible drag areas and
+Wavora publishes the visible drag areas and
 maximize button in logical pixels. Portico owns Win32 hit testing and
 native move, resize and maximize behavior. Wavora keeps keyboard activation
 and button painting. Withdraw the native button when lyrics cover it, and

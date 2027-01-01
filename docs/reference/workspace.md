@@ -109,7 +109,7 @@ The exact identity and matching rules are listed in the
 |------------|-------|
 | Table cell, row virtualization, and clipping primitives | `portico-ui` |
 | Nested-clip replay and drawing primitives | `optics-gfx` |
-| Win32 non-client hit testing, native resize and maximize behavior | `portico-window` in the local Windows SDK |
+| Win32 non-client hit testing, native resize and maximize behavior | `portico-window` |
 | Caption layout, controls and drag regions | `wavora-ui::ui::window_chrome` |
 | Wayland physical-to-logical scroll-axis conversion | `portico-window` |
 | Wavora palette and design tokens | `ui_widgets` (`theme.rs`, `tokens.rs`) |
@@ -117,11 +117,12 @@ The exact identity and matching rules are listed in the
 | Player visual orchestration and visual-stage state | Wavora |
 | Track-table content and product interaction state | Wavora |
 
-The Visual Stage (Lyrics Curtain) renders full-bleed across the window. The
+The Visual Stage (Lyrics Curtain) renders full-bleed across the window. On Linux, the
 stage compositor receives the window's HiDPI `display_scale`, scaling Pass 1
 (background/simulation) by `display_scale * render_scale` while keeping Pass 2
 (behind-glass UI) and Pass 3 (composited foreground / shader lyrics) at
-physical HiDPI resolution (ADR-0015 / ADR-0016).
+physical HiDPI resolution (ADR-0015 / ADR-0016). On Windows, the canvas
+scales the fixed 512 × 288 [Chroma Wave](visuals.md) image to the viewport.
 
 Portico remains the owner of reusable widget mechanics. `ui_widgets` defines
 the semantic palette and design tokens, and `ui/kit.rs` combines Portico
@@ -136,8 +137,8 @@ exact Optics revision. The pin test verifies one source and version per SDK.
 Linux release builds link static SDK libraries from Git or the matching
 [Optics source archive](../how-to/build-and-run.md#build-wavora) with bundled
 shaders. The [Windows build](../how-to/build-windows.md) uses matched
-native DLLs. Local Windows SDKs additionally expose caption regions and
-a D3D12 storage kernel. The [platform directories](../../platforms/README.md)
+native DLLs. Portico supplies caption regions and Optics supplies the
+D3D12 storage kernel. The [platform directories](../../platforms/README.md)
 contain product packaging for each target. Each SDK has its own
 minimum version. The Portico window and UI headers must match at compile
 time. Startup checks each linked library against its SDK's full version

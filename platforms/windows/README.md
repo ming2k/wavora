@@ -9,7 +9,7 @@ and Optics deliver the window and graphics libraries.
 |---|---|
 | `bash platforms/windows/scripts/build.sh smoke` | Debug build and silent playback check |
 | `bash platforms/windows/scripts/build.sh release` | GUI executable in `target/release` and runtime checks with the SDKs present |
-| `bash platforms/windows/scripts/sdk-tests.sh build-release --window-only` | [Win32 geometry and DPI checks](sdk-validation.md) with the release DLLs |
+| `bash platforms/windows/scripts/sdk-tests.sh build-release` | [D3D12 storage and Win32 geometry checks](sdk-validation.md) with the release DLLs |
 | `bash platforms/windows/scripts/build.sh package` | Release build, ZIP, per-user Inno installer and SHA-256 manifest in `dist/windows` |
 | `bash platforms/windows/scripts/build.sh verify` | Check the manifest, extract a new copy and run the packaged probes |
 
@@ -55,14 +55,14 @@ are unsigned by default.
 
 1. Run `verify`. The verifier starts the app from outside the payload with
    only System32 on PATH and a fresh GStreamer registry. It checks the
-   version and a silent PCM pipeline. With the local Optics storage kernel
-   it also dispatches the built-in Chroma Wave shader on D3D12 WARP and
+   version and a silent PCM pipeline. It dispatches the built-in
+   Chroma Wave shader on D3D12 WARP and
    checks the frame for varying colors and opaque alpha.
 2. On the interactive desktop, use PowerShell to test the extracted ZIP.
    The [window probe](scripts/verify-window.ps1) creates an isolated library
    and closes only its own process. It checks the title inset, resize, drag
    and maximize hit regions, then maximizes, restores and closes.
-   Portico 0.0.6 supplies the caption hit regions. Append `-Warp` to force software
+   Portico supplies the caption hit regions. Append `-Warp` to force software
    rendering. Without that switch the probe uses Wavora's default policy.
    Append `-Media` to also check an isolated silent track and SMTC
    pause/resume in Windows PowerShell 5.1. The probe saves a frame of
@@ -77,9 +77,17 @@ are unsigned by default.
    expected Authenticode signatures separately. A checksum only detects
    differences relative to its manifest.
 
-Optics 0.0.142 renders the interface on Direct3D 12 hardware by default.
-Set `OPTICS_GFX_D3D12_WARP=1` before launch to use software rendering.
-The Windows release supports Wavora's app-drawn title bar through Portico
-0.0.6. Chroma Wave requires an unpublished Optics extension and uses a
-512 × 288 image with synchronous readback in that development build.
-External packs require the Linux Vulkan backend.
+## Graphics requirements
+
+Portico 0.0.7 provides native hit testing for Wavora's title bar.
+Optics 0.0.143 provides Direct3D 12 rendering and the storage kernel
+required by Chroma Wave. The Windows build compiles the built-in effect
+to DXIL and embeds it in the player. Each update reads back a 512 × 288
+image. External packs require the Linux Vulkan backend.
+
+Wavora defaults to `OPTICS_GFX_D3D12_WARP=auto`. It tries hardware first,
+then WARP when no compatible adapter is available. Use `0` for hardware
+only or `1` for software only. The package check forces WARP. The
+installation check exercises the default adapter policy. Check both the
+Settings preview and the lyrics stage on a physical desktop before
+drawing conclusions about performance.

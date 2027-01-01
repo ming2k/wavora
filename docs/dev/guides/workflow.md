@@ -45,7 +45,7 @@ CI runs these checks. The pre-commit hook also checks packaging and NFR anchors.
 | Graphics SDK pins | `cargo nextest run --locked --test optics_pin` | Paired releases, `features = ["static"]`, 11-package lockfile parity |
 | Unit & integration tests | `cargo nextest run --locked --profile ci --workspace --all-targets` | Full workspace test suite |
 | Linux desktop controls | [Private D-Bus test](../../adr/0019-mpris.md#verification) | MPRIS methods, signals and name release in an isolated session |
-| Windows 11 x64 | [Windows workflow](../../../platforms/windows/ci.md) | Native build, silent runtime checks and optional test packages. Local SDK extensions need [separate validation](../../../platforms/windows/sdk-validation.md). |
+| Windows 11 x64 | [Windows workflow](../../../platforms/windows/ci.md) | Native build, silent runtime check, [storage and window tests](../../../platforms/windows/sdk-validation.md) and optional test packages. |
 | Doc tests | `cargo test --doc --locked --workspace` | Inline Rust documentation examples |
 | Linux release build & static link | `scripts/build-release.py` + `scripts/package-release.sh` | Checks native libraries, verifies the release tag when supplied and packages the tested binary |
 
@@ -130,6 +130,7 @@ sha256sum -c wavora-v*-linux.tar.xz.sha256
 Windows packages are unsigned by default. Keep both the installer
 and portable archive intact. The ZIP contains the player and its runtime
 dependencies. Never upload a standalone `wavora.exe`. Check the selected
-SDK pins before describing features in release notes. Portico 0.0.6
-enables the app-drawn Windows title bar. Optics 0.0.142 renders the
-interface with D3D12 and lacks the storage kernel required by Chroma Wave.
+SDK pins before describing features in release notes. Portico 0.0.7 and
+Optics 0.0.143 support the app-drawn title bar and Chroma Wave on
+Direct3D 12. Review the WARP and default-adapter checks separately.
+Verify hardware performance on a physical Windows desktop.

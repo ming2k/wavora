@@ -6,9 +6,9 @@ For **Windows 11 x64**, choose a version on
 [GitHub Releases](https://github.com/ming2k/wavora/releases) that lists
 Windows packages. Download `SHA256SUMS` from that version together with
 **one** of the following files. Replace `X.Y.Z` with the version number
-without the tag's leading `v`. The player requires a compatible Direct3D 12
-device. Check the [SDK feature table](#choose-the-source-set) for the
-differences between release builds and local worktrees.
+without the tag's leading `v`. The player needs a compatible Direct3D 12
+device. See the [version comparison](#choose-the-source-set) for
+differences in graphics support.
 
 | File | After verification |
 |---|---|
@@ -36,21 +36,30 @@ The release manifest covers four files, including the
 the same player and support files. The portable build still uses the
 [per-user data directories](../reference/configuration.md#file-locations).
 
+With Optics 0.0.143, play a song and open **Settings → VFX** to see
+Chroma Wave. Adjust **Audio Response** or **Glow**, then open the lyrics
+stage to see the same effect. The shader ships in the player. Neither
+package requires the developer toolchain. External effects require Linux.
+
 ### Software rendering in a VM
 
-Optics 0.0.142 uses hardware by default. If the guest has no compatible
-Direct3D 12 adapter, run the following in PowerShell from the directory
-containing the extracted `Wavora` folder. For the default installer
-location, use `"$env:LOCALAPPDATA\Programs\Wavora\bin\wavora.exe"` instead.
+Try launching normally first. With Optics 0.0.143, Wavora selects
+`auto` by default. It tries Direct3D 12 hardware, then the WARP software
+renderer if no compatible adapter is found. Device errors such as failed
+allocations can still stop startup.
+
+To force WARP, open PowerShell in the directory containing the extracted
+`Wavora` folder. For a default installation, replace the executable path
+in the second command with `"$env:LOCALAPPDATA\Programs\Wavora\bin\wavora.exe"`.
 
 ```powershell
 $env:OPTICS_GFX_D3D12_WARP = '1'
 & '.\Wavora\bin\wavora.exe'
 ```
 
-This selects Microsoft's software renderer for launches from this shell.
-Close the shell when finished. Starting from the Start menu uses the
-normal desktop environment.
+The setting affects launches from this shell. Use `0` to require hardware
+or `auto` to test the default behavior. Close the shell when finished.
+Starting from the Start menu uses the normal desktop environment.
 
 ## Choose the source set
 
@@ -70,20 +79,21 @@ projects/
     └── portico-local/
 ```
 
-| Source set | Window controls | Visual stage |
+| Source set | Direct3D 12 adapter selection | Built-in Chroma Wave |
 |---|---|---|
-| Release pins, Portico 0.0.6 and Optics 0.0.142 | Wavora draws the title bar. Portico handles native Win32 hit testing, resize and maximize. | D3D12 interface without Chroma Wave |
-| Development build with the unpublished Optics storage kernel | Same controls | Built-in Chroma Wave compiled to DXIL on a compatible D3D12 device |
+| Wavora 0.0.32, Portico 0.0.6 and Optics 0.0.142 | Hardware by default. Set `OPTICS_GFX_D3D12_WARP=1` for software rendering. | Unavailable |
+| Wavora 0.0.33, Portico 0.0.7 and Optics 0.0.143 | Hardware first with automatic WARP fallback | Settings preview and lyrics stage |
 
+Both versions use Wavora's title bar with native Win32 hit testing.
 To reproduce a release, check out the exact SDK commits recorded in
 `Cargo.lock`, as in [Windows CI](../../platforms/windows/ci.md).
-The directory names are the same for both source sets. Only the
-development tree includes `libs/gfx/include/optics/gfx/storage_kernel.h`.
-To test that extension, transfer the three matching source trees,
-including any edits under test. Transfer source
-changes only. Retain the guest's Cargo and Meson outputs between builds.
-Use separate checkouts for different source sets so headers, DLLs and Rust
-bindings stay in sync. External VFX packs require Linux Vulkan in both cases.
+When syncing a Linux checkout into a guest, map the host Optics source
+directory (for example `../forma/main/optics`) to the guest's
+`../forma/workspace/optics-local`. Keep the tracked Cargo template
+unchanged. Leave the host's `.cargo/config.toml` and build outputs behind.
+Sync source changes only, retaining the guest's own Cargo and Meson
+outputs. Use separate checkouts for different source sets so headers,
+DLLs and Rust bindings stay in sync.
 
 ## Prepare the Windows toolchain
 
@@ -141,15 +151,14 @@ export CC=gcc CXX=g++ CARGO_BUILD_JOBS="$JOBS"
 cargo nextest run --config "$config" --locked -p wavora-domain -p wavora-media -p wavora-platform --lib
 ```
 
-Check the Win32 window behavior against the DLLs you just built.
+Check the Win32 window and D3D12 storage kernel against the DLLs you just built.
 
 ```bash
-bash platforms/windows/scripts/sdk-tests.sh build --window-only
+bash platforms/windows/scripts/sdk-tests.sh build
 ```
 
-For a release build, substitute `build-release` for `build`. Only omit
-`--window-only` when testing an Optics worktree with the storage kernel.
-See the [SDK checks](../../platforms/windows/sdk-validation.md).
+For a release build, substitute `build-release` for `build`. Expect
+`Both SDK checks passed.` See the [SDK checks](../../platforms/windows/sdk-validation.md).
 
 ## Open the player
 
@@ -166,9 +175,8 @@ platforms\windows\scripts\desktop.cmd --check
 platforms\windows\scripts\desktop.cmd
 ```
 
-The check runs the audio probe and, with the local Optics API, checks an
-offscreen Chroma Wave frame. Look for `Optics D3D12 Chroma Wave frame OK`.
-Optics 0.0.142 skips the graphics check. The audio probe is silent.
+The check runs the silent audio probe and validates one offscreen Chroma
+Wave frame. Look for `Optics D3D12 Chroma Wave frame OK`.
 The second invocation opens the 24-second Coastline FLAC with a TTML
 sidecar in the desktop session, saves logs under `target` and uses
 `target\desktop-sandbox` for [isolated GUI data](../reference/configuration.md#environment-variables). Check dragging, resize, maximize,
@@ -178,8 +186,8 @@ when its windows are invisible on the interactive desktop.
 
 WARP runs Direct3D 12 in software. On physical hardware set
 `OPTICS_GFX_D3D12_WARP=0` before both helper commands to test the hardware
-path. The desktop helper defaults to WARP. The packaged player uses
-hardware by default and needs an explicit `1` for software rendering.
+path. The desktop helper defaults to WARP. Set the variable to `auto`
+to reproduce the packaged player's default adapter selection.
 Record which adapter you exercised.
 
 ## Create test packages
@@ -202,9 +210,8 @@ and installer share one payload. Extract the entire ZIP before starting
 
 The [package verifier](../../platforms/windows/scripts/package.py) checks
 the digests and probes an extracted copy with development paths removed.
-When the local storage kernel header is present, packaging also probes
-Chroma Wave on WARP. Keep the matching sources alongside the build when
-repeating verification.
+It runs `--check-graphics` on WARP. The [installation check](../../platforms/windows/validation.md#automated-installation-checks)
+exercises the packaged player's default adapter selection separately.
 [Test the extracted window](../../platforms/windows/validation.md#portable-window-check)
 on the interactive desktop. Add `-Media` to check the Windows media
 session with an isolated silent track.

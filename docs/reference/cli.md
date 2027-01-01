@@ -20,7 +20,7 @@ wavora playlist --help
 | `--visuals` | Alias for `--lyrics`. |
 | `--lyrics` | Opens the lyrics stage on startup. |
 | `--check-runtime` | Windows. Load the playback plugins and send silent PCM to a test sink. |
-| `--check-graphics` | Windows development builds with the Optics storage kernel. Dispatch built-in Chroma Wave offscreen and check that the returned pixels are opaque and vary across the frame. Optics 0.0.142 lacks this kernel. |
+| `--check-graphics` | Windows. Render one Chroma Wave frame offscreen and check for opaque pixels and varying colors. Uses the selected [Direct3D 12 adapter policy](configuration.md#environment-variables). |
 
 Each Windows probe takes the first argument position and exits with a
 nonzero status on failure. Test the [interactive desktop](../how-to/build-windows.md#open-the-player)

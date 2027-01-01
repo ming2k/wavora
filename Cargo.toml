@@ -22,7 +22,7 @@ license = "MIT"
 repository = "https://github.com/ming2k/wavora"
 
 [workspace.metadata.optics]
-sha256 = "3102ad36c433d1d4af63f0c9e606f2e16bbc2e2dc7db481b42bfa847949ba896"
+sha256 = "62249eaea9a17673bd1c23320b2c3f504878511075e7c975d48d907e28e9f97d"
 
 [workspace.dependencies]
 crossbeam-channel = "0.5.15"
@@ -34,9 +34,9 @@ toml = "1.2"
 zip = { version = "4.0", default-features = false, features = ["deflate"] }
 # Match Portico's exact Optics revision so Cargo shares the gfx types and ABI.
 # Local development overrides both SDKs via .cargo/optics-local.toml.
-optics-build = { git = "https://github.com/formastack/optics", rev = "4f2099d7f506d001dafac4f19b07c25862a8614d", version = ">=0.0.142, <0.1" }
-portico-app = { git = "https://github.com/formastack/portico", tag = "v0.0.6", features = ["static"] }
-optics-gfx = { git = "https://github.com/formastack/optics", rev = "4f2099d7f506d001dafac4f19b07c25862a8614d", version = ">=0.0.142, <0.1", features = ["static"] }
+optics-build = { git = "https://github.com/formastack/optics", rev = "e54b6cdd6109df9f6e8c737e78c2bdd4557855b0", version = ">=0.0.143, <0.1" }
+portico-app = { git = "https://github.com/formastack/portico", tag = "v0.0.7", features = ["static"] }
+optics-gfx = { git = "https://github.com/formastack/optics", rev = "e54b6cdd6109df9f6e8c737e78c2bdd4557855b0", version = ">=0.0.143, <0.1", features = ["static"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 roxmltree = "0.21"
 svgtypes = "0.16"

@@ -4,12 +4,12 @@ Wavora includes one built-in GPU effect, **Chroma Wave** (流光渐变).
 On Linux, choose an external effect in **Settings → VFX**. The stage
 reports unavailable compute or compilation failures with a diagnostic.
 
-The [Windows 11 release](../how-to/build-windows.md) uses D3D12.
-Optics 0.0.142 lacks the storage kernel required to render Chroma Wave.
-With the unpublished Optics extension, Chroma Wave uses a 512 × 288
-image scaled to the viewport. The shader receives the viewport aspect
-ratio. Windows cannot render external packs, including packs whose
-metadata can be read successfully.
+On [Windows 11](../how-to/build-windows.md), Optics 0.0.143 runs the
+built-in effect on Direct3D 12 hardware or WARP. Chroma Wave uses a
+512 × 288 image scaled to the viewport. The shader receives the viewport
+aspect ratio. **Audio Response** and **Glow** control the effect in both
+views. External packs require Linux. On Windows, the player ignores
+an external pack saved in the configuration and uses Chroma Wave.
 
 Chroma Wave uses the same shader in Settings and on the lyrics stage.
 Quiet passages retain a visible gradient and ring. The Settings preview
@@ -35,8 +35,9 @@ lyrics stage and in the settings preview.
 Normal cadence follows the display refresh rate and the stage frame clock.
 Input, seeking, lyric updates and transitions can trigger earlier redraws.
 
-Wavora prepares the selected shader at startup. Opening the stage immediately
-can still require waiting for compilation. Leaving the stage and preview
+On Windows, the executable contains the compiled Chroma Wave shader.
+On Linux, Wavora prepares the selected shader at startup. Opening the stage
+immediately can still require waiting for compilation. Leaving the stage and preview
 releases the viewport textures and keeps compiled pipelines for reuse.
 While rendering, Wavora checks unpacked packs for changes at most twice per
 second. To load an edited archive, rescan, reinstall or reselect the pack.

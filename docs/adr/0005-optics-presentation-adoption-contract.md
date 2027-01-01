@@ -96,8 +96,9 @@ Wavora builds on the pre-1.0 Portico and Optics graphics stack (`portico-app`,
 ### Negative / Trade-offs
 
 - Contributors iterating against a local framework checkout must use a
-  linked worktree with `.cargo/optics-local.toml` (`OPTICS_DYNAMIC=1`) and
-  `.githooks/pre-commit` so local lockfile rewrites never leak into commits.
+  linked worktree with Cargo overrides matching the host's SDK paths
+  (`OPTICS_DYNAMIC=1`) and `.githooks/pre-commit` so local lockfile
+  rewrites never leak into commits.
 
 ## Rejected Alternatives & Negative Knowledge
 

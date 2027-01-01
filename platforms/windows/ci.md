@@ -5,9 +5,9 @@ The [Windows workflow](../../.github/workflows/windows.yml) builds on
 GCC and Rust for `x86_64-pc-windows-gnu`. The runner builds both SDKs, runs
 `build.sh smoke`, then tests the domain, media and platform libraries with nextest.
 The smoke check uses a silent audio pipeline. The [SDK checks](sdk-validation.md)
-create a Win32 window against the selected build's DLLs and run the D3D12
-storage test when the pinned SDK supports it. Verify the Wavora desktop
-and audible output separately.
+create a Win32 window against the selected build's DLLs and dispatch a
+Direct3D 12 storage kernel on WARP. Verify the Wavora desktop and audible
+output separately.
 
 ## Windows checks in a release
 
@@ -16,9 +16,11 @@ requests packaging and the installation check for the exact commit used
 by both Linux builders. A failure in either Windows job blocks publication.
 The combined release artifact includes the two Windows packages and the
 two Linux archives, one global `SHA256SUMS` and separate Linux checksums.
-Portico 0.0.6 enables Wavora's app-drawn title bar. With Optics 0.0.142,
-CI checks Win32 geometry using `--window-only`. The D3D12 storage kernel
-needed for Chroma Wave is absent from that tag.
+Portico 0.0.7 and Optics 0.0.143 enable both SDK checks. The packaging
+job forces WARP to check a Chroma Wave frame in the extracted payload.
+The installation job uses the default adapter policy for
+`--check-graphics`. Neither check measures frame rate or proves a
+particular physical GPU was used.
 
 ## Run a packaging check
 

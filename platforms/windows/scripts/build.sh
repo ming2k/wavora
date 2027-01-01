@@ -7,9 +7,6 @@ action=${1:-build}
 [[ $MSYSTEM == UCRT64 && $jobs =~ ^[1-9][0-9]*$ ]] || { echo 'Use MSYS2 UCRT64 and JOBS >= 1' >&2; exit 2; }
 optics=$PWD/../forma/workspace/optics-local
 portico=$PWD/../forma/workspace/portico-local
-if [[ -f $optics/libs/gfx/include/optics/gfx/storage_kernel.h ]]; then
-    export WAVORA_CHECK_GRAPHICS=1
-fi
 case "$action" in
     sdk|build|smoke) profile=debug ;;
     release|package) profile=release ;;

@@ -10,7 +10,7 @@ Wavora is a local music player for **Linux (Wayland)** and **Windows 11 x64**. I
 
 ## Features
 
-- **Visual effects on Linux** — Visuals respond to the music’s frequency spectrum and loudness in real time. Tune the built-in Chroma Wave effect or [import custom packs](docs/reference/visuals.md#installing-packs) (`.wvfx` or `.zip`) in **Settings → VFX**.
+- **Visual effects** — Tune Chroma Wave in **Settings → VFX** and watch it respond to the music on the lyrics stage. On Linux, you can also [import custom packs](docs/reference/visuals.md#installing-packs) (`.wvfx` or `.zip`).
 - **Audio effects (SFX)** — Choose a preset or adjust individual bands with the [15-band equalizer (EQ)](docs/reference/configuration.md#equalizer). Set preamp gain and stereo width, or enable peak limiting.
 - **[Lyrics](docs/reference/lyrics-format.md)** — Read embedded lyrics or matching TTML and LRC files. Follow timed lines and word highlights, or scroll through plain text.
 - **Library** — Wavora watches local folders and keeps playlists and listening history intact when you move or rename files. [Import and export playlists](docs/how-to/playlists.md) in M3U8 or JSON.
@@ -60,10 +60,12 @@ running Setup or extracting the entire ZIP and opening `Wavora\bin\wavora.exe`.
 Keep the runtime DLLs, plugins and fonts together. The player executable
 depends on them and is never a separate download.
 
-Wavora draws its own title bar and uses Direct3D 12 for rendering.
-For a VM without a compatible GPU, see [software rendering with WARP](docs/how-to/build-windows.md#software-rendering-in-a-vm).
-The Windows packages omit Chroma Wave and external visual effects.
-See the [SDK feature table](docs/how-to/build-windows.md#choose-the-source-set) for development builds.
+Wavora draws its own title bar and renders the interface with Direct3D 12.
+With Optics 0.0.143, Wavora also renders Chroma Wave and tries
+[software rendering with WARP](docs/how-to/build-windows.md#software-rendering-in-a-vm)
+when no compatible hardware adapter is available. See the
+[version comparison](docs/how-to/build-windows.md#choose-the-source-set)
+if you use Wavora 0.0.32.
 
 [Documentation](docs/index.md) · [Project governance](docs/governance.md)
 

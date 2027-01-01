@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Render the built-in Chroma Wave effect on Windows in Settings and on
+  the lyrics stage. The D3D12 path runs a bundled shader and supports
+  `--check-graphics` for an offscreen frame check. External visual
+  effects still require Linux.
+
+### Changed
+
+- Update Portico to 0.0.7 and Optics to 0.0.143. On Windows, try Direct3D
+  12 hardware first and fall back to WARP when no compatible adapter
+  is available. Set `OPTICS_GFX_D3D12_WARP=0` to require hardware or
+  `1` to force software rendering.
+
 ## [0.0.32] - 2027-01-01
 
 ### Added

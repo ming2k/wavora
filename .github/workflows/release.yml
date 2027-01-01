@@ -172,9 +172,10 @@ jobs:
           `Wavora\bin\wavora.exe`. Keep the extracted files together.
 
           The Windows packages are unsigned. Check the download with
-          `Get-FileHash -Algorithm SHA256` against `SHA256SUMS`. The player needs
-          a compatible Direct3D 12 device. For VMs without GPU acceleration,
-          see the [Windows guide](@REPO@/blob/@TAG@/docs/how-to/build-windows.md).
+          `Get-FileHash -Algorithm SHA256` against `SHA256SUMS`. The built-in
+          Chroma Wave effect uses Direct3D 12. Wavora tries hardware first and
+          falls back to software rendering (WARP) when no compatible adapter is
+          available. See the [Windows guide](@REPO@/blob/@TAG@/docs/how-to/build-windows.md).
 
           ## Linux x86_64 and aarch64
           Download the archive for `uname -m` and its matching `.sha256` file.

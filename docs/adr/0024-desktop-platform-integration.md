@@ -18,8 +18,7 @@ negative_knowledge: true
 
 The Windows release brings a second desktop session, output stack, window
 backend and distribution format to a player with an existing Linux release.
-The public SDK pins and the worktrees under development expose different
-native capabilities. A working CLI in a development shell can depend on
+Changes to either SDK can affect the native capabilities of a build. A working CLI in a development shell can depend on
 DLLs missing from the installer. An offscreen frame gives no evidence about
 caption hit testing on the desktop.
 
@@ -53,12 +52,12 @@ window and sends bounded commands back to the UI thread. A delayed seek
 carries the selection epoch so it cannot move a newly selected track.
 Playback continues to follow the [queue and clock model](0017-playback-pipeline.md).
 
-Cargo metadata from the selected SDKs enables Win32 caption regions and
-D3D12 storage kernels independently. Portico 0.0.6 supplies native hit
-testing for the title bar drawn by Wavora. Optics 0.0.142 renders the
-Windows interface without the storage kernel. An unpublished Optics
-extension dispatches DXIL compiled at build time from the built-in
-Chroma Wave shader. Linux retains the
+Portico supplies native hit testing for the title bar drawn by Wavora.
+The Windows build requires the Optics storage kernel API. Wavora
+compiles its built-in Chroma Wave shader to DXIL at build time. Optics
+runs it on the selected Direct3D 12 device. Wavora requests automatic
+WARP fallback when no compatible hardware adapter is found and preserves
+an explicit user choice. Linux retains the
 [external pack interface](0016-unified-vfx-packs-and-internal-multipass-pipeline.md).
 The Windows storage kernel cannot represent that interface.
 
@@ -72,7 +71,7 @@ transfer and disk lifetime.
 The same project scripts work with different Windows hosts. The two
 distribution formats exercise the same executable and DLLs. Native SDK
 changes still require coordinated worktrees until the corresponding
-public pins are updated. The development kernel reads back a fixed
+public pins are updated. The Windows kernel reads back a fixed
 512 × 288 frame and uploads it to a canvas image. Its transfer cost and
 visual quality need evaluation on physical displays.
 
