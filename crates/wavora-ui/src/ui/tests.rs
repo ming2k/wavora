@@ -5300,6 +5300,14 @@ fn typography_expanded_picker_fits_both_locales_at_maximum_scale() {
 #[allow(unsafe_code)]
 fn lyrics_curtain_keeps_gpu_pixels_and_rounded_corners_during_repeated_slides() {
     use portico_app::gfx::{Canvas, CanvasPassOptions, Device, Surface};
+    // Write directly so a native driver abort cannot discard buffered test output.
+    let trace = |step: &str| {
+        use std::io::Write;
+        if std::env::var_os("OPTICS_TEST_REQUIRE_GPU").is_some() {
+            let _ = writeln!(std::io::stderr(), "curtain GPU: {step}");
+        }
+    };
+    trace("device creation");
     let device = match Device::new(true, &[], &[], 0) {
         Ok(device) => device,
         Err(err) => {
@@ -5311,12 +5319,14 @@ fn lyrics_curtain_keeps_gpu_pixels_and_rounded_corners_during_repeated_slides() 
             return;
         }
     };
+    trace("offscreen surface");
     let surface = Surface::offscreen_readback(&device, 640, 480).unwrap();
     let mut canvas = Canvas::new(&surface).unwrap();
-    // SAFETY: the device outlives the UI and all snapshots.
-    let mut ui = unsafe { Ui::with_device(device.as_raw().cast()) }.unwrap();
     let root = tempfile::tempdir().unwrap();
     let mut renderer = VisualRenderer::new(wavora_visuals::vfx::VfxPaths::isolated(root.path()));
+    // Drop the UI and its active snapshot before the renderer and device.
+    // SAFETY: the device outlives the UI and all snapshots.
+    let mut ui = unsafe { Ui::with_device(device.as_raw().cast()) }.unwrap();
     let state = wavora_visuals::shared_state();
     let mut pixels = vec![0; 640 * 480 * 4];
     for scale in [1.0, 1.25] {
@@ -5344,6 +5354,7 @@ fn lyrics_curtain_keeps_gpu_pixels_and_rounded_corners_during_repeated_slides() 
                 .unwrap()
                 .set_stage_viewport(Some((0., rect.y, w, h)));
             renderer.set_stage_radii(radii);
+            trace(&format!("Chroma Wave scale={scale} progress={progress}"));
             let (list, rev) = renderer
                 .prepare_and_record_stage_with_vfx(
                     Some(&device),
@@ -5356,6 +5367,7 @@ fn lyrics_curtain_keeps_gpu_pixels_and_rounded_corners_during_repeated_slides() 
                     None,
                 )
                 .expect("built-in Chroma Wave");
+            trace("UI frame");
             ui.frame(&Input::new((w, h), 1. / 60.), |frame| {
                 frame.place(
                     "lyrics-curtain",
@@ -5377,6 +5389,7 @@ fn lyrics_curtain_keeps_gpu_pixels_and_rounded_corners_during_repeated_slides() 
                     },
                 );
             });
+            trace("snapshot and submit");
             let snapshot = ui.snapshot().unwrap();
             let mut gfx = surface.begin_frame().unwrap();
             let raw = canvas.as_raw();
@@ -5393,6 +5406,7 @@ fn lyrics_curtain_keeps_gpu_pixels_and_rounded_corners_during_repeated_slides() 
             unsafe { snapshot.submit(raw.cast()) }.unwrap();
             session.end().unwrap();
             gfx.submit().unwrap().present().unwrap();
+            trace("readback");
             surface.read_pixels(&mut pixels).unwrap();
             let pixel = |x: usize, y: usize| &pixels[(640 * y + x) * 4..][..4];
             // Chroma Wave varies across the row. A missing layer exposes a flat ground.
@@ -5413,6 +5427,8 @@ fn lyrics_curtain_keeps_gpu_pixels_and_rounded_corners_during_repeated_slides() 
             }
             ui.activate(&snapshot).unwrap();
         }
+        trace("release stage");
+        device.wait_idle().unwrap();
         renderer.clear_stage();
     }
 }

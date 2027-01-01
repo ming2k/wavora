@@ -993,16 +993,26 @@ onset_sensitivity = 1.8
 
         let mut mgr2 = VfxManager::new(paths);
         mgr2.apply_config(&exported);
-        assert_eq!(mgr2.active_pack_id(), Some("neon"));
-        assert_eq!(
-            mgr2.resolved_presentation().lyrics.style,
-            LyricsStyle::Custom
-        );
         assert!((mgr2.render_scale() - 1.0).abs() < f32::EPSILON);
         assert!((mgr2.smoothing() - 0.25).abs() < f32::EPSILON);
         assert!((mgr2.conditioning().spectrum_tilt - 0.9).abs() < f32::EPSILON);
         assert!((mgr2.conditioning().spectrum_spatial_smooth - 0.2).abs() < f32::EPSILON);
         assert!((mgr2.conditioning().onset_sensitivity - 1.5).abs() < f32::EPSILON);
+        if !VfxManager::supports_external_packs() {
+            assert_eq!(mgr2.active_pack_id(), None);
+            assert_eq!(mgr2.take_startup_notices(), []);
+            assert_eq!(
+                mgr2.export_config().pack_params["neon"],
+                exported.pack_params["neon"]
+            );
+            mgr2.select_pack(Some("neon"))
+                .expect("select saved pack explicitly");
+        }
+        assert_eq!(mgr2.active_pack_id(), Some("neon"));
+        assert_eq!(
+            mgr2.resolved_presentation().lyrics.style,
+            LyricsStyle::Custom
+        );
         assert!((mgr2.params()[0] - 0.88).abs() < f32::EPSILON);
 
         mgr2.select_pack(Some("rain")).expect("select rain");
@@ -1789,9 +1799,12 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
         assert!(notices.contains(&VfxStartupNotice::Quarantined {
             pack_id: "dev-aurora".to_owned()
         }));
-        assert!(notices.contains(&VfxStartupNotice::MissingFallback {
-            pack_id: "ghost-pack".to_owned()
-        }));
+        assert_eq!(
+            notices.contains(&VfxStartupNotice::MissingFallback {
+                pack_id: "ghost-pack".to_owned()
+            }),
+            VfxManager::supports_external_packs()
+        );
 
         // Selecting quarantined pack populates structured VfxLoadFailure(Quarantined).
         assert!(mgr.select_pack(Some("dev-aurora")).is_err());

@@ -9,3 +9,9 @@ retries = 0
 [profile.ci]
 retries = 1
 failure-output = "immediate-final"
+
+# WARP uses the runner's CPU pool for software rasterization.
+[[profile.ci.overrides]]
+platform = 'cfg(windows)'
+filter = 'test(lyrics_curtain_keeps_gpu_pixels_and_rounded_corners_during_repeated_slides)'
+threads-required = "num-cpus"

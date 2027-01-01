@@ -1048,10 +1048,10 @@ mod tests {
     use std::path::PathBuf;
     use wavora_domain::{LyricText, LyricTrack, LyricsMetadata, TrackId};
 
-    fn sample_track() -> Track {
+    fn sample_track(path: &std::path::Path) -> Track {
         Track {
             id: TrackId::new(),
-            uri: "file:///home/ming/music/孙燕姿 - 我不难过.flac".into(),
+            uri: wavora_media::path_to_file_uri(path),
             title: "我不难过".into(),
             artist: "孙燕姿".into(),
             album: "未完成".into(),
@@ -1325,12 +1325,15 @@ mod tests {
     fn track_info_popover_switches_tabs_and_renders_all_lyrics_states() {
         let mut ui = Ui::headless().unwrap();
         let icons = Icons::register(&mut ui);
-        let track = sample_track();
+        let music = PathBuf::from("music");
+        let audio = music.join("孙燕姿 - 我不难过.flac");
+        let lyrics_path = music.join("song.flac.ttml");
+        let track = sample_track(&audio);
         let doc = sample_doc();
         let timings = doc.cue_timings();
-        let sidecar = LyricsOrigin::Sidecar(PathBuf::from("/home/ming/music/song.flac.ttml"));
+        let sidecar = LyricsOrigin::Sidecar(lyrics_path.clone());
         let embedded = LyricsOrigin::Embedded {
-            audio: PathBuf::from("/home/ming/music/song.flac"),
+            audio: music.join("song.flac"),
             field: "LYRICS".into(),
         };
 
@@ -1433,8 +1436,8 @@ mod tests {
             "values must right-align across the card width"
         );
         let det_loc_label = find_node(&details_nodes, "位置").expect("details location label");
-        let det_loc_path = find_node(&details_nodes, "/home/ming/music/孙燕姿 - 我不难过.flac")
-            .expect("details location path");
+        let det_loc_path =
+            find_node(&details_nodes, &audio.to_string_lossy()).expect("details location path");
         assert!(
             (det_loc_label.y - det_loc_path.y).abs() < 8.0,
             "details location label and path must sit on one single line"
@@ -1457,7 +1460,7 @@ mod tests {
         assert!(find_node(&ext_nodes, "逐字").is_some());
         let loc_label = find_node(&ext_nodes, "位置").expect("location label");
         let loc_path =
-            find_node(&ext_nodes, "/home/ming/music/song.flac.ttml").expect("location path");
+            find_node(&ext_nodes, &lyrics_path.to_string_lossy()).expect("location path");
         assert!(
             (loc_label.y - loc_path.y).abs() < 8.0,
             "location label and path must sit on one single line"

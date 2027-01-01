@@ -188,6 +188,7 @@ jobs:
           OPTICS_REV: ${{ steps.pins.outputs.optics }}
           PORTICO_REV: ${{ steps.pins.outputs.portico }}
           OPTICS_GFX_D3D12_WARP: '1'
+          OPTICS_TEST_REQUIRE_GPU: '1'
           JOBS: '4'
         run: |
           set -euo pipefail
