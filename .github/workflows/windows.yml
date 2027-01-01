@@ -232,7 +232,7 @@ jobs:
               PATH="$dir:$PATH"
             done
             cargo clippy --config "$config" --locked --workspace --all-targets -- -D warnings
-            cargo nextest run --config "$config" --locked --profile ci --workspace --all-targets
+            cargo nextest run --config "$config" --locked --profile ci --workspace --all-targets --no-fail-fast
             cargo --config "$config" test --doc --locked --workspace
           )
           ISCC="$(cygpath -am "$tools/inno/ISCC.exe")"

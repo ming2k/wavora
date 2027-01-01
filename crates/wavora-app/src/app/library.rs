@@ -1231,8 +1231,9 @@ mod watcher_event_tests {
         App::new(config, store, &[], SharedVisualState::default()).expect("create app")
     }
 
-    fn scanned_track(path: &str, title: &str, sig_byte: u8) -> ScannedTrack {
-        let mut track = Track::from_path(TrackId::new(), format!("file://{path}"), Path::new(path));
+    fn scanned_track(path: impl AsRef<Path>, title: &str, sig_byte: u8) -> ScannedTrack {
+        let path = path.as_ref();
+        let mut track = Track::from_path(TrackId::new(), path_to_file_uri(path), path);
         track.title = title.to_owned();
         track.artist = "Artist".to_owned();
         track.album = "Album".to_owned();
@@ -1322,9 +1323,10 @@ mod watcher_event_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = test_app(dir.path());
 
-        let t1 = scanned_track("/music/Album/01.flac", "One", 1);
-        let t2 = scanned_track("/music/Album/disc2/02.flac", "Two", 2);
-        let sibling = scanned_track("/music/Album2/03.flac", "Three", 3);
+        let album = dir.path().join("Album");
+        let t1 = scanned_track(album.join("01.flac"), "One", 1);
+        let t2 = scanned_track(album.join("disc2/02.flac"), "Two", 2);
+        let sibling = scanned_track(dir.path().join("Album2/03.flac"), "Three", 3);
         app.apply_library_events([
             LibraryEvent::Track(Box::new(t1)),
             LibraryEvent::Track(Box::new(t2)),
@@ -1334,7 +1336,7 @@ mod watcher_event_tests {
         assert_eq!(app.tracks().len(), 3);
 
         app.apply_library_events([LibraryEvent::DirectoryRemoved {
-            uri_prefix: "file:///music/Album/".to_owned(),
+            uri_prefix: format!("{}/", path_to_file_uri(&album)),
         }]);
 
         let titles: Vec<&str> = app.tracks().iter().map(|t| t.title.as_str()).collect();
@@ -1347,9 +1349,9 @@ mod watcher_event_tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = test_app(dir.path());
         let path = dir.path().join("gone.flac");
-        let gone = scanned_track(path.to_str().unwrap(), "Gone", 1);
+        let gone = scanned_track(&path, "Gone", 1);
         let uri = gone.track.uri.clone();
-        let kept = scanned_track(dir.path().join("keep.flac").to_str().unwrap(), "Keep", 2);
+        let kept = scanned_track(dir.path().join("keep.flac"), "Keep", 2);
         app.apply_library_events([
             LibraryEvent::Track(Box::new(gone)),
             LibraryEvent::Track(Box::new(kept)),
@@ -1547,7 +1549,7 @@ mod watcher_event_tests {
                 // four samples. A duration-based watchdog cannot advance this.
                 write_silent_wav(&path, 3 * 88_200);
             }
-            let scanned = scanned_track(path.to_str().unwrap(), &title, i);
+            let scanned = scanned_track(&path, &title, i);
             app.apply_library_events([
                 LibraryEvent::Track(Box::new(scanned)),
                 LibraryEvent::WatchBatchFinished { updated: 1 },
@@ -1589,12 +1591,12 @@ mod watcher_event_tests {
     fn rescan_library_reconciles_loose_tracks_even_without_roots() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = test_app(dir.path());
-        let kept_path = dir.path().join("keep.wav");
+        let kept_path = dir.path().join("keep #100% 音乐.wav");
         write_silent_wav(&kept_path, 8);
         let gone_path = dir.path().join("gone.flac");
 
-        let gone = scanned_track(gone_path.to_str().unwrap(), "Gone", 1);
-        let kept = scanned_track(kept_path.to_str().unwrap(), "Keep", 2);
+        let gone = scanned_track(&gone_path, "Gone", 1);
+        let kept = scanned_track(&kept_path, "Keep", 2);
         app.apply_library_events([
             LibraryEvent::Track(Box::new(gone)),
             LibraryEvent::Track(Box::new(kept)),
@@ -1602,19 +1604,21 @@ mod watcher_event_tests {
         ]);
         assert_eq!(app.library_roots(), &[] as &[PathBuf]);
 
+        let (wake, events) = std::sync::mpsc::sync_channel(1);
+        app.scanner.set_wakeup_callback(move || {
+            let _ = wake.try_send(());
+        });
         app.rescan_library();
-
-        let deadline = Instant::now() + std::time::Duration::from_secs(2);
-        while (app.tracks().len() > 1 || app.scanning) && Instant::now() < deadline {
+        assert!(app.scanning);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.scanning {
+            events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("loose track reconciliation timed out");
             app.drain_library_events();
-            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(!app.scanning);
         assert_eq!(app.tracks().len(), 1);
-        assert_eq!(
-            file_uri_to_path(&app.tracks()[0].uri).as_deref(),
-            Some(kept_path.as_path())
-        );
+        assert_eq!(app.tracks()[0].uri, path_to_file_uri(&kept_path));
     }
 
     #[test]
@@ -1652,7 +1656,7 @@ mod watcher_event_tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = test_app(dir.path());
         let path = dir.path().join("song.flac");
-        app.insert_track(scanned_track(path.to_str().unwrap(), "Song", 1).track);
+        app.insert_track(scanned_track(&path, "Song", 1).track);
         app.current_index = Some(0);
         let (tx, rx) = std::sync::mpsc::channel();
         app.playback_io.wake_with(move || {
@@ -1679,7 +1683,7 @@ mod watcher_event_tests {
         let mut app = test_app(dir.path());
         let path = dir.path().join("song.flac");
         app.apply_library_events([
-            LibraryEvent::Track(Box::new(scanned_track(path.to_str().unwrap(), "Song", 1))),
+            LibraryEvent::Track(Box::new(scanned_track(&path, "Song", 1))),
             LibraryEvent::WatchBatchFinished { updated: 1 },
         ]);
         app.current_index = Some(0);
@@ -1711,7 +1715,7 @@ mod watcher_event_tests {
         let bytes = include_bytes!("../../../wavora-media/tests/fixtures/lyric.flac");
         std::fs::write(&path, bytes).unwrap();
         let mut app = test_app(sandbox.path());
-        app.insert_track(scanned_track(path.to_str().unwrap(), "Song", 1).track);
+        app.insert_track(scanned_track(&path, "Song", 1).track);
         app.current_index = Some(0);
         let (tx, rx) = std::sync::mpsc::channel();
         app.playback_io.wake_with(move || {
@@ -1738,7 +1742,7 @@ mod watcher_event_tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = test_app(dir.path());
         let path = dir.path().join("song.flac");
-        app.insert_track(scanned_track(path.to_str().unwrap(), "Song", 1).track);
+        app.insert_track(scanned_track(&path, "Song", 1).track);
         app.current_index = Some(0);
         let (tx, rx) = std::sync::mpsc::channel();
         app.playback_io.wake_with(move || {
@@ -1797,7 +1801,7 @@ mod watcher_event_tests {
             .expect("write sidecar ttml");
 
         let scope = ScanScope::single(dir.path().to_path_buf());
-        let item = scanned_track(track_path.to_str().expect("utf-8 path"), "During Scan", 42);
+        let item = scanned_track(&track_path, "During Scan", 42);
         let expected_id = item.track.id;
 
         // Open a scan session and deliver a track batch, deliberately keeping
@@ -1870,8 +1874,8 @@ mod watcher_event_tests {
         )
         .expect("write second ttml");
 
-        let first = scanned_track(first_path.to_str().expect("utf-8"), "Alpha", 1);
-        let second = scanned_track(second_path.to_str().expect("utf-8"), "Beta", 2);
+        let first = scanned_track(&first_path, "Alpha", 1);
+        let second = scanned_track(&second_path, "Beta", 2);
         app.apply_library_events([
             LibraryEvent::Track(Box::new(first)),
             LibraryEvent::Track(Box::new(second)),
