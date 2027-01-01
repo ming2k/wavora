@@ -116,7 +116,7 @@ over-claiming. The Opus and ALAC tests decode real containers and verify the sam
 ## Portability and Internationalization
 
 **Platform matrix.** Linux releases use native Wayland, Optics Vulkan 1.3
-and GStreamer 1.20 or newer. X11 is unsupported. The [Windows 11 x64 release](../how-to/build-windows.md)
+and GStreamer 1.20 or newer. X11 is unsupported. The [Windows 11 build for x64 and ARM64](../how-to/build-windows.md)
 uses Win32, Optics D3D12 and bundled
 GStreamer output plugins. See the [validation plan](../../platforms/windows/validation.md)
 for checks requiring a desktop and physical devices.

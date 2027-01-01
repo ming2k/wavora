@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   source:
-    name: Resolve one source commit and version
+    name: Resolve source and version
     if: github.event_name != 'push' || !github.event.deleted
     runs-on: ubuntu-24.04
     outputs:
@@ -87,24 +87,32 @@ jobs:
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "Wavora v$version at $commit" >> "$GITHUB_STEP_SUMMARY"
 
-  linux:
+  checks:
+    name: Checks
     needs: source
-    uses: ./.github/workflows/ci.yml
+    uses: ./.github/workflows/checks.yml
+    with:
+      source_ref: ${{ needs.source.outputs.commit }}
+
+  linux:
+    name: Linux
+    needs: source
+    uses: ./.github/workflows/linux.yml
     with:
       source_ref: ${{ needs.source.outputs.commit }}
       tag: ${{ needs.source.outputs.tag }}
 
   windows:
+    name: Windows
     needs: source
     uses: ./.github/workflows/windows.yml
     with:
       source_ref: ${{ needs.source.outputs.commit }}
       tag: ${{ needs.source.outputs.tag }}
-      package: true
 
   assemble:
-    name: Verify both platforms and prepare release files
-    needs: [source, linux, windows]
+    name: Verify and assemble packages
+    needs: [source, checks, linux, windows]
     runs-on: ubuntu-24.04
     outputs:
       digest: ${{ steps.check.outputs.digest }}
@@ -119,7 +127,7 @@ jobs:
           sparse-checkout: scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: '{wavora-linux-*,windows-x64}'
+          pattern: '{wavora-linux-*,windows-*}'
           path: incoming
       - name: Verify expected files and checksums
         id: check
@@ -139,7 +147,7 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Publish the verified Linux and Windows packages
+    name: Publish
     needs: [source, assemble]
     if: github.event_name == 'push' || !inputs.dry_run
     runs-on: ubuntu-24.04
@@ -166,10 +174,13 @@ jobs:
           [[ -n $TAG_OBJECT && $current == "$TAG_OBJECT" ]] || { echo '::error::Tag moved after verification'; exit 1; }
           sed -e "s/@TAG@/$TAG/g" -e "s/@VERSION@/${TAG#v}/g" \
               -e "s|@REPO@|$GITHUB_SERVER_URL/$GITHUB_REPOSITORY|g" > notes.md <<'NOTES'
-          ## Windows 11 x64
-          For a per-user installation, download **Wavora-@VERSION@-x64-Setup.exe**.
-          For portable use, extract **Wavora-@VERSION@-x64-Portable.zip** and open
-          `Wavora\bin\wavora.exe`. Keep the extracted files together.
+          ## Windows 11 x64 and ARM64
+          | CPU | Per-user installer | Portable archive |
+          |---|---|---|
+          | x64 | `Wavora-@VERSION@-x64-Setup.exe` | `Wavora-@VERSION@-x64-Portable.zip` |
+          | ARM64 | `Wavora-@VERSION@-arm64-Setup.exe` | `Wavora-@VERSION@-arm64-Portable.zip` |
+
+          For portable use, extract the entire archive and open `Wavora\bin\wavora.exe`.
 
           The Windows packages are unsigned. Check the download with
           `Get-FileHash -Algorithm SHA256` against `SHA256SUMS`. The built-in

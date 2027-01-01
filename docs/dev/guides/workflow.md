@@ -45,7 +45,7 @@ CI runs these checks. The pre-commit hook also checks packaging and NFR anchors.
 | Graphics SDK pins | `cargo nextest run --locked --test optics_pin` | Paired releases, `features = ["static"]`, 11-package lockfile parity |
 | Unit & integration tests | `cargo nextest run --locked --profile ci --workspace --all-targets` | Full workspace test suite |
 | Linux desktop controls | [Private D-Bus test](../../adr/0019-mpris.md#verification) | MPRIS methods, signals and name release in an isolated session |
-| Windows 11 x64 | [Windows workflow](../../../platforms/windows/ci.md) | Native build, silent runtime check, [storage and window tests](../../../platforms/windows/sdk-validation.md) and optional test packages. |
+| Windows 11 x64 and ARM64 | [Windows workflow](../../../platforms/windows/ci.md) | Native build, silent runtime check, [storage and window tests](../../../platforms/windows/sdk-validation.md) and verified packages. |
 | Doc tests | `cargo test --doc --locked --workspace` | Inline Rust documentation examples |
 | Linux release build & static link | `scripts/build-release.py` + `scripts/package-release.sh` | Checks native libraries, verifies the release tag when supplied and packages the tested binary |
 
@@ -76,7 +76,7 @@ CI runs these checks. The pre-commit hook also checks packaging and NFR anchors.
 ## Release workflow
 
 The [Release workflow](../../../.github/workflows/release.yml) selects one
-commit for the [Linux](../../../.github/workflows/ci.yml) and
+commit for [Checks](../../../.github/workflows/checks.yml), [Linux](../../../.github/workflows/linux.yml) and
 [Windows](../../../.github/workflows/windows.yml) builds. A release tag
 must match the workspace version in `Cargo.toml`, including the prefix
 `v` on the tag only. Prepare a fresh version and keep published tags
@@ -103,23 +103,23 @@ to test one platform without publishing.
 
 ### Review the results
 
-A failing Linux architecture, Windows build, installation check or
+A failing repository check, Linux build, Windows build, installation check or
 package verification blocks publication. The Windows check uses a
 second runner to exercise portable launch, install, reinstall,
 registration and uninstall. Check [desktop and upgrade behavior](../../../platforms/windows/validation.md)
 separately. A successful manual rehearsal covers the selected SHA, so
 repeat it if the source changes.
 
-The [assembly script](../../../scripts/assemble-release.sh) checks the three
+The [assembly script](../../../scripts/assemble-release.sh) checks the four
 incoming artifacts for unexpected, missing or empty files and recomputes
 the hashes against each platform's manifest. The publishing job checks
 the assembled files again and rejects a tag that moved after the build.
 
 After successful verification, both rehearsals and publishing runs
 retain a `wavora-release-vX.Y.Z` Actions artifact for seven days. Inspect
-the run's source SHA and download the artifact. It contains the four
+the run's source SHA and download the artifact. It contains the six
 [distribution packages](../../../README.md#downloads), the two matching
-Linux `.tar.xz.sha256` files and a single `SHA256SUMS` covering the four
+Linux `.tar.xz.sha256` files and a single `SHA256SUMS` covering the six
 packages. From the extracted directory, verify the files on Linux with
 
 ```bash

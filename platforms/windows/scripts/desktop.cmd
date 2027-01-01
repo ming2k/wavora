@@ -2,7 +2,10 @@
 setlocal
 cd /d "%~dp0..\..\.." || exit /b 1
 if not defined WIN_MSYS set "WIN_MSYS=C:\msys64"
-set "PATH=%WIN_MSYS%\ucrt64\bin;%LOCALAPPDATA%\WavoraVM\slang-2026.21-dxc-1.10.2611\bin;%PATH%"
+set "native=ucrt64"
+if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "native=clangarm64"
+if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set "native=clangarm64"
+set "PATH=%WIN_MSYS%\%native%\bin;%LOCALAPPDATA%\WavoraVM\slang-2026.21-dxc-1.10.2611\bin;%PATH%"
 if not defined OPTICS_GFX_D3D12_WARP set "OPTICS_GFX_D3D12_WARP=1"
 set "WAVORA_SANDBOX=%CD%\target\desktop-sandbox"
 if not exist "%WAVORA_SANDBOX%" mkdir "%WAVORA_SANDBOX%"

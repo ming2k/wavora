@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Validate the three unmerged Actions artifacts before staging any public files.
+# Validate the four unmerged Actions artifacts before staging any public files.
 set -euo pipefail
 shopt -s nullglob dotglob
 export LC_ALL=C
@@ -31,7 +31,7 @@ check_artifact() {
 # Recompute from expected names. Never treat a downloaded manifest as a list
 # of paths to read. Retain the per-archive Linux checksums for older clients.
 artifacts=("$incoming"/*)
-(( ${#artifacts[@]} == 3 )) || fail 'Expected two Linux builds and one Windows build'
+(( ${#artifacts[@]} == 4 )) || fail 'Expected two Linux builds and two Windows builds'
 files=()
 packages=()
 for arch in x86_64 aarch64; do
@@ -44,16 +44,18 @@ for arch in x86_64 aarch64; do
     packages+=("$archive")
 done
 
-dir="$incoming/windows-x64"
-name="Wavora-${tag#v}-x64"
-windows=("$name-Portable.zip" "$name-Setup.exe")
-check_artifact "$dir" "${windows[@]}" SHA256SUMS
-(cd "$dir" && sha256sum "${windows[@]}" | cmp - <(sed 's/\r$//' SHA256SUMS)) ||
-    fail 'Windows checksum mismatch'
-for file in "${windows[@]}"; do
-    files+=("$dir/$file")
+for arch in x64 arm64; do
+    dir="$incoming/windows-$arch"
+    name="Wavora-${tag#v}-$arch"
+    windows=("$name-Portable.zip" "$name-Setup.exe")
+    check_artifact "$dir" "${windows[@]}" SHA256SUMS
+    (cd "$dir" && sha256sum "${windows[@]}" | cmp - <(sed 's/\r$//' SHA256SUMS)) ||
+        fail "Windows checksum mismatch for $arch"
+    for file in "${windows[@]}"; do
+        files+=("$dir/$file")
+    done
+    packages+=("${windows[@]}")
 done
-packages+=("${windows[@]}")
 
 mkdir -- "$stage"
 cp -- "${files[@]}" "$stage/"

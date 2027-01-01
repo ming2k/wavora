@@ -1,0 +1,74 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  workflow_call:
+    inputs:
+      source_ref:
+        description: Exact commit selected by Release
+        type: string
+        required: true
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ inputs.source_ref && github.run_id || github.ref }}
+  cancel-in-progress: ${{ !inputs.source_ref }}
+
+jobs:
+  formatting:
+    name: Formatting
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt
+
+      - run: cargo fmt --all --check
+
+  consistency:
+    name: Repository consistency
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
+
+      - name: Lint GitHub Actions workflows
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$archive"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum -c
+          tar -C "$RUNNER_TEMP" -xzf "$archive" actionlint
+          "$RUNNER_TEMP/actionlint"
+
+      - name: Packaging MIME registration matches code
+        run: bash scripts/check-packaging-sync.sh
+
+      - name: NFR reference constants match code
+        run: bash scripts/check-nfr-sync.sh
+
+      - name: Check release assembly and rejection of invalid packages
+        run: bash scripts/tests/assemble-release.sh
+
+      - name: Generated icons match the shipped SVGs
+        run: |
+          python3 platforms/windows/scripts/icon.py --check
+          python3 tools/icons/generate.py "$RUNNER_TEMP/icons"
+          diff -r assets/icons/outline "$RUNNER_TEMP/icons/outline"
+          diff -r assets/icons/solid "$RUNNER_TEMP/icons/solid"
+
+      - name: Test Windows payload architecture checks
+        run: python3 platforms/windows/scripts/test_package.py

@@ -1,4 +1,4 @@
-"""Create and verify a relocatable UCRT64 payload, ZIP and Inno Setup installer."""
+"""Create and verify a relocatable MSYS2 payload, ZIP and Inno Setup installer."""
 import argparse
 import hashlib
 import json
@@ -17,10 +17,12 @@ WINDOWS = Path(__file__).resolve().parents[1]
 ROOT = WINDOWS.parents[1]
 OUT = ROOT / "dist/windows"
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
-NAME = f"Wavora-{VERSION}-x64"
+PREFIX = Path(sys.prefix)
+ARCH = os.environ.get("WAVORA_PACKAGE_ARCH")
+MACHINES = {"x64": 0x8664, "arm64": 0xAA64}
+NAME = f"Wavora-{VERSION}-{ARCH}"
 ZIP = NAME + "-Portable.zip"
 SETUP = NAME + "-Setup.exe"
-UCRT = Path(sys.prefix)
 PLUGIN_DIR = Path("lib/gstreamer-1.0")
 PLUGINS = ("app", "coreelements", "audioconvert", "audioresample", "volume",
            "audiotestsrc", "wasapi", "wasapi2", "directsound")
@@ -39,9 +41,27 @@ def put(src, dst):
     shutil.copyfile(src, dst)
 
 
+def check_architecture(root, arch):
+    """Check the PE machine field for the player, scanner, plugins and DLLs."""
+    for image in root.rglob("*"):
+        if image.suffix.lower() not in (".exe", ".dll"):
+            continue
+        with image.open("rb") as stream:
+            header = stream.read(64)
+            if len(header) != 64 or header[:2] != b"MZ":
+                sys.exit(f"Invalid DOS header in {image}")
+            stream.seek(int.from_bytes(header[60:64], "little"))
+            pe = stream.read(6)
+            if len(pe) != 6 or pe[:4] != b"PE\0\0":
+                sys.exit(f"Invalid PE header in {image}")
+            machine = int.from_bytes(pe[4:], "little")
+            if machine != MACHINES[arch]:
+                sys.exit(f"Expected {arch} in {image}, found machine {machine:#x}")
+
+
 def imports(images):
     # Run in batches to avoid starting one objdump process per DLL.
-    result = subprocess.run([UCRT / "bin/objdump.exe", "-p", *images],
+    result = subprocess.run([PREFIX / "bin/objdump.exe", "-p", *images],
                             check=True, stdout=subprocess.PIPE)
     return {s.decode("ascii").lower() for s in re.findall(rb"DLL Name:\s+([^\s]+)", result.stdout)}
 
@@ -56,10 +76,10 @@ def stage(root):
     # Scanner subprocesses must resolve DLLs from their own directory even
     # when Explorer launches the application with a clean PATH.
     scanner_exe = exe.parent / scanner.name
-    put(UCRT / scanner, scanner_exe)
+    put(PREFIX / scanner, scanner_exe)
     plugins = [PLUGIN_DIR / f"libgst{name}.dll" for name in PLUGINS]
     for path in plugins:
-        put(UCRT / path, root / path)
+        put(PREFIX / path, root / path)
     pending = [exe, scanner_exe, *(root / p for p in plugins)]
     seen = set()
     bundled = {*plugins, scanner}
@@ -74,11 +94,11 @@ def stage(root):
                 sys.exit(f"Invalid native dependency: {name}")
             if (Path(os.environ["SystemRoot"]) / "System32" / name).is_file():
                 continue
-            src = sdk.get(name, UCRT / "bin" / name)
+            src = sdk.get(name, PREFIX / "bin" / name)
             if not src.is_file():
                 sys.exit(f"Missing runtime dependency: {name}")
             if name not in sdk:
-                bundled.add(src.relative_to(UCRT))
+                bundled.add(src.relative_to(PREFIX))
             dst = exe.parent / src.name
             put(src, dst)
             pending.append(dst)
@@ -92,9 +112,9 @@ def stage(root):
 
 def notices(share, bundled):
     """Record exact package owners. Missing file provenance is a packaging error."""
-    wanted = {f"ucrt64/{p.as_posix()}".lower() for p in bundled}
+    wanted = {f"{PREFIX.name}/{p.as_posix()}".lower() for p in bundled}
     owners = {}
-    for db in (UCRT.parent / "var/lib/pacman/local").glob("mingw-w64-ucrt-x86_64-*"):
+    for db in (PREFIX.parent / "var/lib/pacman/local").glob(os.environ["MINGW_PACKAGE_PREFIX"] + "-*"):
         if not (db / "files").is_file():
             continue
         files = (db / "files").read_text(encoding="utf8").splitlines()
@@ -105,14 +125,14 @@ def notices(share, bundled):
         info = dict(re.findall(r"%(\w+)%\n(.*?)\n\n", desc, re.S))
         owners[db.name] = dict(files=sorted(matches), license=info.get("LICENSE"), url=info.get("URL"))
         for f in files:
-            if f.startswith("ucrt64/share/licenses/") and not f.endswith("/"):
-                put(UCRT.parent / f, share / "licenses" / db.name / Path(f).name)
+            if f.startswith(f"{PREFIX.name}/share/licenses/") and not f.endswith("/"):
+                put(PREFIX.parent / f, share / "licenses" / db.name / Path(f).name)
         wanted.difference_update(matches)
     if wanted:
         sys.exit(f"No MSYS2 package owner for {sorted(wanted)}")
     metadata = subprocess.check_output(
         ["cargo", "--config", ".cargo/local.toml.example", "metadata", "--locked", "--offline",
-         "--filter-platform", "x86_64-pc-windows-gnu", "--format-version", "1"], cwd=ROOT)
+         "--filter-platform", os.environ["WAVORA_RUST_HOST"], "--format-version", "1"], cwd=ROOT)
     crates = {}
     for pkg in json.loads(metadata)["packages"]:
         if not pkg["source"]:
@@ -173,6 +193,7 @@ def installer(root, output, tmp, signer):
         sys.exit("Install Inno Setup 6 or specify ISCC.exe via ISCC")
     sign = ["/DSignedBuild", f"/Swavora=$q{signer}$q $f"] if signer else []
     subprocess.run([compiler, "/Qp", f"/O{output}", f"/DAppVersion={VERSION}",
+                    f"/DPackageArch={ARCH}", "/DAllowedArch=" + ("arm64" if ARCH == "arm64" else "x64compatible"),
                     f"/DPayload={root}", f"/DChineseMessages={chinese}",
                     f"/DAssociations={registry}", *sign, WINDOWS / "installer/setup.iss"],
                    check=True, timeout=600)
@@ -188,6 +209,7 @@ def verify(folder, tmp):
                    for n in archive.namelist()):
             sys.exit("Unexpected path in ZIP")
         archive.extractall(tmp)
+    check_architecture(tmp / "Wavora", ARCH)
     probe(tmp / "Wavora/bin/wavora.exe", tmp)
 
 
@@ -195,8 +217,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--verify", action="store_true")
     args = parser.parse_args()
-    if sys.platform != "win32" or UCRT.name.lower() != "ucrt64":
-        sys.exit("Use MSYS2 UCRT64 Python")
+    prefixes = {"x64": "ucrt64", "arm64": "clangarm64"}
+    if sys.platform != "win32" or PREFIX.name.lower() != prefixes.get(ARCH):
+        sys.exit("Run build.sh package or verify under MSYS2 UCRT64 or CLANGARM64")
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     target.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=target) as d:
@@ -206,6 +229,7 @@ def main():
             return
         root = tmp / "payload/Wavora"
         exe = stage(root)
+        check_architecture(root, ARCH)
         signer = os.getenv("WAVORA_SIGN_TOOL")
         if signer:
             subprocess.run([signer, exe], check=True, timeout=120)

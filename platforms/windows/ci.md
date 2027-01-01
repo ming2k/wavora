@@ -1,9 +1,17 @@
 # Windows CI
 
 The [Windows workflow](../../.github/workflows/windows.yml) builds on
-`windows-2025` for pushes and pull requests to `main`. It uses MSYS2 UCRT64,
-GCC and Rust for `x86_64-pc-windows-gnu`. The runner builds both SDKs, runs
-`build.sh smoke`, then tests the domain, media and platform libraries with nextest.
+pushes and pull requests to `main` with two native configurations.
+
+| Runner | MSYS2 | Rust host | Packages |
+|---|---|---|---|
+| `windows-2025` | UCRT64 with GCC | `x86_64-pc-windows-gnu` | x64 |
+| `windows-11-arm` | CLANGARM64 with Clang | `aarch64-pc-windows-gnullvm` | arm64 |
+
+Each runner builds both SDKs, runs `build.sh smoke`, Clippy, workspace
+nextest and doc tests, then builds and verifies the release packages.
+The x64 Slang, DXC and nextest tools run under emulation on ARM64.
+The packager checks the PE machine type of every EXE and DLL in the payload.
 The smoke check uses a silent audio pipeline. The [SDK checks](sdk-validation.md)
 create a Win32 window against the selected build's DLLs and dispatch a
 Direct3D 12 storage kernel on WARP. Verify the Wavora desktop and audible
@@ -13,8 +21,8 @@ output separately.
 
 The [Release workflow](../../docs/dev/guides/workflow.md#release-workflow)
 requests packaging and the installation check for the exact commit used
-by both Linux builders. A failure in either Windows job blocks publication.
-The combined release artifact includes the two Windows packages and the
+by both Linux builders. A failure in any Windows job blocks publication.
+The combined release artifact includes the four Windows packages and the
 two Linux archives, one global `SHA256SUMS` and separate Linux checksums.
 Portico 0.0.7 and Optics 0.0.143 enable both SDK checks. The packaging
 job forces WARP to check a Chroma Wave frame in the extracted payload.
@@ -25,16 +33,16 @@ particular physical GPU was used.
 ## Run a packaging check
 
 In Actions, select **Windows**, choose **Run workflow**, select a trusted
-ref, and enable the `package` input. This requires a ref with a release
+ref, and enable `verify_install`. This requires a ref with a release
 lockfile and the Windows packaging scripts. The job verifies the Inno Setup
 installer and Chinese translation downloads before use, builds the release
-payload, and runs the package verifier. The unsigned `windows-x64` artifact
+payload, and runs the package verifier. Each unsigned artifact (`windows-x64` or `windows-arm64`)
 contains the portable ZIP, installer and `SHA256SUMS` for seven days.
-That manifest covers just the two Windows packages. The independent
+That manifest covers just the two packages for its architecture. The independent
 Windows run has read-only repository permissions and cannot publish a
 release.
 
-A second hosted VM downloads that artifact and checks its digests. The
+A fresh VM of the same architecture downloads each artifact and checks its digests. The
 [installation check](scripts/verify-install.ps1) runs there without setting
 up MSYS2 or Rust. It probes the portable executable, performs a per-user
 installation and reinstall, checks file registrations, then uninstalls

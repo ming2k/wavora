@@ -64,6 +64,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.34" date="2027-01-01">
+      <description>
+        <p>Windows 11 users can now download an installer or a portable ZIP for ARM64 as well as x64.</p>
+        <p xml:lang="zh-CN">Windows 11 用户现在可以下载适用于 ARM64 和 x64 的安装程序或便携版 ZIP 压缩包。</p>
+      </description>
+    </release>
     <release version="0.0.33" date="2027-01-01">
       <description>
         <p>Wavora now uses Optics 0.0.143 and Portico 0.0.7. On Windows, the built-in Chroma Wave effect runs on Direct3D 12, with software rendering available when no compatible GPU is present.</p>

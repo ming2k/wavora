@@ -2,9 +2,10 @@
 
 ## Download and run
 
-For **Windows 11 x64**, choose a version on
+For **Windows 11 x64 or ARM64**, choose a version on
 [GitHub Releases](https://github.com/ming2k/wavora/releases) that lists
-Windows packages. Download `SHA256SUMS` from that version together with
+packages for your CPU. For ARM64, replace `x64` in filenames with `arm64`.
+Download `SHA256SUMS` from that version together with
 **one** of the following files. Replace `X.Y.Z` with the version number
 without the tag's leading `v`. The player needs a compatible Direct3D 12
 device. See the [version comparison](#choose-the-source-set) for
@@ -30,7 +31,7 @@ if ((Get-Content -LiteralPath .\SHA256SUMS) -notcontains "$hash  $($file.Name)")
 }
 ```
 
-The release manifest covers four files, including the
+The release manifest covers all packages, including the
 [Linux archives](build-and-run.md#install-a-release-tarball). A standalone
 `wavora.exe` cannot load the entire runtime. Both Windows packages contain
 the same player and support files. The portable build still uses the
@@ -97,31 +98,33 @@ DLLs and Rust bindings stay in sync.
 
 ## Prepare the Windows toolchain
 
-Use an **MSYS2 UCRT64** shell. Run the commands below from `wavora-local`.
-Install the UCRT64 packages listed in the
+Use **MSYS2 UCRT64** on x64 and **CLANGARM64** on ARM64. Run the commands below from `wavora-local`.
+Install the native packages listed in the
 [Windows workflow](../../.github/workflows/windows.yml). On a current
 MSYS2 installation, run
 
 ```bash
-pacman -S --needed git rsync mingw-w64-ucrt-x86_64-{gcc,clang,rust,python,meson,ninja,pkgconf,cmake,freetype,harfbuzz,fribidi,opus,gstreamer,gst-plugins-base,gst-plugins-good,gst-plugins-bad,gst-libav}
+source platforms/windows/scripts/toolchain.sh
+compiler=gcc
+if [[ $MSYSTEM == CLANGARM64 ]]; then compiler=llvm; fi
+pacman -S --needed git rsync "$MINGW_PACKAGE_PREFIX"-{"$compiler",clang,binutils,rust,python,meson,ninja,pkgconf,cmake,freetype,harfbuzz,fribidi,opus,gstreamer,gst-plugins-base,gst-plugins-good,gst-plugins-bad,gst-libav}
 ```
 
-Use Rust 1.92 or later, Python 3.11 or later and GCC with C23 `#embed`.
+Use Rust 1.92 or later, Python 3.11 or later and a C compiler with C23 `#embed`.
 Follow the workflow's verified tool downloads for Slang, DXC and cargo-nextest.
 Put the x64 `dxcompiler.dll` and `dxil.dll` alongside `slangc.exe` and add
 the Slang and nextest directories to this shell's `PATH`. Check the active
 tools before starting a long build.
 
 ```bash
-test "$MSYSTEM" = UCRT64
+source platforms/windows/scripts/toolchain.sh
 rustc -Vv
-command -v gcc clang meson ninja pkg-config python slangc
+command -v "$CC" clang meson ninja pkg-config python slangc
 cargo nextest --version
 ```
 
-Expect `host: x86_64-pc-windows-gnu`. Use UCRT64 Python for packaging.
-If another Rust installation wins on `PATH`, start a fresh UCRT64 shell
-and put `/ucrt64/bin` first.
+Expect `x86_64-pc-windows-gnu` on x64 or `aarch64-pc-windows-gnullvm` on ARM64.
+Keep `$MINGW_PREFIX/bin` first on `PATH` for Rust and Python.
 
 ## Build and test
 
@@ -132,7 +135,7 @@ the local SDK dependency graph changes.
 
 ```bash
 config=.cargo/local.toml.example
-cargo --config "$config" metadata --filter-platform x86_64-pc-windows-gnu \
+cargo --config "$config" metadata --filter-platform "$WAVORA_RUST_HOST" \
   --format-version 1 >/dev/null
 export JOBS=2
 bash platforms/windows/scripts/build.sh smoke
@@ -146,8 +149,8 @@ without the probes or `release` to build and probe the optimized player.
 For targeted tests in the same shell, run
 
 ```bash
-export LIBCLANG_PATH="$(cygpath -m /ucrt64/bin)"
-export CC=gcc CXX=g++ CARGO_BUILD_JOBS="$JOBS"
+source platforms/windows/scripts/toolchain.sh
+export CARGO_BUILD_JOBS="$JOBS"
 cargo nextest run --config "$config" --locked -p wavora-domain -p wavora-media -p wavora-platform --lib
 ```
 
@@ -195,15 +198,15 @@ Record which adapter you exercised.
 Install Inno Setup 6 on the build machine. Use `ISCC` for a nonstandard
 compiler location. The packager verifies the pinned Simplified Chinese
 translation and downloads it on first use unless it is already cached
-as `target/ChineseSimplified.isl`. Return to UCRT64 and run
+as `target/ChineseSimplified.isl`. Return to the MSYS2 shell and run
 
 ```bash
 bash platforms/windows/scripts/build.sh package
 bash platforms/windows/scripts/build.sh verify
 ```
 
-Look in `dist/windows/` for `Wavora-<version>-x64-Portable.zip`,
-`Wavora-<version>-x64-Setup.exe` and `SHA256SUMS`. This local manifest only
+Look in `dist/windows/` for `Wavora-<version>-<arch>-Portable.zip`,
+`Wavora-<version>-<arch>-Setup.exe` and `SHA256SUMS`. This local manifest only
 lists the two Windows packages. The portable archive
 and installer share one payload. Extract the entire ZIP before starting
 `Wavora\bin\wavora.exe`. Keep `bin`, `lib` and `share` together.

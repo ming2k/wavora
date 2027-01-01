@@ -1,12 +1,13 @@
 # Windows release validation
 
-Use a fresh Windows 11 x64 VM overlay and a standard test account. Keep the
+Use a fresh Windows 11 VM overlay matching the package and a standard test account.
+For ARM64, substitute `arm64` for `x64` in the package names below. Keep the
 base image and the development disk detached from writes. Leave MSYS2, Rust
 and the SDKs off this image. Transfer the release artifacts, the verification
 script and the sample files separately. Check the packages against their
 matching manifest before executing either binary. The
 [download check](../../docs/how-to/build-windows.md#download-and-run)
-works with the four-package release manifest and the two-package Windows
+works with the six-package release manifest and the two-package Windows
 manifest. Verify the scripts and samples separately. Both Windows packages
 are unsigned by default. If testing a signed build, check the Authenticode
 signer and status as well.

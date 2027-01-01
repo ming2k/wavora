@@ -1,6 +1,6 @@
 # Wavora Documentation
 
-Wavora is a local-first music player for Linux and Windows 11 x64, written in Rust on the
+Wavora is a local-first music player for Linux and Windows 11 (x64 and ARM64), written in Rust on the
 [Portico](https://github.com/formastack/portico) and [Optics](https://github.com/formastack/optics) graphics stack, with durable
 library identities, embedded and sidecar lyrics, pitch-preserving playback speed
 control, and an audio-reactive visual stage. Start with the

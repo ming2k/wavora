@@ -11,7 +11,7 @@ Download the corresponding `.tar.xz` archive and its matching `.sha256`
 file from the [latest release](https://github.com/ming2k/wavora/releases/latest).
 For tag `vX.Y.Z`, choose `wavora-vX.Y.Z-x86_64-linux.tar.xz` or
 `wavora-vX.Y.Z-aarch64-linux.tar.xz`. Releases with Windows packages
-also include `SHA256SUMS` for all four packages. You only need the
+also include `SHA256SUMS` for all available packages. You only need the
 matching archive and its `.sha256` file for the commands below.
 
 The archive includes statically linked Portico and Optics and sidecar read-only font assets.

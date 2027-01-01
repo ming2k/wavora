@@ -2,11 +2,13 @@
 
 [English](README.md) | **简体中文**
 
-[![CI](https://github.com/ming2k/wavora/actions/workflows/ci.yml/badge.svg)](https://github.com/ming2k/wavora/actions/workflows/ci.yml)
+[![Checks](https://github.com/ming2k/wavora/actions/workflows/checks.yml/badge.svg)](https://github.com/ming2k/wavora/actions/workflows/checks.yml)
+[![Linux](https://github.com/ming2k/wavora/actions/workflows/linux.yml/badge.svg)](https://github.com/ming2k/wavora/actions/workflows/linux.yml)
+[![Windows](https://github.com/ming2k/wavora/actions/workflows/windows.yml/badge.svg)](https://github.com/ming2k/wavora/actions/workflows/windows.yml)
 [![Release](https://github.com/ming2k/wavora/actions/workflows/release.yml/badge.svg)](https://github.com/ming2k/wavora/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Wavora 是一款适用于 **Linux（Wayland）** 和 **Windows 11 x64** 的本地音乐播放器。音乐库、歌单和播放记录都保存在本机，可离线使用。
+Wavora 是一款适用于 **Linux（Wayland）** 和 **Windows 11 x64 和 ARM64** 的本地音乐播放器。音乐库、歌单和播放记录都保存在本机，可离线使用。
 
 ## 主要功能
 
@@ -19,7 +21,7 @@ Wavora 是一款适用于 **Linux（Wayland）** 和 **Windows 11 x64** 的本�
 
 ## 下载
 
-在 [GitHub Releases](https://github.com/ming2k/wavora/releases) 选择版本。Linux 和 Windows 使用同一个 `vX.Y.Z` 发布标签。较早的版本可能只提供 Linux 压缩包。
+在 [GitHub Releases](https://github.com/ming2k/wavora/releases) 选择版本。Linux 和 Windows 使用同一个 `vX.Y.Z` 发布标签。较早的版本可能没有 Windows ARM64 包，或只提供 Linux 压缩包。
 
 | 平台 | 文件 | 用途 |
 |---|---|---|
@@ -27,8 +29,10 @@ Wavora 是一款适用于 **Linux（Wayland）** 和 **Windows 11 x64** 的本�
 | Linux ARM64 | `wavora-vX.Y.Z-aarch64-linux.tar.xz` | 解压后运行或安装 |
 | Windows 11 x64 | `Wavora-X.Y.Z-x64-Setup.exe` | 为当前用户安装 |
 | Windows 11 x64 | `Wavora-X.Y.Z-x64-Portable.zip` | 解压后直接运行 |
+| Windows 11 ARM64 | `Wavora-X.Y.Z-arm64-Setup.exe` | 为当前用户安装 |
+| Windows 11 ARM64 | `Wavora-X.Y.Z-arm64-Portable.zip` | 解压后直接运行 |
 
-`SHA256SUMS` 列出四个包的校验值。每个 Linux 压缩包另附单独的 `.sha256` 文件。Windows 安装包和便携包**默认未签名**。
+`SHA256SUMS` 列出六个包的校验值。每个 Linux 压缩包另附单独的 `.sha256` 文件。Windows 安装包和便携包**默认未签名**。
 
 ### Linux
 
@@ -43,7 +47,7 @@ Wavora 是一款适用于 **Linux（Wayland）** 和 **Windows 11 x64** 的本�
 Wavora 内置 Noto Sans SC 和 Cormorant Garamond。在「设置 → 界面 → 字体与排版」中，可选择系统字体或导入 TTF、OTF、TTC 文件。部分文字和表情符号仍需系统字体支持。
 其他依赖见[运行环境要求](docs/how-to/build-and-run.md#install-a-release-tarball)。
 
-### Windows 11 x64
+### Windows 11 x64 和 ARM64
 
 先[校验下载文件](docs/how-to/build-windows.md#download-and-run)，再运行安装程序，或完整解压 ZIP 后打开 `Wavora\bin\wavora.exe`。播放器依赖随包提供的 DLL、插件和字体，不能单独分发 `wavora.exe`。
 

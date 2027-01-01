@@ -10,7 +10,7 @@ Use Rust 1.92 or newer, GCC 15 or Clang 19 with C23 `#embed`, Meson 1.8+,
 Ninja, pkg-config, Python 3.11+ and libclang. For Optics, choose the verified source
 archive or install `slangc` to compile from Git. Install development packages for
 Vulkan, Wayland, XKB, libopus, GStreamer, PipeWire, systemd and the font stack.
-The [CI workflow](../../../.github/workflows/ci.yml) lists Ubuntu packages.
+The [Linux workflow](../../../.github/workflows/linux.yml) lists Ubuntu packages.
 Install cargo-nextest for unit and integration tests. See the
 [Linux build guide](../../how-to/build-and-run.md#build-wavora) to reproduce the CI build.
 
@@ -84,8 +84,8 @@ a playlist in an isolated catalog. The archive and checksum go to
 `$CARGO_TARGET_DIR/stage/` (default `target/stage/`) or `WAVORA_STAGE_DIR`
 when set. Pass a release tag to check it against the binary version.
 The [Release workflow](workflow.md#release-workflow) combines both Linux
-archives and their individual checksums with the Windows installer and
-portable ZIP from the same commit. It verifies all four packages, including
+archives and their individual checksums with Windows x64 and ARM64 installers and
+portable ZIPs from the same commit. It verifies all six packages, including
 the Windows installation check, before publication. Use a manual dry run
 to rehearse the whole process without publishing.
 

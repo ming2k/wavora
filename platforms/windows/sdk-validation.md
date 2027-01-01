@@ -1,6 +1,6 @@
 # Validate the Windows SDKs
 
-Run these checks on the Windows development guest from an MSYS2 UCRT64
+Run these checks on the Windows development guest from an MSYS2 UCRT64 or CLANGARM64
 shell in the Wavora checkout. Use the same GCC and Slang installation that
 built the SDKs. The script expects sibling checkouts at
 `../forma/workspace/optics-local` and `../forma/workspace/portico-local`.

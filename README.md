@@ -2,11 +2,13 @@
 
 **English** | [简体中文](README.zh.md)
 
-[![CI](https://github.com/ming2k/wavora/actions/workflows/ci.yml/badge.svg)](https://github.com/ming2k/wavora/actions/workflows/ci.yml)
+[![Checks](https://github.com/ming2k/wavora/actions/workflows/checks.yml/badge.svg)](https://github.com/ming2k/wavora/actions/workflows/checks.yml)
+[![Linux](https://github.com/ming2k/wavora/actions/workflows/linux.yml/badge.svg)](https://github.com/ming2k/wavora/actions/workflows/linux.yml)
+[![Windows](https://github.com/ming2k/wavora/actions/workflows/windows.yml/badge.svg)](https://github.com/ming2k/wavora/actions/workflows/windows.yml)
 [![Release](https://github.com/ming2k/wavora/actions/workflows/release.yml/badge.svg)](https://github.com/ming2k/wavora/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Wavora is a local music player for **Linux (Wayland)** and **Windows 11 x64**. It works offline and keeps your library, playlists and listening history on your device.
+Wavora is a local music player for **Linux (Wayland)** and **Windows 11 x64 and ARM64**. It works offline and keeps your library, playlists and listening history on your device.
 
 ## Features
 
@@ -21,7 +23,7 @@ Wavora is a local music player for **Linux (Wayland)** and **Windows 11 x64**. I
 
 Choose a version on [GitHub Releases](https://github.com/ming2k/wavora/releases).
 Linux and Windows packages share one release tag, `vX.Y.Z`.
-Older releases may only include Linux archives.
+Older releases may omit Windows ARM64 or offer only Linux archives.
 
 | Platform | File | Use |
 |---|---|---|
@@ -29,8 +31,10 @@ Older releases may only include Linux archives.
 | Linux ARM64 | `wavora-vX.Y.Z-aarch64-linux.tar.xz` | Extract and run or install |
 | Windows 11 x64 | `Wavora-X.Y.Z-x64-Setup.exe` | Install for the current user |
 | Windows 11 x64 | `Wavora-X.Y.Z-x64-Portable.zip` | Run from an extracted folder |
+| Windows 11 ARM64 | `Wavora-X.Y.Z-arm64-Setup.exe` | Install for the current user |
+| Windows 11 ARM64 | `Wavora-X.Y.Z-arm64-Portable.zip` | Run from an extracted folder |
 
-`SHA256SUMS` covers all four packages. Each Linux archive also has its own
+`SHA256SUMS` covers all six packages. Each Linux archive also has its own
 `.sha256` file. Windows packages are **unsigned by default**.
 
 ### Linux
@@ -53,7 +57,7 @@ Typography, choose installed fonts or import a TTF, OTF or TTC file. Other
 scripts and emoji may require system fonts.
 See the [runtime requirements](docs/how-to/build-and-run.md#install-a-release-tarball).
 
-### Windows 11 x64
+### Windows 11 x64 and ARM64
 
 [Verify your download](docs/how-to/build-windows.md#download-and-run) before
 running Setup or extracting the entire ZIP and opening `Wavora\bin\wavora.exe`.

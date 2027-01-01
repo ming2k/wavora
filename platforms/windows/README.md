@@ -1,7 +1,7 @@
-# Windows 11 x64
+# Windows 11 x64 and ARM64
 
 Use [Build and test on Windows](../../docs/how-to/build-windows.md) to prepare
-a native UCRT64 shell and matching SDK worktrees. Run commands from the
+a native UCRT64 or CLANGARM64 shell and matching SDK worktrees. Run commands from the
 Wavora repository root. The installer belongs to the application. Portico
 and Optics deliver the window and graphics libraries.
 
@@ -16,8 +16,8 @@ and Optics deliver the window and graphics libraries.
 ## Distribution contract
 
 For tag `vX.Y.Z`, the [Release workflow](../../docs/dev/guides/workflow.md#release-workflow)
-includes `Wavora-X.Y.Z-x64-Setup.exe` and `Wavora-X.Y.Z-x64-Portable.zip`
-alongside the two Linux tarballs. The release manifest covers four
+includes `Wavora-X.Y.Z-<arch>-Setup.exe` and `Wavora-X.Y.Z-<arch>-Portable.zip`
+for both `x64` and `arm64` alongside the Linux tarballs. The manifest covers six
 packages. Keep the two-file `SHA256SUMS` produced by the Windows packager
 in `dist/windows` for local verification.
 
@@ -26,7 +26,7 @@ Cargo output depends on the developer's DLLs. Both packages use the same
 staged tree.
 
 * `bin/wavora.exe` carries the icon, version and PerMonitorV2 manifest.
-  Its directory holds the SDKs, UCRT64 runtime dependencies and GStreamer
+  Its directory holds the SDKs, MSYS2 runtime dependencies and GStreamer
   plugin scanner so a desktop launch needs no MSYS2 environment.
 * `lib/gstreamer-1.0` contains the explicit playback plugin list. Windows
   startup selects these plugins and scanner for this process. No global

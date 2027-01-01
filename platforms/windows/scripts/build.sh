@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Run from an MSYS2 UCRT64 shell. The repository owns the build, not QEMU.
+# Run in the native MSYS2 environment for the target architecture.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../../.."
 jobs=${JOBS:-4}
 action=${1:-build}
-[[ $MSYSTEM == UCRT64 && $jobs =~ ^[1-9][0-9]*$ ]] || { echo 'Use MSYS2 UCRT64 and JOBS >= 1' >&2; exit 2; }
+source platforms/windows/scripts/toolchain.sh
+[[ $jobs =~ ^[1-9][0-9]*$ ]] || { echo "Expected JOBS >= 1" >&2; exit 2; }
 optics=$PWD/../forma/workspace/optics-local
 portico=$PWD/../forma/workspace/portico-local
 case "$action" in
@@ -13,8 +14,7 @@ case "$action" in
     verify) exec python platforms/windows/scripts/package.py --verify ;;
     *) echo 'Expected sdk, build, smoke, release, package or verify' >&2; exit 2 ;;
 esac
-LIBCLANG_PATH=$(cygpath -m /ucrt64/bin)
-export LIBCLANG_PATH CARGO_BUILD_JOBS="$jobs" CC=gcc CXX=g++
+export CARGO_BUILD_JOBS="$jobs"
 type=debugoptimized
 build=build
 flags=()

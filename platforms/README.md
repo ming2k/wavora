@@ -5,8 +5,8 @@ Start with the [Linux build](../docs/how-to/build-and-run.md) or the
 how an OS installs, identifies and launches Wavora.
 
 The [Release workflow](../docs/dev/guides/workflow.md#release-workflow)
-combines Linux x86_64 and aarch64 tarballs with the Windows 11 x64
-installer and portable ZIP. All four packages come from one
+combines Linux x86_64 and aarch64 tarballs with Windows 11 x64 and ARM64
+installers and portable ZIPs. All six packages come from one
 commit and share a single `SHA256SUMS` file. Linux also keeps individual
 `.sha256` files. Windows packages are unsigned by default.
 

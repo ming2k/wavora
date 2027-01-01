@@ -121,4 +121,4 @@ Wavora builds on the pre-1.0 Portico and Optics graphics stack (`portico-app`,
 - `cargo nextest run -p wavora-ui --lib` (damage-rect and transient tests in
   `crates/wavora-ui/src/ui/tests.rs`)
 - CI `ldd target/release/wavora` static-link verification in
-  `.github/workflows/ci.yml`
+  `.github/workflows/linux.yml`

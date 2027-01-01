@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.34] - 2027-01-01
+
+### Added
+
+- Build and verify Windows ARM64 installers and portable archives alongside x64 packages.
+
 ## [0.0.33] - 2027-01-01
 
 ### Added
@@ -597,7 +603,8 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.33...HEAD
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.34...HEAD
+[0.0.34]: https://github.com/ming2k/wavora/releases/tag/v0.0.34
 [0.0.33]: https://github.com/ming2k/wavora/releases/tag/v0.0.33
 [0.0.32]: https://github.com/ming2k/wavora/releases/tag/v0.0.32
 [0.0.31]: https://github.com/ming2k/wavora/releases/tag/v0.0.31

@@ -53,9 +53,10 @@ scripts/
 | `.config/nextest.toml` | Local (`15s` slow-timeout, 0 retries) and CI (`retries = 1`, `immediate-final`) test profiles |
 | `.cargo/local.toml.example` | Shared SDK overrides for Windows builds and the [Linux development worktree](guides/local-worktree.md#linux-development-build) |
 | `.githooks/pre-commit` | Runs sync guards and protects `Cargo.lock` when local SDK patches are active |
-| `.github/workflows/ci.yml` | `sync-guards` (compile-free) and `verify` (`fmt`, `clippy`, `nextest`, doc tests, release build, ELF checks and packaged CLI smoke test) |
-| `.github/workflows/windows.yml` | Windows GNU build with pinned SDKs, installer packaging and validation when requested or called by Release |
-| `.github/workflows/release.yml` | [Release workflow](guides/workflow.md#release-workflow) for one commit, four packages and a shared SHA-256 manifest |
+| `.github/workflows/checks.yml` | Formatting, workflow lint, packaging, icons and documentation consistency |
+| `.github/workflows/linux.yml` | Native x86_64 and aarch64 builds (`clippy`, `nextest`, doc tests, release build, ELF checks and packaged CLI smoke test) |
+| `.github/workflows/windows.yml` | Native x86_64 and aarch64 builds, tests and packaging with fresh VM installation checks on release or request |
+| `.github/workflows/release.yml` | [Release workflow](guides/workflow.md#release-workflow) for one commit, six packages and a shared SHA-256 manifest |
 
 ## Ownership Rules
 
