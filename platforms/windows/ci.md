@@ -49,7 +49,7 @@ Commit the release `Cargo.lock` with its Optics and Portico Git sources.
 The workflow reads the exact SDK commits from that lockfile and checks them
 against `Cargo.toml`. It checks out the SDKs beside the application under
 `projects/forma/workspace/{optics-local,portico-local}` and confirms each
-HEAD. It resolves `.cargo/optics-local.toml` in the disposable checkout.
+HEAD. It resolves `.cargo/local.toml.example` in the disposable checkout.
 Only removal of SDK Git source fields is permitted when comparing the
 resolved graph with the release lockfile. Subsequent builds use `--locked`.
 

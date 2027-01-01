@@ -40,7 +40,7 @@ compile_sdk "$portico" -Drender=enabled -Dui=true -Daudio=disabled -Dgamepad=dis
 OPTICS_BUILD_DIR=$(cygpath -m "$optics/$build")
 PORTICO_BUILD_DIR=$(cygpath -m "$portico/$build")
 export OPTICS_BUILD_DIR PORTICO_BUILD_DIR
-cargo --config .cargo/optics-local.toml build --locked -p wavora "${flags[@]}"
+cargo --config .cargo/local.toml.example build --locked -p wavora "${flags[@]}"
 for dir in "$optics"/"$build"/libs/{gfx,text} "$portico"/"$build"/libs/{window,render,ui,app}; do
     PATH="$dir:$PATH"
 done

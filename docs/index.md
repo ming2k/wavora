@@ -41,6 +41,6 @@ control, and an audio-reactive visual stage. Start with the
   [Non-Functional Reference](reference/nonfunctional.md).
 - Setting up a contributor checkout or developing alongside Optics: read
   [Development Setup](dev/guides/setup.md) and
-  [Local Portico and Optics Worktrees](dev/guides/local-worktree.md).
+  [Local SDK Development in a Linked Worktree](dev/guides/local-worktree.md).
 - Looking for why a structural choice was made: scan the
   [ADR index](adr/index.md).

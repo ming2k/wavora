@@ -68,7 +68,7 @@ guest use the same scripts. Match the SDKs to the capabilities you need.
 
 The [Windows build script](../../platforms/windows/scripts/build.sh) expects
 three source trees. The directory names below match the paths in
-[the Cargo override](../../.cargo/optics-local.toml). The parent directory
+[the shared SDK configuration](../../.cargo/local.toml.example). The parent directory
 can be anywhere. Keep Windows build output on a local writable volume.
 
 ```text
@@ -131,7 +131,7 @@ Release commits require the Git source entries. Repeat resolution when
 the local SDK dependency graph changes.
 
 ```bash
-config=.cargo/optics-local.toml
+config=.cargo/local.toml.example
 cargo --config "$config" metadata --filter-platform x86_64-pc-windows-gnu \
   --format-version 1 >/dev/null
 export JOBS=2

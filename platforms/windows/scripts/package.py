@@ -111,7 +111,7 @@ def notices(share, bundled):
     if wanted:
         sys.exit(f"No MSYS2 package owner for {sorted(wanted)}")
     metadata = subprocess.check_output(
-        ["cargo", "--config", ".cargo/optics-local.toml", "metadata", "--locked", "--offline",
+        ["cargo", "--config", ".cargo/local.toml.example", "metadata", "--locked", "--offline",
          "--filter-platform", "x86_64-pc-windows-gnu", "--format-version", "1"], cwd=ROOT)
     crates = {}
     for pkg in json.loads(metadata)["packages"]:

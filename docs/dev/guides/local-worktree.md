@@ -1,7 +1,33 @@
-# Local Portico and Optics development
+# Local SDK development in a linked worktree
 
-Use a linked Wavora worktree to keep local paths out of release builds.
-The Linux host and Windows guest use different paths relative to Wavora.
+Use a separate Wavora worktree when testing changes across repositories.
+Keep the primary checkout on `main` so you can verify the pinned SDKs
+without disabling local patches.
+
+| File | Primary worktree (`main`) | Linux development worktree (`local`) |
+|---|---|---|
+| [`.cargo/local.toml.example`](../../../.cargo/local.toml.example) | Tracked shared template, inactive by default | Same tracked template |
+| `.cargo/config.toml` | Leave absent | Generated for this machine, ignored by Git |
+| `Cargo.lock` | Committed Git revisions | Cargo may resolve local paths. Keep those changes out of commits. |
+
+Cargo automatically loads `.cargo/config.toml` in the worktree where you
+create it. Windows builds explicitly pass `--config .cargo/local.toml.example`.
+Keep machine-specific paths in the ignored configuration. If you have a
+private `.cargo/local.toml`, pass it explicitly with `--config`. Existing
+Linux worktrees can keep their generated configuration after the rename.
+
+## Create the development worktree
+
+For a new setup, run these commands from the primary Wavora checkout.
+If the worktree already exists, go directly to it.
+
+```bash
+git worktree add -b local ../wavora-local main
+cd ../wavora-local
+```
+
+Keep separate Cargo target directories for the two worktrees. The SDK
+paths below are relative to the Wavora worktree root.
 
 | Source | Linux host | Windows guest and CI |
 |---|---|---|
@@ -14,7 +40,7 @@ Portico's `crates/Cargo.toml`. When syncing to Windows, map the source
 trees to the guest paths in the table. Keep `.cargo/config.toml` and all
 Cargo and Meson outputs on the machine that created them. The
 [Windows build](../../how-to/build-windows.md) uses the checked-in
-[`.cargo/optics-local.toml`](../../../.cargo/optics-local.toml) unchanged.
+[`.cargo/local.toml.example`](../../../.cargo/local.toml.example) unchanged.
 
 ## Linux development build
 
@@ -36,14 +62,14 @@ If both Meson trees already use the paths above, run just the two compile
 commands. If Portico still points to a removed Optics build, configure it
 against the current Optics pkg-config directory before compiling.
 
-For a fresh Linux checkout, generate the ignored host config from the
-guest template. This rewrites the three Optics crate paths and
+In the linked Linux worktree, generate the ignored host config from the
+shared template. This rewrites the three Optics crate paths and
 `OPTICS_BUILD_DIR`. If `.cargo/config.toml` already exists, update those
 four paths in place and keep any unrelated settings.
 
 ```bash
 ( set -C
-  sed 's|forma/workspace/optics-local|forma/main/optics|g' .cargo/optics-local.toml > .cargo/config.toml
+  sed 's|forma/workspace/optics-local|forma/main/optics|g' .cargo/local.toml.example > .cargo/config.toml
 )
 git config core.hooksPath .githooks
 cargo check -p wavora
@@ -78,8 +104,11 @@ Run `cargo nextest run --locked --test optics_pin` and the
 [release checks](setup.md#verification).
 
 The first local Cargo invocation after a pin change needs to run without
-`--locked` to resolve path packages. The pre-commit hook excludes local
-lockfiles and keeps staged release lockfiles with Git sources.
+`--locked` to resolve path packages. The repository hook setting applies to all
+linked worktrees. When the local Optics patch is present in
+`.cargo/config.toml`, the pre-commit hook unstages a path-based lockfile
+and keeps a staged release lockfile with Git sources. Check
+`git diff --cached -- Cargo.lock` before committing.
 
 To keep the local build working while preparing a release commit, stage
 the matching manifest and source changes first. Set `release_checkout` to

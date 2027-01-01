@@ -63,7 +63,7 @@ fn each_sdk_resolves_once_from_its_pinned_source_or_local_checkout() {
     {
         read(".cargo/config.toml")
     } else {
-        read(".cargo/optics-local.toml")
+        read(".cargo/local.toml.example")
     };
     for (sdk, git, pin, spec, floor, components) in [
         (

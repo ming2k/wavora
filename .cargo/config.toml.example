@@ -4,8 +4,8 @@
 # See docs/dev/guides/setup.md for the graphics SDK prerequisites.
 
 # Use this only for a native build of the release pinned by Cargo.toml.
-# To develop against newer Rust bindings and C libraries together, copy
-# .cargo/optics-local.toml instead. See docs/dev/guides/local-worktree.md.
+# For cross-repository development, generate the worktree config from
+# .cargo/local.toml.example as described in docs/dev/guides/local-worktree.md.
 
 [env]
 OPTICS_SOURCE_DIR = "/path/to/optics"

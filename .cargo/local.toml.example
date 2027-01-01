@@ -1,4 +1,6 @@
-# Copy to .cargo/config.toml for local development. Paths are workspace-relative.
+# Shared SDK overrides for Windows builds and linked development worktrees.
+# For Linux host paths, follow docs/dev/guides/local-worktree.md.
+# Keep machine-specific changes in the ignored .cargo/config.toml.
 [patch."https://github.com/formastack/optics"]
 optics-build = { path = "../forma/workspace/optics-local/crates/optics-build" }
 optics-gfx = { path = "../forma/workspace/optics-local/crates/optics-gfx" }

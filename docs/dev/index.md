@@ -12,7 +12,7 @@ must never link into this directory.
 | Page | Purpose |
 | :--- | :--- |
 | [Development Setup](guides/setup.md) | Prerequisites, pinned Optics build, `cargo nextest` loop, dev environment variables, and troubleshooting |
-| [Local Portico and Optics Worktrees](guides/local-worktree.md) | Workspace layout, SDK overrides, pre-commit hooks and release pins |
+| [Local SDK Development in a Linked Worktree](guides/local-worktree.md) | Workspace layout, SDK overrides, pre-commit hooks and release pins |
 | [Windows 11 build guide](../how-to/build-windows.md) | Native UCRT64 builds and candidate checks using three coordinated worktrees |
 | [Project Layout](project-layout.md) | Cargo workspace map, root configuration files, and crate ownership rules |
 | [System Invariants](standards/invariants.md) | Invariant admissibility matrix, active `[INV-*]` anchors, and tag discipline |

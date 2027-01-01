@@ -200,7 +200,7 @@ jobs:
           pacman -Q
           test "$(git -C ../forma/workspace/optics-local rev-parse HEAD)" = "$OPTICS_REV"
           test "$(git -C ../forma/workspace/portico-local rev-parse HEAD)" = "$PORTICO_REV"
-          config=.cargo/optics-local.toml
+          config=.cargo/local.toml.example
           cargo --config "$config" metadata --filter-platform x86_64-pc-windows-gnu --format-version 1 > "$tools/metadata.json"
           python - <<'PY'
           import json, os, tomllib
