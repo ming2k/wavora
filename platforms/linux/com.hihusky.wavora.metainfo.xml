@@ -64,6 +64,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.32" date="2027-01-01">
+      <description>
+        <p>Install Wavora on Linux with the included desktop integration script. Windows 11 users can choose an installer or a portable ZIP, with native media controls and a custom title bar.</p>
+        <p xml:lang="zh-CN">Linux 版附带桌面集成安装脚本。Windows 11 版提供安装程序和便携包，支持系统媒体控制和自绘标题栏。</p>
+      </description>
+    </release>
     <release version="0.0.31" date="2026-12-31">
       <description>
         <p>Keep playlist descriptions across JSON exports and imports, import M3U files and create independent playlist copies. The interface, lyrics and visual stage now use ordered font fallback.</p>
