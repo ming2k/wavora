@@ -7,7 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.0.36] - 2027-01-02
+## [0.0.37] - 2027-01-02
+
+### Added
+
+- Windows 11 ARM64 joins x64 with an installer and a portable ZIP.
+- Play or enqueue files and folders from Windows Explorer or with
+  `--play` and `--enqueue`. Windows forwards selections to the running player.
+
+### Changed
+
+- Use Portico 0.0.8 with Optics 0.0.143.
+
+### Fixed
+
+- Keep the Watched folders buttons visible when resizing Settings or switching tabs.
+- Fix Windows build checks for configuration writes and startup documentation.
+
+## [0.0.36] - 2027-01-02 (tag only)
 
 ### Fixed
 
@@ -621,8 +638,9 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.36...HEAD
-[0.0.36]: https://github.com/ming2k/wavora/releases/tag/v0.0.36
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.37...HEAD
+[0.0.37]: https://github.com/ming2k/wavora/releases/tag/v0.0.37
+[0.0.36]: https://github.com/ming2k/wavora/tree/v0.0.36
 [0.0.35]: https://github.com/ming2k/wavora/tree/v0.0.35
 [0.0.33]: https://github.com/ming2k/wavora/releases/tag/v0.0.33
 [0.0.32]: https://github.com/ming2k/wavora/releases/tag/v0.0.32

@@ -64,7 +64,7 @@
     </screenshot>
   </screenshots>
   <releases>
-    <release version="0.0.36" date="2027-01-02">
+    <release version="0.0.37" date="2027-01-02">
       <description>
         <p>Keep the file and folder buttons visible when resizing Settings. Play or enqueue files and folders with --play and --enqueue. Windows 11 x64 and ARM64 installers add both actions to File Explorer.</p>
         <p xml:lang="zh-CN">调整设置窗口大小时，添加文件和文件夹按钮保持可见。可使用 --play 和 --enqueue 播放文件和文件夹或将其加入队列。Windows 11 x64 和 ARM64 安装版还会将这两个操作添加到资源管理器右键菜单。</p>

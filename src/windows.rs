@@ -1,6 +1,6 @@
 //! Process setup for the self-contained Windows distribution.
 
-/// Called once, before any application threads or GStreamer initialization.
+/// Called once, before any application threads or `GStreamer` initialization.
 pub fn initialize() -> std::io::Result<()> {
     // A VM may expose no compatible hardware. Ask Optics to try hardware
     // first and allow WARP in that case. Preserve an explicit adapter policy.
