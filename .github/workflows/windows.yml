@@ -242,6 +242,18 @@ jobs:
           bash platforms/windows/scripts/build.sh verify
           bash platforms/windows/scripts/sdk-tests.sh build-release
 
+      - name: Report native test crashes
+        if: failure()
+        shell: pwsh
+        run: |
+          $filter = @{LogName='Application'; Id=1000; StartTime=(Get-Date).AddMinutes(-30)}
+          Get-WinEvent -FilterHashtable $filter -ErrorAction SilentlyContinue |
+            Where-Object { $_.Properties[0].Value -like 'wavora*.exe' } |
+            ForEach-Object {
+              $fields = $_.Properties.Value
+              Write-Host "Process $($fields[0]) faulted in $($fields[3]) $($fields[4]) at offset $($fields[7]) with exception $($fields[6])"
+            }
+
       - name: Retain unsigned packages for testing
         if: inputs.source_ref != '' || inputs.verify_install
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

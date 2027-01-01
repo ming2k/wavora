@@ -1016,7 +1016,14 @@ onset_sensitivity = 1.8
         assert!((mgr2.params()[0] - 0.88).abs() < f32::EPSILON);
 
         mgr2.select_pack(Some("rain")).expect("select rain");
-        assert!(mgr2.has_active_overlay());
+        assert_eq!(
+            mgr2.active_pack().unwrap().manifest.overlay_pass.as_deref(),
+            Some("overlay.wgsl")
+        );
+        assert_eq!(
+            mgr2.has_active_overlay(),
+            VfxManager::supports_external_packs()
+        );
         assert!(!mgr2.active_uses_lyrics());
         mgr2.select_pack(None).expect("clear pack");
         assert!(!mgr2.has_active_overlay());

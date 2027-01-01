@@ -5389,10 +5389,12 @@ fn lyrics_curtain_keeps_gpu_pixels_and_rounded_corners_during_repeated_slides() 
                     },
                 );
             });
-            trace("snapshot and submit");
+            trace("snapshot");
             let snapshot = ui.snapshot().unwrap();
+            trace("begin frame");
             let mut gfx = surface.begin_frame().unwrap();
             let raw = canvas.as_raw();
+            trace("begin canvas session");
             let session = canvas
                 .begin_session(
                     &mut gfx,
@@ -5402,10 +5404,15 @@ fn lyrics_curtain_keeps_gpu_pixels_and_rounded_corners_during_repeated_slides() 
                     },
                 )
                 .unwrap();
+            trace("submit snapshot");
             // SAFETY: submit to a live canvas inside its active frame session.
             unsafe { snapshot.submit(raw.cast()) }.unwrap();
+            trace("end canvas session");
             session.end().unwrap();
-            gfx.submit().unwrap().present().unwrap();
+            trace("submit frame");
+            let submitted = gfx.submit().unwrap();
+            trace("present frame");
+            submitted.present().unwrap();
             trace("readback");
             surface.read_pixels(&mut pixels).unwrap();
             let pixel = |x: usize, y: usize| &pixels[(640 * y + x) * 4..][..4];
