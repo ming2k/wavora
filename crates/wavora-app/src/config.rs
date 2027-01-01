@@ -354,8 +354,8 @@ fn available_invalid_backup(path: &Path) -> PathBuf {
     unreachable!("the backup suffix space is finite but cannot be exhausted in practice")
 }
 
-/// Durably writes pre-serialized bytes: private temporary file, fsync,
-/// atomic rename, parent-directory fsync.
+/// Sync a private temporary file before replacing the destination.
+/// On Unix, also sync the parent directory to persist the rename.
 pub(crate) fn save_bytes(path: &Path, bytes: &[u8]) -> Result<(), PersistenceError> {
     let parent = path.parent().ok_or(PersistenceError::NoStorageDirectory)?;
     wavora_domain::create_private_directory(parent)?;
@@ -366,7 +366,9 @@ pub(crate) fn save_bytes(path: &Path, bytes: &[u8]) -> Result<(), PersistenceErr
         file.sync_all()?;
         drop(file);
         fs::rename(&temporary, path)?;
-        sync_directory(parent)
+        #[cfg(unix)]
+        fs::File::open(parent)?.sync_all()?;
+        Ok(())
     })();
     if write_result.is_err() {
         let _ = fs::remove_file(&temporary);
@@ -398,18 +400,6 @@ fn create_private_temporary_file(path: &Path) -> io::Result<(PathBuf, fs::File)>
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
-    }
-}
-
-fn sync_directory(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        fs::File::open(path)?.sync_all()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Ok(())
     }
 }
 
@@ -524,6 +514,16 @@ mod tests {
             store.load_resilient().unwrap().0.typography,
             config.typography
         );
+    }
+
+    #[test]
+    fn failed_rename_keeps_destination_and_removes_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("config.json");
+        fs::create_dir(&destination).unwrap();
+        assert!(save_bytes(&destination, b"{}").is_err());
+        assert!(destination.is_dir());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.0.35] - 2027-01-02
+## [0.0.36] - 2027-01-02
+
+### Fixed
+
+- Fix the Windows build by compiling the parent-directory sync only on Unix.
+  All platforms still flush the temporary configuration file before replacing
+  the saved settings.
+
+## [0.0.35] - 2027-01-02 (tag only)
 
 ### Added
 
@@ -613,8 +621,9 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.35...HEAD
-[0.0.35]: https://github.com/ming2k/wavora/releases/tag/v0.0.35
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.36...HEAD
+[0.0.36]: https://github.com/ming2k/wavora/releases/tag/v0.0.36
+[0.0.35]: https://github.com/ming2k/wavora/tree/v0.0.35
 [0.0.33]: https://github.com/ming2k/wavora/releases/tag/v0.0.33
 [0.0.32]: https://github.com/ming2k/wavora/releases/tag/v0.0.32
 [0.0.31]: https://github.com/ming2k/wavora/releases/tag/v0.0.31
