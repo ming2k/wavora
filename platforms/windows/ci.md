@@ -24,7 +24,7 @@ requests packaging and the installation check for the exact commit used
 by both Linux builders. A failure in any Windows job blocks publication.
 The combined release artifact includes the four Windows packages and the
 two Linux archives, one global `SHA256SUMS` and separate Linux checksums.
-Portico 0.0.7 and Optics 0.0.143 enable both SDK checks. The packaging
+Portico 0.0.8 and Optics 0.0.143 enable both SDK checks. The packaging
 job forces WARP to check a Chroma Wave frame in the extracted payload.
 The installation job uses the default adapter policy for
 `--check-graphics`. Neither check measures frame rate or proves a

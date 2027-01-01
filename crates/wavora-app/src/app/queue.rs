@@ -92,6 +92,7 @@ impl App {
     #[must_use]
     pub fn queue_source_label(&self) -> String {
         match &self.queue_source {
+            QueueSource::Selection => text(self.language, Key::Queue).to_owned(),
             QueueSource::Library => text(self.language, Key::Songs).to_owned(),
             QueueSource::Favorites => text(self.language, Key::Favorites).to_owned(),
             QueueSource::Recent => text(self.language, Key::RecentlyPlayed).to_owned(),

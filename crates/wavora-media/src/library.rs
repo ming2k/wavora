@@ -319,6 +319,10 @@ fn matches_identity(cached: &CachedAudioEvidence, identity: FileIdentity) -> boo
 #[derive(Debug)]
 pub(crate) enum LibraryCommand {
     Scan(PathBuf),
+    Selection {
+        paths: Vec<PathBuf>,
+        enqueue: bool,
+    },
     ReconcileLooseTracks {
         uris: Vec<String>,
         roots: Vec<PathBuf>,
@@ -343,6 +347,12 @@ pub(crate) enum LibraryCommand {
 #[derive(Debug, Clone)]
 pub enum LibraryEvent {
     ScanStarted(crate::ScanScope),
+    SelectionStarted,
+    /// A one-shot selection, in argument order, after all its observations.
+    SelectionFinished {
+        uris: Vec<String>,
+        enqueue: bool,
+    },
     LooseReconcileStarted,
     LooseTracksReconciled {
         missing: HashSet<String>,
@@ -484,6 +494,14 @@ impl LibraryScanner {
             .wakeup
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(callback));
+    }
+
+    /// Import a selection without watching its directories or reconciling absences.
+    pub fn scan_selection(&self, paths: Vec<PathBuf>, enqueue: bool) {
+        self.scan_generation.fetch_add(1, Ordering::AcqRel);
+        let _ = self
+            .commands
+            .send(LibraryCommand::Selection { paths, enqueue });
     }
 
     pub fn scan(&self, path: impl Into<PathBuf>) {
@@ -654,6 +672,26 @@ fn library_worker(
                     shutdown,
                 );
                 let _ = events.send(LibraryEvent::IndexRefreshFinished { refreshed, skipped });
+            }
+            LibraryCommand::Selection { paths, enqueue } => {
+                let _ = events.send(LibraryEvent::SelectionStarted);
+                let paths = selection_files(paths, shutdown);
+                let accepted: Vec<_> = paths.iter().map(|_| AtomicBool::new(false)).collect();
+                scan_batch(
+                    &paths,
+                    &audio_evidence_cache,
+                    artwork_cache.as_ref(),
+                    events,
+                    shutdown,
+                    |index| accepted[index].store(true, Ordering::Relaxed),
+                );
+                let uris = paths
+                    .iter()
+                    .zip(accepted)
+                    .filter(|(_, ok)| ok.load(Ordering::Relaxed))
+                    .map(|(path, _)| path_to_file_uri(path))
+                    .collect();
+                let _ = events.send(LibraryEvent::SelectionFinished { uris, enqueue });
             }
             LibraryCommand::Scan(root) => {
                 // Manual / startup scan starts fresh with respect to previously
@@ -991,12 +1029,55 @@ fn scan_watched_batch(
 /// compositor (cursor stutter across the whole desktop) plus the UI thread
 /// on smaller machines. Background priority keeps the scan throughput-bound
 /// while keeping interactive latency untouched.
+// Preserve Explorer/CLI order. Sort within each directory, never follow
+// nested symlinks, and only inspect each canonical file once per request.
+fn selection_files(roots: Vec<PathBuf>, shutdown: &AtomicBool) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut files = Vec::new();
+    for root in roots {
+        let Ok(root) = root.canonicalize() else {
+            continue;
+        };
+        for entry in WalkDir::new(root).sort_by_file_name() {
+            if shutdown.load(Ordering::Acquire) {
+                return Vec::new();
+            }
+            let Ok(entry) = entry else { continue };
+            if entry.file_type().is_file() && is_supported_audio(entry.path()) {
+                let path = entry.into_path();
+                if seen.insert(path.clone()) {
+                    files.push(path);
+                }
+            }
+        }
+    }
+    files
+}
+
 fn scan_paths_parallel(
     paths: &[PathBuf],
     audio_evidence_cache: &Mutex<AudioEvidenceCache>,
     artwork_cache: Option<&ArtworkDiskCache>,
     events: &LibraryEventSink,
     shutdown: &AtomicBool,
+) -> (usize, usize) {
+    scan_batch(
+        paths,
+        audio_evidence_cache,
+        artwork_cache,
+        events,
+        shutdown,
+        |_| {},
+    )
+}
+
+fn scan_batch(
+    paths: &[PathBuf],
+    audio_evidence_cache: &Mutex<AudioEvidenceCache>,
+    artwork_cache: Option<&ArtworkDiskCache>,
+    events: &LibraryEventSink,
+    shutdown: &AtomicBool,
+    accepted: impl Fn(usize) + Sync,
 ) -> (usize, usize) {
     if paths.is_empty() {
         return (0, 0);
@@ -1025,12 +1106,13 @@ fn scan_paths_parallel(
                         shutdown,
                     ) {
                         ScanResult::Added => {
+                            accepted(index);
                             discovered.fetch_add(1, Ordering::Relaxed);
                         }
                         ScanResult::Rejected => {
                             rejected.fetch_add(1, Ordering::Relaxed);
                         }
-                        ScanResult::Ignored => {}
+                        ScanResult::Ignored => accepted(index),
                     }
                 }
             });

@@ -1811,7 +1811,13 @@ fn main_content_routes_settings_vfx_view() {
 // Optics scopes node IDs to their parents. Read the previous layout from
 // inside that scope before rebuilding each scroll container.
 thread_local! {
+    static FOLDER_ACTIONS: std::cell::Cell<[Option<Rect>; 2]> = const { std::cell::Cell::new([None; 2]) };
     static SETTINGS_BOUNDS: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn record_folder_actions(frame: &Frame) {
+    FOLDER_ACTIONS
+        .set(["settings-add-files", "settings-add-folder"].map(|id| frame.node_bounds(id)));
 }
 
 pub(super) fn record_settings_bounds(frame: &Frame, id: &str) {
@@ -1839,6 +1845,44 @@ fn settings_shell_preserves_gutters_across_tabs_and_viewports() {
     let empty = RefCell::new(ArtworkGallery::default());
     let albums = RefCell::new(ArtworkGallery::default());
     let original = style::palette();
+    // Resize the same tab across the breakpoint without resetting scroll/layout state.
+    app.set_settings_category(SettingsCategory::Library);
+    for w in [1280.0, 708.0, 707.0, 480.0, 360.0, 280.0, 720.0, 1024.0] {
+        let input = Input::new((w, 600.0), 1.0 / 60.0);
+        for _ in 0..2 {
+            ui.frame(&input, |frame| {
+                frame.set_theme(original.theme());
+                chrome::main_content(
+                    &mut app,
+                    frame,
+                    &app_icons,
+                    w,
+                    600.0,
+                    Language::English,
+                    Galleries {
+                        current: None,
+                        playlists: &empty,
+                        queue: &ArtworkGallery::default(),
+                        albums: &albums,
+                        device: None,
+                    },
+                    None,
+                    &mut search,
+                    &mut playlist,
+                );
+            });
+        }
+        for bounds in FOLDER_ACTIONS.take() {
+            let button = bounds.expect("missing action after resizing library settings");
+            assert!(
+                button.w > control::SM
+                    && button.h >= control::SM
+                    && button.x >= settings::PAGE_PAD
+                    && button.x + button.w <= w - settings::PAGE_PAD,
+                "{w} {button:?}"
+            );
+        }
+    }
     for appearance in [Appearance::Dark, Appearance::Light] {
         let palette = Palette::new(appearance, wavora_visuals::DEFAULT_STAGE_ACCENT);
         style::install(palette);
@@ -1848,6 +1892,7 @@ fn settings_shell_preserves_gutters_across_tabs_and_viewports() {
                 for (category, _, _) in settings::CATEGORIES {
                     app.set_settings_category(category);
                     SETTINGS_BOUNDS.set(None);
+                    FOLDER_ACTIONS.set([None; 2]);
                     let vfx = category == SettingsCategory::Vfx;
                     for _ in 0..2 {
                         ui.frame(&input, |frame| {
@@ -1882,6 +1927,23 @@ fn settings_shell_preserves_gutters_across_tabs_and_viewports() {
                         .take()
                         .unwrap_or_else(|| panic!("{context}: missing scroll area"));
                     let pad = settings::PAGE_PAD;
+                    if category == SettingsCategory::Library {
+                        let [files, folder] = FOLDER_ACTIONS.take().map(|bounds| {
+                            bounds.unwrap_or_else(|| panic!("{context}: missing action"))
+                        });
+                        for button in [files, folder] {
+                            assert!(
+                                button.w > control::SM
+                                    && button.h >= control::SM
+                                    && button.x >= rect.x
+                                    && button.x + button.w <= rect.x + rect.w - pad + 1.0
+                                    && button.y >= rect.y
+                                    && button.y + button.h <= rect.y + rect.h,
+                                "{context}: {button:?} outside {rect:?}"
+                            );
+                        }
+                        assert!(files.x + files.w <= folder.x || files.y + files.h <= folder.y);
+                    }
                     let right = if vfx { w - pad } else { w };
                     assert!((rect.x + rect.w - right).abs() < 1.0, "{context}: {rect:?}");
                     assert!(

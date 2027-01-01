@@ -59,7 +59,13 @@ impl ChromaWave {
         );
         self.kernel
             .dispatch(&mut self.words, [WIDTH.div_ceil(8), HEIGHT.div_ceil(8), 1])?;
-        for (pixel, word) in self.rgba.chunks_exact_mut(4).zip(&self.words[HEADER..]) {
+        for (pixel, word) in self
+            .rgba
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(&self.words[HEADER..])
+        {
             pixel.copy_from_slice(&word.to_le_bytes());
         }
         self.image.update_region(0, 0, WIDTH, HEIGHT, &self.rgba)
@@ -73,11 +79,18 @@ pub(super) fn check() -> Result<(), String> {
     }
     let mut wave = ChromaWave::new(&device).map_err(|e| e.to_string())?;
     let mut conditioner = super::AudioConditioner::default();
-    let audio = conditioner.update(&Default::default(), false, 0.016, Default::default());
+    let audio = conditioner.update(
+        &wavora_audio_analysis::AudioFeatures::default(),
+        false,
+        0.016,
+        super::AudioConditioningConfig::default(),
+    );
     wave.render(1.0, 0.0, &audio, &super::BUILTIN_DEFAULT_PARAMS)
         .map_err(|e| e.to_string())?;
-    if wave.rgba.chunks_exact(4).any(|p| p[3] != 255)
-        || wave.rgba.chunks_exact(4).all(|p| p == &wave.rgba[..4])
+    let (pixels, tail) = wave.rgba.as_chunks::<4>();
+    if !tail.is_empty()
+        || pixels.iter().any(|p| p[3] != 255)
+        || pixels.iter().all(|p| p == &pixels[0])
     {
         return Err("D3D12 Chroma Wave returned an invalid frame".into());
     }

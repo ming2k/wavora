@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use wavora_app::{
-    App, AppError, PersistenceStore, PresentationDecision, ShortcutAction, View,
+    App, AppError, OpenMode, PersistenceStore, PresentationDecision, ShortcutAction, View,
     command_line_open_stage, command_line_paths, command_line_view, discover_default_music_dir,
 };
 use wavora_i18n::{Key, text};
@@ -72,6 +72,8 @@ impl PresentLog {
 
 #[derive(Debug, Error)]
 pub enum UiError {
+    #[error("launch request: {0}")]
+    Launch(#[from] std::io::Error),
     #[error(transparent)]
     App(#[from] AppError),
     #[error(
@@ -268,25 +270,48 @@ pub fn run() -> Result<(), UiError> {
         Some(dir) => PersistenceStore::in_dir(dir),
         None => PersistenceStore::discover()?,
     };
+    let (mode, paths) = command_line_paths()?;
+    let (paths, cli_vfx_paths) = partition_cli_paths(paths);
+    let open_stage = command_line_open_stage();
+    let wake_ui = || {
+        let _ = Application::post(|| {});
+    };
+    #[cfg(windows)]
+    let Some(instance) = wavora_platform::activation::Instance::start(
+        store.cache_dir(),
+        &wavora_platform::activation::Launch {
+            paths: paths.clone(),
+            mode,
+            stage: open_stage,
+        },
+        wake_ui,
+    )?
+    else {
+        return Ok(());
+    };
     let (mut config, recovered_file) = store.load_resilient()?;
-    let (paths, cli_vfx_paths) = partition_cli_paths(command_line_paths());
     if sandbox.is_none()
         && config
             .seed_default_music_root(discover_default_music_dir().as_deref(), !paths.is_empty())
     {
         let _ = store.save(&config);
     }
-    let open_stage = command_line_open_stage();
     let requested_view = command_line_view();
     let visuals = shared_state();
     let paint_visuals = visuals.clone();
-    let mut app = App::new(config, store, &paths, visuals)?;
+    let startup_paths = if mode == OpenMode::Default {
+        paths.as_slice()
+    } else {
+        &[]
+    };
+    let mut app = App::new(config, store, startup_paths, visuals)?;
     app.set_system_locale(portico_app::window::system_locale());
     app.set_animation_callback(Application::request_frame);
-    let wake_ui = || {
-        let _ = Application::post(|| {});
-    };
     app.set_wakeup_callback(wake_ui);
+    #[cfg(not(windows))]
+    if mode != OpenMode::Default {
+        app.open_selection(paths, mode == OpenMode::Enqueue);
+    }
     #[cfg(any(target_os = "linux", windows))]
     let mut media_session = wavora_platform::Session::start(&app, wake_ui);
     if let Some(view) = requested_view {
@@ -426,7 +451,7 @@ pub fn run() -> Result<(), UiError> {
         .run(move |frame, input| {
             let (width, height) = input.display_size();
             let window = portico_app::window::window_state();
-            let window_changed = previous_window != window;
+            let window_changed = previous_window != window || app.display_size() != (width, height);
             app.observe_stage_fullscreen(window.fullscreen);
             let can_toggle_fullscreen = crate::ui::window_chrome::can_toggle_fullscreen(window);
             previous_window = window;
@@ -545,6 +570,21 @@ pub fn run() -> Result<(), UiError> {
                     {
                         app.handle_action(action);
                     }
+                }
+            }
+            #[cfg(windows)]
+            for request in instance.pending() {
+                if request.mode != OpenMode::Enqueue {
+                    if window.suspended && !window.fullscreen {
+                        portico_app::window::window_restore();
+                    }
+                    portico_app::window::window_focus();
+                }
+                if request.stage {
+                    app.open_lyrics_sheet();
+                }
+                if !request.paths.is_empty() {
+                    app.open_selection(request.paths, request.mode == OpenMode::Enqueue);
                 }
             }
             app.tick();

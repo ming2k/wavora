@@ -49,7 +49,7 @@ fn main() {
                 ""
             };
             println!(
-                "Wavora {}\n\nUsage: wavora [OPTIONS] [AUDIO_FILE | MUSIC_DIRECTORY]...\n\n  --lyrics, --visuals  Open the lyrics stage\n{pack_help}\n  -h, --help       Show this help\n  -V, --version    Show the version\n\n{}",
+                "Wavora {}\n\nUsage: wavora [OPTIONS] [AUDIO_FILE | MUSIC_DIRECTORY]...\n\n  --play               Play selected files or folders now\n  --enqueue            Append to the queue without interrupting playback\n  --lyrics, --visuals  Open the lyrics stage\n{pack_help}\n  -h, --help       Show this help\n  -V, --version    Show the version\n\n{}",
                 env!("CARGO_PKG_VERSION"),
                 cli::HELP
             );

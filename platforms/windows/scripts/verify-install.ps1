@@ -118,7 +118,27 @@ function Test-Distribution([string] $Exe, [version] $Expected, [string] $Step) {
     Write-Host "Passed $Step, Wavora $Expected and PCM playback plugins"
 }
 
-function Assert-Associations {
+function Assert-ExplorerVerbs([string[]] $Extensions, [switch] $Removed) {
+    $targets = @('Directory') + @($Extensions | ForEach-Object { "SystemFileAssociations\$_" })
+    foreach ($target in $targets) {
+        foreach ($verb in @('Play', 'Enqueue')) {
+            $path = "$classes\$target\shell\Wavora.$verb"
+            if ($Removed) {
+                if (Test-Path -LiteralPath $path) { throw "Stale Explorer verb $path" }
+                continue
+            }
+            $key = Get-Item -LiteralPath $path
+            $expected = '"{0}\bin\wavora.exe" --{1} "%1"' -f $installDir, $verb.ToLowerInvariant()
+            if (-not $key.GetValue('') -or $key.GetValue('MultiSelectModel') -ne 'Player' -or
+                -not (Test-RegistryValue $path 'NeverDefault') -or
+                (Get-Item -LiteralPath "$path\command").GetValue('') -cne $expected) {
+                throw "Invalid Explorer verb $path"
+            }
+        }
+    }
+}
+
+function Assert-Associations([string] $Step) {
     $command = (Get-Item -LiteralPath "$classes\$progId\shell\open\command").GetValue('')
     if ($command -cne ('"{0}\bin\wavora.exe" "%1"' -f $installDir)) { throw "Invalid Open With command $command" }
     if ((Get-Item -LiteralPath $registered).GetValue('com.hihusky.wavora') -ne 'Software\Wavora\Capabilities') {
@@ -126,6 +146,7 @@ function Assert-Associations {
     }
     $types = Get-Item -LiteralPath "$capabilities\FileAssociations"
     $extensions = $types.GetValueNames()
+    if ($Step -ne 'previous') { Assert-ExplorerVerbs $extensions }
     foreach ($required in '.flac', '.mp3', '.wav') {
         if ($extensions -notcontains $required) { throw "Missing association for $required" }
     }
@@ -144,7 +165,7 @@ function Install-Checked([string] $Setup, [version] $Expected, [string] $Step) {
     if ($entry.DisplayVersion -ne "$Expected" -or $entry.InstallLocation.TrimEnd('\') -ne $installDir) {
         throw "Unexpected uninstall entry after $Step"
     }
-    Assert-Associations
+    Assert-Associations $Step
     Test-Distribution (Join-Path $installDir 'bin\wavora.exe') $Expected $Step
 }
 
@@ -178,5 +199,6 @@ if ((Test-Path -LiteralPath "$classes\$progId") -or (Test-Path -LiteralPath $cap
 foreach ($ext in $extensions) {
     if (Test-RegistryValue "$classes\$ext\OpenWithProgids" $progId) { throw "Stale registration for $ext" }
 }
+Assert-ExplorerVerbs $extensions -Removed
 Assert-UserData
 Write-Host 'Uninstall and user data preservation passed. Collect logs and discard the VM overlay.'

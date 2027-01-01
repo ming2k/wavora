@@ -64,10 +64,10 @@
     </screenshot>
   </screenshots>
   <releases>
-    <release version="0.0.34" date="2027-01-01">
+    <release version="0.0.35" date="2027-01-02">
       <description>
-        <p>Windows 11 users can now download an installer or a portable ZIP for ARM64 as well as x64.</p>
-        <p xml:lang="zh-CN">Windows 11 用户现在可以下载适用于 ARM64 和 x64 的安装程序或便携版 ZIP 压缩包。</p>
+        <p>Keep the file and folder buttons visible when resizing Settings. Play or enqueue files and folders with --play and --enqueue. Windows 11 x64 and ARM64 installers add both actions to File Explorer.</p>
+        <p xml:lang="zh-CN">调整设置窗口大小时，添加文件和文件夹按钮保持可见。可使用 --play 和 --enqueue 播放文件和文件夹或将其加入队列。Windows 11 x64 和 ARM64 安装版还会将这两个操作添加到资源管理器右键菜单。</p>
       </description>
     </release>
     <release version="0.0.33" date="2027-01-01">

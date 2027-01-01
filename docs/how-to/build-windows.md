@@ -42,6 +42,27 @@ Chroma Wave. Adjust **Audio Response** or **Glow**, then open the lyrics
 stage to see the same effect. The shader ships in the player. Neither
 package requires the developer toolchain. External effects require Linux.
 
+### Play files from Explorer
+
+After installing this build, right-click supported audio files or a folder.
+On Windows 11, look under **Show more options**. **Play with Wavora**
+replaces the current queue and starts playback. **Add to Wavora queue**
+appends without interrupting playback. Folder selections include nested
+audio files and leave the list of watched folders unchanged.
+
+Windows forwards launches to the player using the same local profile.
+The portable ZIP leaves Explorer unchanged. Both packages accept multiple
+paths from PowerShell, for example when run from the application directory.
+
+```powershell
+.\bin\wavora.exe --play "D:\Music\Track 01.flac" "D:\Music\Track 02.flac"
+.\bin\wavora.exe --enqueue "D:\Music\Next album"
+```
+
+During installer validation, try two files with spaces and non-ASCII names
+while a track is playing. Check that enqueue keeps the playhead moving,
+both tracks appear once in the same window and uninstall removes both verbs.
+
 ### Software rendering in a VM
 
 Try launching normally first. With Optics 0.0.143, Wavora selects

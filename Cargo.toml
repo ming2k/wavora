@@ -15,7 +15,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.0.34"
+version = "0.0.35"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
@@ -35,7 +35,7 @@ zip = { version = "4.0", default-features = false, features = ["deflate"] }
 # Match Portico's exact Optics revision so Cargo shares the gfx types and ABI.
 # Local development overrides both SDKs via .cargo/local.toml.example.
 optics-build = { git = "https://github.com/formastack/optics", rev = "e54b6cdd6109df9f6e8c737e78c2bdd4557855b0", version = ">=0.0.143, <0.1" }
-portico-app = { git = "https://github.com/formastack/portico", tag = "v0.0.7", features = ["static"] }
+portico-app = { git = "https://github.com/formastack/portico", tag = "v0.0.8", features = ["static"] }
 optics-gfx = { git = "https://github.com/formastack/optics", rev = "e54b6cdd6109df9f6e8c737e78c2bdd4557855b0", version = ">=0.0.143, <0.1", features = ["static"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 roxmltree = "0.21"

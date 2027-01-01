@@ -130,7 +130,7 @@ sha256sum -c wavora-v*-linux.tar.xz.sha256
 Windows packages are unsigned by default. Keep both the installer
 and portable archive intact. The ZIP contains the player and its runtime
 dependencies. Never upload a standalone `wavora.exe`. Check the selected
-SDK pins before describing features in release notes. Portico 0.0.7 and
+SDK pins before describing features in release notes. Portico 0.0.8 and
 Optics 0.0.143 support the app-drawn title bar and Chroma Wave on
 Direct3D 12. Review the WARP and default-adapter checks separately.
 Verify hardware performance on a physical Windows desktop.

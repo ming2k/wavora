@@ -255,11 +255,9 @@ impl VfxManager {
         self.bump_revision();
     }
 
+    #[cfg(target_os = "linux")]
     fn cancel_warmup(&mut self) {
-        #[cfg(target_os = "linux")]
-        {
-            self.warmup = None;
-        }
+        self.warmup = None;
     }
 
     /// Prepare the startup selection without reading shader assets on the UI thread.
@@ -357,6 +355,7 @@ impl VfxManager {
     /// hot-reload stamps and failure latches so modified packs recompile on
     /// the next frame. Returns `(valid_pack_count, diagnostic_count)`.
     pub fn rescan(&mut self) -> (usize, usize) {
+        #[cfg(target_os = "linux")]
         self.cancel_warmup();
         let (packs, diagnostics) = discover_packs(&self.paths);
         self.packs = packs;
@@ -736,6 +735,7 @@ impl VfxManager {
     /// # Errors
     /// Returns a diagnostic if the pack is quarantined or missing.
     pub fn select_pack(&mut self, pack_id: Option<&str>) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
         self.cancel_warmup();
         self.clear_failure();
         self.pointer.reset_clicks();
@@ -824,6 +824,7 @@ impl VfxManager {
     /// Clears the failure latch and forces the active pack to recompile on the
     /// next rendered frame.
     pub fn retry_active_pack(&mut self) {
+        #[cfg(target_os = "linux")]
         self.cancel_warmup();
         self.installed = None;
         self.pending_overlay_uniforms = None;
@@ -1098,6 +1099,7 @@ impl VfxManager {
 
     /// Releases all GPU resources before Optics destroys the device.
     pub fn release(&mut self) {
+        #[cfg(target_os = "linux")]
         self.cancel_warmup();
         #[cfg(target_os = "linux")]
         {
@@ -1836,6 +1838,7 @@ impl VfxManager {
         }
     }
 
+    #[must_use]
     pub fn has_pending_overlay(&self) -> bool {
         false
     }

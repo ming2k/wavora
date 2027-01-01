@@ -103,6 +103,8 @@ pub struct TransientToast<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueSource {
+    /// Explicit file selection or a queue with manually appended tracks.
+    Selection,
     /// All songs in the library (`Songs` view).
     Library,
     /// Favorited songs (`Favorites` view).
@@ -242,6 +244,7 @@ pub struct App {
     pub settings_category: SettingsCategory,
     audio_features: AudioFeatures,
     active_scans: usize,
+    scanning_selection: bool,
     index_maintenance: library::IndexMaintenance,
     artwork_generation: u64,
     config: AppConfig,

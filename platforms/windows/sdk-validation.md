@@ -24,7 +24,7 @@ against the selected import libraries. It runs with the matching DLL
 directories first on its process path. It uses a temporary directory and
 leaves Meson's test configuration unchanged.
 
-With Portico 0.0.7 and Optics 0.0.143, run both checks for release
+With Portico 0.0.8 and Optics 0.0.143, run both checks for release
 validation. Use `--window-only` for targeted debugging of Win32 geometry.
 That option skips the storage kernel test.
 

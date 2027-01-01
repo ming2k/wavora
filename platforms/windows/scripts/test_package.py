@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from package import check_architecture
+from package import association_lines, check_architecture
 
 
 def pe_header(machine):
@@ -28,6 +28,20 @@ class PayloadTests(unittest.TestCase):
                 exe.write_bytes(pe_header(wrong))
                 with self.assertRaisesRegex(SystemExit, "wavora.exe"):
                     check_architecture(root, arch)
+
+    def test_explorer_verbs(self):
+        lines = association_lines()
+        extensions = [line.split('ValueName: "')[1].split('"')[0]
+                      for line in lines if "Capabilities\\FileAssociations" in line]
+        self.assertIn(".flac", extensions)
+        for target in ["Directory", *(f"SystemFileAssociations\\{ext}" for ext in extensions)]:
+            for verb in ("Play", "Enqueue"):
+                key = f"Software\\Classes\\{target}\\shell\\Wavora.{verb}"
+                entries = [line for line in lines if key in line]
+                self.assertEqual(len(entries), 5)
+                self.assertIn("uninsdeletekey", entries[0])
+                self.assertIn(f'"""{{app}}\\bin\\wavora.exe"" --{verb.lower()} ""%1"""', entries[-1])
+        self.assertFalse(any("UserChoice" in line for line in lines))
 
     def test_malformed_images(self):
         with tempfile.TemporaryDirectory() as directory:

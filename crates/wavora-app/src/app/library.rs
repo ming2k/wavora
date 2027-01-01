@@ -210,6 +210,16 @@ impl App {
                     self.commit_page(&mut page);
                     self.finish_index_rebuild();
                 }
+                LibraryEvent::SelectionStarted => {
+                    self.commit_page(&mut page);
+                    self.scanning_selection = true;
+                }
+                LibraryEvent::SelectionFinished { uris, enqueue } => {
+                    self.commit_page(&mut page);
+                    self.finish_selection(&uris, enqueue);
+                    self.scanning_selection = false;
+                    self.index_maintenance.ui_changed = true;
+                }
                 LibraryEvent::ScanStarted(scope) => {
                     self.commit_page(&mut page);
                     self.begin_session(scope);
@@ -634,6 +644,50 @@ impl App {
             self.replace_tracks(tracks);
             self.refresh_selected_playlist();
             self.refresh_recent();
+        }
+    }
+
+    /// Explicit play/enqueue actions never change the watched folders.
+    pub fn open_selection(&mut self, paths: Vec<PathBuf>, enqueue: bool) {
+        if !enqueue {
+            self.autoplay_uri = None;
+        }
+        self.scanner.scan_selection(paths, enqueue);
+    }
+
+    fn finish_selection(&mut self, uris: &[String], enqueue: bool) {
+        if uris.is_empty() {
+            self.set_toast(text(self.language, Key::UnsupportedFile).to_owned(), true);
+            return;
+        }
+        self.finish_watched_batch();
+        let by_uri: HashMap<_, _> = self
+            .tracks
+            .iter()
+            .map(|track| (track.uri.as_str(), track.id))
+            .collect();
+        let ids: Vec<_> = uris
+            .iter()
+            .filter_map(|uri| by_uri.get(uri.as_str()).copied())
+            .collect();
+        if ids.is_empty() {
+            self.set_toast(text(self.language, Key::UnsupportedFile).to_owned(), true);
+        } else if enqueue {
+            if self.current_index.is_none() && self.queue_source == QueueSource::Library {
+                self.playback_queue = PlaybackQueue::new(Vec::new(), None);
+            }
+            self.queue_source = QueueSource::Selection;
+            self.playback_queue.append(&ids);
+            if self.current_index.is_none() {
+                self.current_index = self
+                    .playback_queue
+                    .current()
+                    .and_then(|id| self.track_index.get(&id).copied());
+            }
+            self.derived.invalidate_queue();
+            self.reserve_next();
+        } else {
+            self.start_queue(QueueSource::Selection, ids, 0);
         }
     }
 
@@ -1078,7 +1132,23 @@ impl App {
     }
 
     pub(crate) fn sync_library_queue(&mut self) {
+        // A selection is one transaction from the queue's perspective. In
+        // particular, do not append new rows twice via library synchronization.
+        if self.scanning_selection {
+            return;
+        }
         let tracks = match self.queue_source.clone() {
+            QueueSource::Selection => {
+                let entries = self.playback_queue.entries();
+                if entries.iter().all(|id| self.track_index.contains_key(id)) {
+                    return;
+                }
+                entries
+                    .iter()
+                    .copied()
+                    .filter(|id| self.track_index.contains_key(id))
+                    .collect()
+            }
             QueueSource::Library => self.tracks.iter().map(|track| track.id).collect(),
             QueueSource::Favorites => self
                 .tracks
@@ -1370,6 +1440,81 @@ mod watcher_event_tests {
         wav.extend_from_slice(&declared_bytes.to_le_bytes());
         wav.extend_from_slice(&[0u8; 8]);
         std::fs::write(path, &wav).expect("write silent wav");
+    }
+
+    fn run_selection(app: &mut App, paths: Vec<PathBuf>, enqueue: bool) {
+        let (wake, events) = std::sync::mpsc::sync_channel(1);
+        app.scanner.set_wakeup_callback(move || {
+            let _ = wake.try_send(());
+        });
+        app.open_selection(paths, enqueue);
+        let mut batch = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            while let Ok(event) = app.scanner.try_recv() {
+                let finished = matches!(event, LibraryEvent::SelectionFinished { .. });
+                batch.push(event);
+                if finished {
+                    app.apply_library_events(batch);
+                    return;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn selection_imports_in_order_without_watching_or_interrupting_playback() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = test_app(dir.path());
+        let folder = dir.path().join("音乐 & files");
+        std::fs::create_dir(&folder).unwrap();
+        let a = folder.join("a.wav");
+        let b = folder.join("b.wav");
+        write_silent_wav(&a, 8);
+        write_silent_wav(&b, 16);
+        std::fs::write(folder.join("broken.wav"), b"broken").unwrap();
+        run_selection(&mut app, vec![b.clone(), folder], false);
+        assert_eq!(app.library_roots(), &[] as &[PathBuf]);
+        let queue = |app: &App| {
+            app.playback_queue
+                .entries()
+                .iter()
+                .map(|id| app.tracks[app.track_index[id]].uri.clone())
+                .collect::<Vec<_>>()
+        };
+        let first = path_to_file_uri(&b.canonicalize().unwrap());
+        let second = path_to_file_uri(&a.canonicalize().unwrap());
+        assert_eq!(queue(&app), [first.clone(), second.clone()]);
+        assert_eq!(app.current_track().unwrap().uri, first);
+        let epoch = app.load_epoch;
+        run_selection(&mut app, vec![a], true);
+        app.reload_library();
+        assert_eq!(queue(&app), [first, second.clone(), second]);
+        assert_eq!(app.load_epoch, epoch);
+        assert_eq!(app.playback_queue.current_position(), Some(0));
+    }
+
+    #[test]
+    fn selection_enqueue_when_idle_is_silent_and_empty_requests_preserve_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = test_app(dir.path());
+        run_selection(&mut app, vec![dir.path().join("missing.wav")], true);
+        assert_eq!(app.queue_source, QueueSource::Library);
+        let a = dir.path().join("a.wav");
+        write_silent_wav(&a, 8);
+        let epoch = app.load_epoch;
+        run_selection(&mut app, vec![a], true);
+        assert_eq!(app.load_epoch, epoch);
+        assert_eq!(
+            app.playback_queue.entries(),
+            &[app.current_track().unwrap().id]
+        );
+        let id = app.playback_queue.current();
+        run_selection(&mut app, vec![dir.path().join("missing.wav")], false);
+        assert_eq!(app.playback_queue.current(), id);
     }
 
     #[test]

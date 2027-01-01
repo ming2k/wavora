@@ -160,7 +160,7 @@ def probe(exe, tmp):
             sys.exit(f"Packaged runtime probe failed: {arg} ({check.returncode:#x})")
 
 
-def installer(root, output, tmp, signer):
+def association_lines():
     source = (ROOT / "crates/wavora-media/src/library.rs").read_text(encoding="utf8")
     declaration = source.split("pub const SUPPORTED_AUDIO_EXTENSIONS:", 1)[1].split(";", 1)[0]
     exts = re.findall(r'"([a-z0-9]+)"', declaration)
@@ -174,6 +174,24 @@ def installer(root, output, tmp, signer):
             'Root: HKCU; Subkey: "Software\\Wavora\\Capabilities\\FileAssociations"; '
             f'ValueType: string; ValueName: ".{ext}"; ValueData: "com.hihusky.wavora.Audio"',
         ]
+    # Register only our own verbs. Do not replace the user's default player.
+    for target in ["Directory", *(f"SystemFileAssociations\\.{ext}" for ext in exts)]:
+        for verb in ("Play", "Enqueue"):
+            key = f"Software\\Classes\\{target}\\shell\\Wavora.{verb}"
+            prefix = f'Root: HKCU; Subkey: "{key}"; ValueType: string; '
+            lines += [
+                prefix + f'ValueData: "{{cm:Wavora{verb}}}"; Flags: uninsdeletekey',
+                prefix + 'ValueName: "Icon"; ValueData: """{app}\\bin\\wavora.exe"",0"',
+                prefix + 'ValueName: "NeverDefault"; ValueData: ""',
+                prefix + 'ValueName: "MultiSelectModel"; ValueData: "Player"',
+                f'Root: HKCU; Subkey: "{key}\\command"; ValueType: string; '
+                f'ValueData: """{{app}}\\bin\\wavora.exe"" --{verb.lower()} ""%1"""',
+            ]
+    return lines
+
+
+def installer(root, output, tmp, signer):
+    lines = association_lines()
     registry = tmp / "associations.iss"
     registry.write_text("\n".join(lines) + "\n", encoding="ascii")
     chinese = tmp.parent / "ChineseSimplified.isl"

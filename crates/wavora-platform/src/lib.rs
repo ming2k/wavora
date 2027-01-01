@@ -1,4 +1,6 @@
 //! Desktop media sessions. The GUI thread owns the application.
+#[cfg(any(windows, test))]
+pub mod activation;
 #[cfg(target_os = "linux")]
 mod mpris;
 #[cfg(target_os = "linux")]

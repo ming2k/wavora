@@ -167,6 +167,7 @@ impl App {
             settings_category: SettingsCategory::default(),
             audio_features: AudioFeatures::default(),
             active_scans: 0,
+            scanning_selection: false,
             index_maintenance,
             artwork_generation: 0,
             config,

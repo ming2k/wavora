@@ -38,7 +38,8 @@ staged tree.
 
 [Inno Setup](installer/setup.iss) installs into the current user's
 `%LOCALAPPDATA%\Programs\Wavora` by default. It registers Start menu and
-Open With entries, offers an optional desktop shortcut and preserves the
+Open With entries and Explorer play and enqueue commands for supported audio
+files and folders. It offers an optional desktop shortcut and preserves the
 user's default player. The stable AppId enables in-place upgrades. The
 uninstaller leaves the user's library and preferences outside the app tree.
 
@@ -79,7 +80,7 @@ are unsigned by default.
 
 ## Graphics requirements
 
-Portico 0.0.7 provides native hit testing for Wavora's title bar.
+Portico 0.0.8 provides native hit testing for Wavora's title bar.
 Optics 0.0.143 provides Direct3D 12 rendering and the storage kernel
 required by Chroma Wave. The Windows build compiles the built-in effect
 to DXIL and embeds it in the player. Each update reads back a 512 × 288

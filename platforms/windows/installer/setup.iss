@@ -1,4 +1,4 @@
-; Compiled from scripts/package.py with the exact same payload as the ZIP.
+﻿; Compiled from scripts/package.py with the exact same payload as the ZIP.
 [Setup]
 AppId=com.hihusky.wavora
 AppName=Wavora
@@ -32,6 +32,14 @@ SignedUninstaller=yes
 Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "zh"; MessagesFile: "{#ChineseMessages}"
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
+
+[CustomMessages]
+en.WavoraPlay=Play with Wavora
+en.WavoraEnqueue=Add to Wavora queue
+zh.WavoraPlay=使用 Wavora 播放
+zh.WavoraEnqueue=添加到 Wavora 播放队列
+ja.WavoraPlay=Wavora で再生
+ja.WavoraEnqueue=Wavora の再生キューに追加
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked

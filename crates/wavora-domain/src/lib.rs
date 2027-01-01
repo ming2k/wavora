@@ -393,6 +393,20 @@ impl PlaybackQueue {
             .and_then(|index| self.entries.get(index).copied())
     }
 
+    /// Detach from playlist membership while preserving the exact cursor,
+    /// duplicate occurrences, played history and existing shuffle order.
+    pub fn append(&mut self, tracks: &[TrackId]) {
+        if tracks.is_empty() {
+            return;
+        }
+        self.playlist_entries = None;
+        let start = self.entries.len();
+        self.entries.extend_from_slice(tracks);
+        self.cursor.get_or_insert(0);
+        self.shuffle_remaining
+            .splice(0..0, (start.max(1)..self.entries.len()).rev());
+    }
+
     /// Reconciles the queue against an updated entry list while preserving the
     /// existing shuffle order for surviving tracks. Returns `true` when the
     /// queue entries or cursor actually changed.
@@ -1912,6 +1926,26 @@ mod tests {
         assert_eq!(queue.on_end(PlaybackMode::RepeatOne), Some(first));
         assert_eq!(queue.next(PlaybackMode::RepeatOne), Some(second));
         assert_eq!(queue.on_end(PlaybackMode::Sequential), None);
+    }
+
+    #[test]
+    fn append_keeps_duplicate_cursor_and_history() {
+        let a = TrackId::new();
+        let b = TrackId::new();
+        let mut queue = PlaybackQueue::from_playlist(vec![(1, a), (2, b), (3, a)], 1);
+        queue.select(2);
+        let history = queue.history(10);
+        let upcoming = queue.upcoming(PlaybackMode::Shuffle, 10);
+        queue.append(&[b]);
+        assert_eq!(queue.current_position(), Some(2));
+        assert_eq!(queue.current_playlist_entry(), None);
+        assert_eq!(queue.history(10), history);
+        assert!(
+            queue
+                .upcoming(PlaybackMode::Shuffle, 10)
+                .starts_with(&upcoming)
+        );
+        assert_eq!(queue.entries(), &[a, b, a, b]);
     }
 
     #[test]

@@ -161,13 +161,58 @@ pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
     encoded
 }
 
-pub fn command_line_paths() -> Vec<PathBuf> {
-    std::env::args_os()
-        .skip(1)
-        .filter(|arg| !matches!(arg.to_str(), Some("--visuals" | "--lyrics")))
-        .map(argument_to_path)
-        .filter(|path| path.exists())
-        .collect()
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum OpenMode {
+    #[default]
+    Default,
+    Play,
+    Enqueue,
+}
+
+/// Parse GUI launch options before creating a player or touching the catalog.
+///
+/// # Errors
+/// Explicit play and enqueue requests must contain at least one existing path.
+pub fn command_line_paths() -> io::Result<(OpenMode, Vec<PathBuf>)> {
+    parse_paths(std::env::args_os().skip(1))
+}
+
+fn parse_paths(
+    args: impl Iterator<Item = std::ffi::OsString>,
+) -> io::Result<(OpenMode, Vec<PathBuf>)> {
+    let mut mode = OpenMode::Default;
+    let mut paths = Vec::new();
+    for arg in args {
+        match arg.to_str() {
+            Some("--visuals" | "--lyrics") => {}
+            Some(flag @ ("--play" | "--enqueue")) => {
+                if mode != OpenMode::Default {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "choose one of --play or --enqueue",
+                    ));
+                }
+                mode = if flag == "--play" {
+                    OpenMode::Play
+                } else {
+                    OpenMode::Enqueue
+                };
+            }
+            _ => {
+                let path = argument_to_path(arg);
+                if path.exists() {
+                    paths.push(std::path::absolute(path)?);
+                }
+            }
+        }
+    }
+    if mode != OpenMode::Default && paths.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected an audio file or folder",
+        ));
+    }
+    Ok((mode, paths))
 }
 
 /// Returns whether `--visuals` or `--lyrics` (or `WAVORA_DEV_VIEW=lyrics|stage`
@@ -509,6 +554,24 @@ mod tests {
         assert!(!tracker.register(library_target(track_id), now));
         assert!(!tracker.register(recent, now + Duration::from_millis(100)));
         assert!(tracker.register(recent, now + Duration::from_millis(200)));
+    }
+
+    #[test]
+    fn explicit_launch_preserves_path_order_and_rejects_conflicting_modes() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("一 & two.wav");
+        std::fs::write(&file, []).unwrap();
+        let args = [
+            "--enqueue".into(),
+            file.clone().into_os_string(),
+            root.path().as_os_str().to_owned(),
+        ];
+        assert_eq!(
+            parse_paths(args.into_iter()).unwrap(),
+            (OpenMode::Enqueue, vec![file, root.path().to_owned()])
+        );
+        assert!(parse_paths(["--play".into(), "--enqueue".into()].into_iter()).is_err());
+        assert!(parse_paths(["--play".into()].into_iter()).is_err());
     }
 
     #[test]

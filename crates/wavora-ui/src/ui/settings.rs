@@ -4,6 +4,7 @@ mod typography;
 use super::equalizer::{self, EffectsMutation};
 use super::kit::{self, Tone};
 use super::*;
+use crate::ui_widgets::tokens::icon;
 use wavora_app::{AppearancePreference, IndexRebuild, SoundKind};
 
 pub(super) const PAGE_PAD: f32 = space::XL;
@@ -55,6 +56,7 @@ pub(super) fn settings(
         compact,
     ) {
         app.set_settings_category(CATEGORIES[category].0);
+        kit::mark_frame_dirty();
     }
 
     let inner_width = (width - PAGE_PAD).max(1.0);
@@ -625,7 +627,7 @@ fn library_settings(
     language: Language,
 ) {
     let compact = inner_width < COMPACT_SETTINGS_WIDTH;
-    library_folders_card(app, frame, app_icons, compact, language);
+    library_folders_card(app, frame, app_icons, inner_width, language);
     library_scanning_card(app, frame, app_icons, compact, language);
     section(
         frame,
@@ -642,50 +644,87 @@ fn library_folders_card(
     app: &mut App,
     frame: &mut Frame,
     app_icons: &Icons,
-    compact: bool,
+    inner_width: f32,
     language: Language,
 ) {
     let folders_summary =
         format_folders_summary(app.library_roots().len(), app.tracks().len(), language);
+    // Reserve both actions before laying out the flexible, ellipsized summary.
+    // Use this frame's width even on the first frame after a resize or tab switch.
+    let content_width = (inner_width - 2.0 * kit::CARD_PADDING).max(1.0);
+    let actions_width = [Key::AddFilesShort, Key::AddFolderShort]
+        .into_iter()
+        .map(|key| {
+            frame
+                .measure_text(text(language, key), type_scale::LABEL)
+                .width
+                .ceil()
+                + icon::SM
+                + space::SM
+                + 2.0 * space::MD
+                + space::XS
+        })
+        .sum::<f32>()
+        + space::SM;
+    let compact = inner_width < COMPACT_SETTINGS_WIDTH
+        || content_width
+            < actions_width
+                + space::MD
+                + frame
+                    .measure_text(text(language, Key::MonitoredFolders), type_scale::HEADLINE)
+                    .width;
     let mut add_folder = false;
     let mut add_files = false;
     let mut render_actions = |frame: &mut Frame| {
-        frame.row().gap(space::SM).items_center().show(|frame| {
-            if kit::button_sm(
-                frame,
-                "settings-add-files",
-                text(language, Key::AddFilesShort),
-                Some(app_icons.get(Glyph::Music)),
-                Tone::Filled,
-            )
-            .clicked
-            {
-                add_files = true;
-            }
-            if kit::button_sm(
-                frame,
-                "settings-add-folder",
-                text(language, Key::AddFolderShort),
-                Some(app_icons.get(Glyph::FolderPlus)),
-                Tone::Primary,
-            )
-            .clicked
-            {
-                add_folder = true;
-            }
-        });
+        frame
+            .row()
+            .min_width(actions_width.min(content_width))
+            .gap(space::SM)
+            .wrapping(actions_width > content_width)
+            .items_center()
+            .show(|frame| {
+                #[cfg(test)]
+                super::tests::record_folder_actions(frame);
+                if kit::button_sm(
+                    frame,
+                    "settings-add-files",
+                    text(language, Key::AddFilesShort),
+                    Some(app_icons.get(Glyph::Music)),
+                    Tone::Filled,
+                )
+                .clicked
+                {
+                    add_files = true;
+                }
+                if kit::button_sm(
+                    frame,
+                    "settings-add-folder",
+                    text(language, Key::AddFolderShort),
+                    Some(app_icons.get(Glyph::FolderPlus)),
+                    Tone::Primary,
+                )
+                .clicked
+                {
+                    add_folder = true;
+                }
+            });
     };
     kit::card(frame, |frame| {
-        frame.row().gap(space::MD).items_center().show(|frame| {
-            section_heading(
-                frame,
-                text(language, Key::MonitoredFolders),
-                &folders_summary,
-            );
-            if !compact {
-                render_actions(frame);
-            }
-        });
+        frame
+            .row()
+            .width(content_width)
+            .gap(space::MD)
+            .items_center()
+            .show(|frame| {
+                section_heading(
+                    frame,
+                    text(language, Key::MonitoredFolders),
+                    &folders_summary,
+                );
+                if !compact {
+                    render_actions(frame);
+                }
+            });
         if compact {
             render_actions(frame);
         }
