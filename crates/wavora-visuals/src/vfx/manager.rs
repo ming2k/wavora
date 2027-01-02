@@ -1439,7 +1439,10 @@ mod tests {
             .unwrap();
         mgr.poll_reload();
         assert!(mgr.load_failure().is_some());
-        fs::File::open(dir.join("main.wgsl"))
+        // Windows requires a writable handle to update the modification time.
+        fs::File::options()
+            .write(true)
+            .open(dir.join("main.wgsl"))
             .unwrap()
             .set_modified(stamp.unwrap() + Duration::from_secs(10))
             .unwrap();
