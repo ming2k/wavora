@@ -8,22 +8,12 @@ use super::shared::{metadata_parts, metric_alpha};
 use super::*;
 use crate::ui_widgets::tokens::player as bar;
 use portico_app::ui::{IconId, Response, Style};
-use track_info::{TrackInfoAction, TrackInfoLyrics, track_info_popover};
+use track_info::{TrackInfoAction, TrackInfoLyricsState, track_info_popover};
 
 pub(super) const TRACK_INFO_OVERLAY_ID: &str = "player-track-info-overlay";
-pub(super) const VOLUME_OVERLAY: &std::ffi::CStr = c"player-volume-overlay";
-const SPEED_OVERLAY: &std::ffi::CStr = c"player-speed-overlay";
-pub(super) const VOLUME_OVERLAY_ID: &str = overlay_id(VOLUME_OVERLAY);
-pub(super) const SPEED_OVERLAY_ID: &str = overlay_id(SPEED_OVERLAY);
+pub(super) const VOLUME_OVERLAY_ID: &str = "player-volume-overlay";
+pub(super) const SPEED_OVERLAY_ID: &str = "player-speed-overlay";
 pub(super) const PLAYER_PLAYLIST_OVERLAY_ID: &str = "player-playlist-overlay";
-
-// Derive the Rust placement ID from the native hover ID at compile time.
-const fn overlay_id(id: &std::ffi::CStr) -> &str {
-    match id.to_str() {
-        Ok(id) => id,
-        Err(_) => panic!("invalid overlay ID"),
-    }
-}
 
 /// Shared floating-surface styling for all player bar popovers so track info,
 /// speed selector, volume slider, and playlist picker share one surface language
@@ -112,7 +102,7 @@ pub(super) fn player_bar(
     app_icons: &Icons,
     width: f32,
     language: Language,
-    artwork: Option<ArtworkTexture>,
+    artwork: Option<&ArtworkTexture>,
 ) {
     let p = palette();
     let layout = player_bar_layout(width);
@@ -159,7 +149,7 @@ fn now_playing_panel(
     frame: &mut Frame,
     app_icons: &Icons,
     width: f32,
-    artwork: Option<ArtworkTexture>,
+    artwork: Option<&ArtworkTexture>,
     language: Language,
 ) {
     const INFO: &str = "##now-playing-info-trigger";
@@ -298,7 +288,7 @@ fn now_playing_panel(
                     app_icons,
                     track,
                     app.playback_diagnostics().map(|stats| stats.source),
-                    TrackInfoLyrics::from_app(app),
+                    TrackInfoLyricsState::from_app(app),
                     app.track_info_tab(),
                     app.typography().interface_percent,
                     app.display_size(),
@@ -755,9 +745,6 @@ fn stage_hairline_timeline(
 fn timeline_slider(app: &mut App, frame: &mut Frame, id: &str, theme: portico_app::ui::Theme) {
     let mut drawn = app.timeline_ratio();
     let changed = with_theme(frame, theme, |frame| frame.slider(id, &mut drawn, 0.0, 1.0));
-    if frame.response().focused {
-        kit::SLIDER_FOCUSED.set(true);
-    }
     if changed {
         app.edit_timeline(drawn);
     }
@@ -1083,7 +1070,7 @@ pub(super) fn volume_control(
         frame.place_toggle(VOLUME_OVERLAY_ID);
     }
 
-    let overlay_hovered = place_hovered(frame, VOLUME_OVERLAY);
+    let overlay_hovered = frame.place_hovered(VOLUME_OVERLAY_ID);
     // Volume is a non-scrolling anchored popover; wheel adjustment is handled
     // explicitly at the trigger/popover level rather than inside Slider.
     let scrolled = (trigger.hovered || overlay_hovered)
@@ -1129,7 +1116,7 @@ pub(super) fn volume_control(
                     kit::FaderOpts {
                         step: App::VOLUME_STEP,
                         active_value: active_volume,
-                        ..kit::FaderOpts::unipolar(p.surface_raised)
+                        ..kit::FaderOpts::unipolar()
                     },
                 );
                 slider_changed = changed;
@@ -1286,7 +1273,7 @@ pub(super) fn playback_speed_button(
         frame.place_toggle(SPEED_OVERLAY_ID);
     }
 
-    let overlay_hovered = place_hovered(frame, SPEED_OVERLAY);
+    let overlay_hovered = frame.place_hovered(SPEED_OVERLAY_ID);
     if response.hovered || overlay_hovered {
         let scroll_y = app.wheel_scroll_y();
         if scroll_y > f32::EPSILON {
@@ -1465,7 +1452,9 @@ mod tests {
         }
     }
 
-    fn for_each_timeline(mut test: impl FnMut(&mut App, &mut dyn FnMut(&mut App, &Input))) {
+    fn for_each_timeline(
+        mut test: impl FnMut(&mut App, &mut dyn FnMut(&mut App, &Input) -> portico_app::ui::A11yRole),
+    ) {
         for stage in [false, true] {
             let mut ui = Ui::headless().unwrap();
             let sandbox = tempfile::tempdir().unwrap();
@@ -1484,7 +1473,7 @@ mod tests {
                     input.mouse_pressed(MouseButton::Left),
                     input.mouse_released(MouseButton::Left),
                 );
-                kit::SLIDER_FOCUSED.set(false);
+                let mut focused_role = portico_app::ui::A11yRole::None;
                 ui.frame(input, |frame| {
                     frame.set_theme(palette().theme());
                     if stage {
@@ -1492,11 +1481,12 @@ mod tests {
                     } else {
                         playback_timeline(app, frame, 400.0);
                     }
+                    focused_role = frame.focused_role();
                 });
                 let snapshot = ui.snapshot().unwrap();
                 ui.activate(&snapshot).unwrap();
+                focused_role
             });
-            kit::SLIDER_FOCUSED.set(false);
         }
     }
 
@@ -1518,19 +1508,20 @@ mod tests {
             render(app, &idle());
             render(app, &pointer(200.0, true, true, false));
             assert_eq!(app.position_ms, 0);
-            render(app, &pointer(200.0, false, false, true));
+            let role = render(app, &pointer(200.0, false, false, true));
             let clicked = app.position_ms;
             assert!(clicked > 0 && clicked < app.duration_ms);
-            assert!(
-                kit::SLIDER_FOCUSED.get(),
+            assert_eq!(
+                role,
+                portico_app::ui::A11yRole::Slider,
                 "global shortcuts must yield to the timeline"
             );
-            render(
+            let role = render(
                 app,
                 idle().set_scroll(0.0, 1.0).set_scroll_pixels(0.0, 24.0),
             );
             assert_eq!(app.position_ms, clicked);
-            assert!(kit::SLIDER_FOCUSED.get());
+            assert_eq!(role, portico_app::ui::A11yRole::Slider);
             render(
                 app,
                 idle().push_key(portico_app::ui::key::RIGHT, true, false),

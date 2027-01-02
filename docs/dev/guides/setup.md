@@ -29,7 +29,7 @@ catalog. See the [CLI reference](../../reference/cli.md).
 
 CI runs `scripts/build-release.py --prepare-only`, repeats it offline and
 uses the generated Cargo configuration for all jobs in that checkout.
-Portico 0.0.8 pins Optics 0.0.143 in its graphics workspace. Wavora uses
+Portico 0.0.9 pins Optics 0.0.144 in its graphics workspace. Wavora uses
 the same Optics Git revision for the Rust bindings and native Meson build.
 The lockfile records three Optics packages and eight Portico packages.
 The release script builds one static SDK for all Portico bindings with

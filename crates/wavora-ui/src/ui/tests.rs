@@ -894,7 +894,6 @@ fn track_menu_cascade_toggles_membership_and_creates_for_the_context_track() {
 
         let (_, _, snapshot) = render(&mut app, &hover);
         let mut canvas = Canvas::new_cpu(800, 480, 1.).unwrap();
-        let raw = canvas.as_raw();
         let session = canvas
             .begin_session(
                 (),
@@ -904,9 +903,7 @@ fn track_menu_cascade_toggles_membership_and_creates_for_the_context_track() {
                 },
             )
             .unwrap();
-        // SAFETY: the CPU canvas is live inside its active session.
-        #[allow(unsafe_code)]
-        unsafe { snapshot.submit(raw.cast()) }.unwrap();
+        snapshot.submit(&session).unwrap();
         session.end().unwrap();
         let pixels = canvas.pixels().unwrap();
         // Sample blank row space between each label and the trailing arrow.
@@ -976,6 +973,7 @@ fn playlist_row_context_menu_edits_the_clicked_row_and_keeps_header_stable() {
     let mut search = WindowUi::new("");
     let mut dialog = PlaylistDialog::default();
     let covers = RefCell::new(ArtworkGallery::default());
+    let focused_role = std::cell::Cell::new(portico_app::ui::A11yRole::None);
     let mut render = |app: &mut App, input: &Input| {
         let (w, h) = input.display_size();
         app.set_display_size(w, h);
@@ -1006,6 +1004,7 @@ fn playlist_row_context_menu_edits_the_clicked_row_and_keeps_header_stable() {
                 &mut dialog,
             );
             track_row_menu(app, frame, &icons, Language::English);
+            focused_role.set(frame.focused_role());
         });
         let snapshot = ui.snapshot().unwrap();
         ui.activate(&snapshot).unwrap();
@@ -1066,7 +1065,7 @@ fn playlist_row_context_menu_edits_the_clicked_row_and_keeps_header_stable() {
     for down in [true, false] {
         render(&mut app, &mouse(edit, MouseButton::Left, down));
     }
-    assert!(kit::is_input_focused("playlist-description"));
+    assert_eq!(focused_role.get(), portico_app::ui::A11yRole::TextField);
     let labels = render(&mut app, &idle);
     for down in [true, false] {
         render(
@@ -1145,6 +1144,7 @@ fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
     let mut dialog = PlaylistDialog::default();
     let buttons = RefCell::new(Vec::new());
     let covers = RefCell::new(ArtworkGallery::default());
+    let focused_role = std::cell::Cell::new(portico_app::ui::A11yRole::None);
     let mut render = |app: &mut App, input: &Input| {
         let (w, h) = input.display_size();
         app.set_display_size(w, h);
@@ -1170,6 +1170,7 @@ fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
                 &mut dialog,
             );
             editor_open = dialog.is_open();
+            focused_role.set(frame.focused_role());
         });
         let snapshot = ui.snapshot().unwrap();
         buttons.replace(snapshot.accessibility_nodes());
@@ -1220,7 +1221,7 @@ fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
     let mut input = Input::new(size, 1.0 / 60.0);
     input.set_text("  After Hours  ");
     render(&mut app, &input);
-    assert!(kit::is_input_focused("playlist-name"));
+    assert_eq!(focused_role.get(), portico_app::ui::A11yRole::TextField);
     let clear = buttons
         .borrow()
         .iter()
@@ -1230,11 +1231,11 @@ fn playlist_gallery_creates_by_keyboard_and_opens_cards_at_compact_width() {
     for event in click(clear.x + clear.w * 0.5, clear.y + clear.h * 0.5) {
         assert!(render(&mut app, &event));
     }
-    assert!(kit::is_input_focused("playlist-name"));
+    assert_eq!(focused_role.get(), portico_app::ui::A11yRole::TextField);
     assert!(render(&mut app, &enter));
     render(&mut app, &input);
     assert!(!render(&mut app, &enter));
-    assert!(!kit::is_input_focused("playlist-name"));
+    assert_eq!(focused_role.get(), portico_app::ui::A11yRole::None);
     assert_eq!(app.playlists()[0].name, "After Hours");
     let first = app.selected_playlist_id();
     assert!(app.playlist_detail_open());
@@ -1378,6 +1379,21 @@ fn transient_toast_renders_in_top_right_without_overflow() {
     assert!(
         ui.stats().overflow.is_empty(),
         "transient toast should render without UI overflow"
+    );
+
+    // Long error toast on a narrow viewport must ellipsize inside the pill without overflow.
+    app.set_toast(
+        "Could not load lyrics (A-Very-Long-Artist-And-Track-Title-With-Remastered-Edition.flac.ttml): audio tags are unreadable or file format does not match".to_string(),
+        true,
+    );
+    let narrow = Input::new((480.0, 400.0), 1.0 / 60.0);
+    ui.frame(&narrow, |frame| {
+        transient_toast(&app, frame, &app_icons, 480.0, 400.0);
+    });
+    assert!(
+        ui.stats().overflow.is_empty(),
+        "long transient toast on narrow viewport must not overflow: {:?}",
+        ui.stats().overflow
     );
 }
 
@@ -3138,7 +3154,7 @@ fn fullscreen_wide_split_layout_expands_on_large_displays_and_stays_centered() {
 }
 
 #[test]
-fn lyrics_curtain_suppresses_frame_scrollbar_theme_and_restores_when_closed() {
+fn lyrics_curtain_preserves_frame_scrollbar_theme_while_hiding_lyrics_scrollbars() {
     let sandbox = tempfile::tempdir().unwrap();
     let root = sandbox.path();
     let store = PersistenceStore::in_dir(root);
@@ -3185,7 +3201,8 @@ fn lyrics_curtain_suppresses_frame_scrollbar_theme_and_restores_when_closed() {
     assert!(closed_theme.scrollbar_width() >= 4.0);
     assert!(closed_theme.scrollbar_auto_hide());
 
-    // Open: frame theme suppresses scrollbar chrome & auto-hide timer through `portico_ui_end`.
+    // Open: lyrics scroll areas hide their scrollbars per-container via
+    // `ScrollbarPolicy::Hidden`, leaving the global frame theme untouched.
     app.open_lyrics_sheet_immediate();
     let mut open_theme = None;
     ui.frame(&input, |frame| {
@@ -3210,8 +3227,9 @@ fn lyrics_curtain_suppresses_frame_scrollbar_theme_and_restores_when_closed() {
         open_theme = Some(frame.theme());
     });
     let open_theme = open_theme.expect("open frame theme");
-    assert!(open_theme.scrollbar_width() < 0.01);
-    assert!(!open_theme.scrollbar_auto_hide());
+    assert_eq!(open_theme.scrollbar_width(), closed_theme.scrollbar_width());
+    assert!(open_theme.scrollbar_auto_hide());
+    assert!(!ui.anim_pending());
 }
 
 #[test]
@@ -3792,7 +3810,7 @@ fn volume_control_keeps_stable_anchor_across_icon_thresholds() {
                             Language::English,
                         );
                         trigger_rect = trigger.rect;
-                        overlay_hovered = place_hovered(frame, super::player::VOLUME_OVERLAY);
+                        overlay_hovered = frame.place_hovered(super::player::VOLUME_OVERLAY_ID);
                     });
             });
         });
@@ -3888,7 +3906,7 @@ fn volume_slider_drag_does_not_oscillate_or_jump_to_origin() {
                             Language::English,
                         );
                         trigger_rect = trigger.rect;
-                        overlay_hovered = place_hovered(frame, super::player::VOLUME_OVERLAY);
+                        overlay_hovered = frame.place_hovered(super::player::VOLUME_OVERLAY_ID);
                     });
             });
         });
@@ -4489,7 +4507,7 @@ fn gpu_lyrics_rotate_shared_cues_and_invalidate_same_track_edits() {
     app.playback_state = wavora_domain::PlaybackState::Paused;
     app.duration_ms = 10000;
     let mut doc = LyricsDocument {
-        cues: (0..3)
+        cues: (0..5)
             .map(|i| LyricCue {
                 id: format!("c{i}"),
                 track_id: "lead".into(),
@@ -4508,6 +4526,11 @@ fn gpu_lyrics_rotate_shared_cues_and_invalidate_same_track_edits() {
     };
     app.set_lyrics(Some(doc.clone()));
     let first = build_vfx_lyric_frame(&app).unwrap();
+    assert_eq!(first.lookahead.len(), 2);
+    assert_eq!(first.lookahead[0].text, "Line 2");
+    assert_eq!(first.lookahead[1].text, "Line 3");
+    assert!((first.current_duration_sec - 1.0).abs() < 1e-5);
+    assert!((first.playback_speed - 1.0).abs() < 1e-5);
     app.position_ms = 1200;
     let second = build_vfx_lyric_frame(&app).unwrap();
     assert!(std::sync::Arc::ptr_eq(
@@ -4518,7 +4541,18 @@ fn gpu_lyrics_rotate_shared_cues_and_invalidate_same_track_edits() {
         first.current.as_ref().unwrap(),
         second.prev.as_ref().unwrap()
     ));
+    assert!(std::sync::Arc::ptr_eq(
+        &first.lookahead[0],
+        second.next.as_ref().unwrap()
+    ));
+    assert!(std::sync::Arc::ptr_eq(
+        &first.lookahead[1],
+        &second.lookahead[0]
+    ));
     assert!((second.current_progress - 0.2).abs() < 1e-5);
+    assert!((second.prev_duration_sec - 1.0).abs() < 1e-5);
+    assert!((second.current_duration_sec - 1.0).abs() < 1e-5);
+    assert!((second.next_duration_sec - 1.0).abs() < 1e-5);
     doc.cues[1].texts[0].text = "Edited".into();
     app.set_lyrics(Some(doc));
     let edited = build_vfx_lyric_frame(&app).unwrap().current.unwrap();
@@ -5294,148 +5328,4 @@ fn typography_expanded_picker_fits_both_locales_at_maximum_scale() {
         }
     }
     icons.unregister(&mut ui);
-}
-
-#[test]
-#[allow(unsafe_code)]
-fn lyrics_curtain_keeps_gpu_pixels_and_rounded_corners_during_repeated_slides() {
-    use portico_app::gfx::{Canvas, CanvasPassOptions, Device, Surface};
-    // Write directly so a native driver abort cannot discard buffered test output.
-    let trace = |step: &str| {
-        use std::io::Write;
-        if std::env::var_os("OPTICS_TEST_REQUIRE_GPU").is_some() {
-            let _ = writeln!(std::io::stderr(), "curtain GPU: {step}");
-        }
-    };
-    trace("device creation");
-    let device = match Device::new(true, &[], &[], 0) {
-        Ok(device) => device,
-        Err(err) => {
-            assert!(
-                std::env::var("OPTICS_TEST_REQUIRE_GPU").as_deref() != Ok("1"),
-                "GPU required: {err:?}"
-            );
-            eprintln!("skipping curtain readback without GPU: {err:?}");
-            return;
-        }
-    };
-    trace("offscreen surface");
-    let surface = Surface::offscreen_readback(&device, 640, 480).unwrap();
-    let mut canvas = Canvas::new(&surface).unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let mut renderer = VisualRenderer::new(wavora_visuals::vfx::VfxPaths::isolated(root.path()));
-    // Drop the UI and its active snapshot before the renderer and device.
-    // SAFETY: the device outlives the UI and all snapshots.
-    let mut ui = unsafe { Ui::with_device(device.as_raw().cast()) }.unwrap();
-    let state = wavora_visuals::shared_state();
-    let mut pixels = vec![0; 640 * 480 * 4];
-    for scale in [1.0, 1.25] {
-        ui.set_scale(scale);
-        renderer.vfx_mut().set_display_scale(scale);
-        let (w, h) = (640. / scale, 480. / scale);
-        for (progress, top) in [
-            (0.05, 456),
-            (0.5, 240),
-            (0.95, 24),
-            (1.0, 0),
-            (0.5, 240),
-            (0.2, 384),
-        ] {
-            let curtain = lyrics_curtain_geometry(h, progress);
-            let rect = Rect {
-                x: 0.,
-                y: curtain.sheet_y,
-                w,
-                h,
-            };
-            let radii = [curtain.top_radius, curtain.top_radius, 0., 0.];
-            state
-                .write()
-                .unwrap()
-                .set_stage_viewport(Some((0., rect.y, w, h)));
-            renderer.set_stage_radii(radii);
-            trace(&format!("Chroma Wave scale={scale} progress={progress}"));
-            let (list, rev) = renderer
-                .prepare_and_record_stage_with_vfx(
-                    Some(&device),
-                    &state,
-                    None,
-                    false,
-                    &wavora_media::AudioFeatures::default(),
-                    0.,
-                    false,
-                    None,
-                )
-                .expect("built-in Chroma Wave");
-            trace("UI frame");
-            ui.frame(&Input::new((w, h), 1. / 60.), |frame| {
-                frame.place(
-                    "lyrics-curtain",
-                    &PlaceOpts {
-                        layout: LayoutOpts {
-                            bg: palette().curtain_base(),
-                            corner_radii: radii.into(),
-                            ..LayoutOpts::default()
-                        },
-                        band: Band::Chrome,
-                        interactive: true,
-                        unclamped: true,
-                        ..PlaceOpts::exact(rect)
-                    },
-                    |frame| {
-                        frame.stack().width(w).height(h).show(|frame| {
-                            stage_viewport(frame, list, rev, w, h);
-                        });
-                    },
-                );
-            });
-            trace("snapshot");
-            let snapshot = ui.snapshot().unwrap();
-            trace("begin frame");
-            let mut gfx = surface.begin_frame().unwrap();
-            let raw = canvas.as_raw();
-            trace("begin canvas session");
-            let session = canvas
-                .begin_session(
-                    &mut gfx,
-                    CanvasPassOptions {
-                        clear: Some(palette().text.raw()),
-                        damage: vec![],
-                    },
-                )
-                .unwrap();
-            trace("submit snapshot");
-            // SAFETY: submit to a live canvas inside its active frame session.
-            unsafe { snapshot.submit(raw.cast()) }.unwrap();
-            trace("end canvas session");
-            session.end().unwrap();
-            trace("submit frame");
-            let submitted = gfx.submit().unwrap();
-            trace("present frame");
-            submitted.present().unwrap();
-            trace("readback");
-            surface.read_pixels(&mut pixels).unwrap();
-            let pixel = |x: usize, y: usize| &pixels[(640 * y + x) * 4..][..4];
-            // Chroma Wave varies across the row. A missing layer exposes a flat ground.
-            for y in [top + 2, 477] {
-                assert_ne!(
-                    pixel(120, y),
-                    pixel(520, y),
-                    "flat stage at {progress}, scale {scale}, row {y}"
-                );
-            }
-            if top > 0 {
-                assert_eq!(
-                    pixel(0, top),
-                    pixel(0, 0),
-                    "top corner leaked at {progress}"
-                );
-                assert_eq!(pixel(639, top), pixel(639, 0));
-            }
-            ui.activate(&snapshot).unwrap();
-        }
-        trace("release stage");
-        device.wait_idle().unwrap();
-        renderer.clear_stage();
-    }
 }

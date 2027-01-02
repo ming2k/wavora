@@ -8,9 +8,12 @@ members = [
     "crates/wavora-i18n",
     "crates/wavora-library",
     "crates/wavora-media",
+    "crates/wavora-os",
     "crates/wavora-platform",
     "crates/wavora-ui",
     "crates/wavora-visuals",
+    "platforms/linux/crates/wavora-platform-linux",
+    "platforms/windows/crates/wavora-platform-windows",
 ]
 resolver = "3"
 
@@ -22,21 +25,23 @@ license = "MIT"
 repository = "https://github.com/ming2k/wavora"
 
 [workspace.metadata.optics]
-sha256 = "62249eaea9a17673bd1c23320b2c3f504878511075e7c975d48d907e28e9f97d"
+sha256 = "d16d4fdcff1ed277b41d773caf27edacdb3e6add20ff11cf31e77b4bc3d8068c"
 
 [workspace.dependencies]
 crossbeam-channel = "0.5.15"
 blake3 = "1.8.5"
 cosmic-text = "0.19"
 directories = "6.0.0"
+gstreamer = "0.25.2"
 naga = { version = "29.0", default-features = false, features = ["wgsl-in", "spv-out"] }
 toml = "1.2"
 zip = { version = "4.0", default-features = false, features = ["deflate"] }
 # Match Portico's exact Optics revision so Cargo shares the gfx types and ABI.
 # Local development overrides both SDKs via .cargo/local.toml.example.
-optics-build = { git = "https://github.com/formastack/optics", rev = "e54b6cdd6109df9f6e8c737e78c2bdd4557855b0", version = ">=0.0.143, <0.1" }
-portico-app = { git = "https://github.com/formastack/portico", tag = "v0.0.8", features = ["static"] }
-optics-gfx = { git = "https://github.com/formastack/optics", rev = "e54b6cdd6109df9f6e8c737e78c2bdd4557855b0", version = ">=0.0.143, <0.1", features = ["static"] }
+optics-build = { git = "https://github.com/formastack/optics", rev = "52d3d370da15a0368cb413bf76fbc0dbd94568ce", version = ">=0.0.144, <0.1" }
+portico-build = { git = "https://github.com/formastack/portico", tag = "v0.0.9" }
+portico-app = { git = "https://github.com/formastack/portico", tag = "v0.0.9", features = ["static"] }
+optics-gfx = { git = "https://github.com/formastack/optics", rev = "52d3d370da15a0368cb413bf76fbc0dbd94568ce", version = ">=0.0.144, <0.1", features = ["static"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 roxmltree = "0.21"
 svgtypes = "0.16"
@@ -58,7 +63,10 @@ wavora-fonts = { path = "crates/wavora-fonts" }
 wavora-i18n = { path = "crates/wavora-i18n" }
 wavora-library = { path = "crates/wavora-library" }
 wavora-media = { path = "crates/wavora-media" }
+wavora-os = { path = "crates/wavora-os" }
 wavora-platform = { path = "crates/wavora-platform" }
+wavora-platform-linux = { path = "platforms/linux/crates/wavora-platform-linux" }
+wavora-platform-windows = { path = "platforms/windows/crates/wavora-platform-windows" }
 wavora-ui = { path = "crates/wavora-ui" }
 wavora-visuals = { path = "crates/wavora-visuals" }
 
@@ -78,7 +86,14 @@ wavora-library.workspace = true
 wavora-media.workspace = true
 wavora-domain.workspace = true
 wavora-app.workspace = true
+wavora-platform.workspace = true
 wavora-ui.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wavora-platform-linux.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wavora-platform-windows.workspace = true
 
 # Keep image codecs fast even in unoptimized `cargo run` dev builds so local
 # cover decoding stays sub-millisecond without slowing workspace rebuilds.
@@ -124,8 +139,10 @@ too_many_lines = "allow"
 workspace = true
 
 [dev-dependencies]
+portico-app.workspace = true
 toml.workspace = true
 tempfile = "3"
+wavora-visuals.workspace = true
 
 [build-dependencies]
-optics-build.workspace = true
+portico-build.workspace = true

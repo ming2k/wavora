@@ -4,7 +4,7 @@ Wavora includes one built-in GPU effect, **Chroma Wave** (流光渐变).
 On Linux, choose an external effect in **Settings → VFX**. The stage
 reports unavailable compute or compilation failures with a diagnostic.
 
-On [Windows 11](../how-to/build-windows.md), Optics 0.0.143 runs the
+On [Windows 11](../how-to/build-windows.md), Optics 0.0.144 runs the
 built-in effect on Direct3D 12 hardware or WARP. Chroma Wave uses a
 512 × 288 image scaled to the viewport. The shader receives the viewport
 aspect ratio. **Audio Response** and **Glow** control the effect in both
@@ -90,9 +90,10 @@ Any precompiled `.spv` compute shader targeting `abi = 1` must satisfy:
   It carries the render scale for the scene and the display scale for lyrics and overlays.
   Mask every bindless handle with `handle & 0x0fffffffu` before indexing `set = 0`.
   `flags` bit `0` (`1u`) indicates a valid `backdrop_handle`; bit `1` (`2u`) indicates a resident `track_info_handle`.
-- **Uniform texture (`uniforms_handle`)**: `60 × 1` `RGBA8_UNORM` texture storing 15 `vec4<f32>` rows (`i_resolution`, `i_time`, `i_loudness`, `i_loudness_smooth`, `i_bands`, `i_pitch`, `i_accent`, `i_secondary`, `i_lyric_timing`, `i_lyric_flags`, `i_lyric_aspect`, `i_params0`, `i_params1`, `i_pointer`, `i_pointer_click`) as exact IEEE-754 little-endian `f32` bits packed into each pixel's 4 bytes (`pack4x8unorm` → `bitcast<f32>`).
+- **Uniform texture (`uniforms_handle`)**: `64 × 1` `RGBA8_UNORM` texture storing 16 `vec4<f32>` rows (`i_resolution`, `i_time`, `i_loudness`, `i_loudness_smooth`, `i_bands`, `i_pitch`, `i_accent`, `i_secondary`, `i_lyric_timing`, `i_lyric_flags`, `i_lyric_aspect`, `i_params0`, `i_params1`, `i_pointer`, `i_pointer_click`, `i_lyric_durations`) as exact IEEE-754 little-endian `f32` bits packed into each pixel's 4 bytes (`pack4x8unorm` → `bitcast<f32>`).
   - `i_pointer`: `(norm_x, norm_y, is_hover_01, is_down_01)` relative to the active VFX viewport (`[0.0, 1.0]`, occluded by floating stage chrome).
   - `i_pointer_click`: `(click_norm_x, click_norm_y, click_count, click_age_sec)` updated on drag-free clicks (`<= 8` px travel) and reset on pack switch.
+  - `i_lyric_durations`: `(prev_duration_sec, current_duration_sec, next_duration_sec, playback_speed)` carrying each slot's active duration in source-timeline seconds and the live playback speed multiplier (`0.5..=2.0`) so shaders can adapt entrance, reveal, and dissolution curves to rapid cues and speed changes while remaining backward-compatible with rows `0..14`.
 - **Track metadata texture (`track_info_handle`, WGSL `sample_track_info(uv)` / `has_track_info()`)**: `1024 × 682` `RGBA8_UNORM` semantic atlas rasterized off-thread per track (`R` = premultiplied title coverage, `G` = artist coverage, `B` = album coverage, `A` = combined anti-aliased glyph coverage).
 - **Audio texture (`audio_handle`)**: `32 × 2` `RGBA8_UNORM` (row 0 = 32-band conditioned spectrum, row 1 = waveform).
 
@@ -187,7 +188,7 @@ Packs may also declare per-pack defaults under `[conditioning]` in `manifest.tom
 
 Wavora caches compiled WGSL SPIR-V under `$XDG_CACHE_HOME/wavora/vfx-spirv`
 and crash-sentinel state under `$XDG_STATE_HOME/wavora/`.
-Compiler ABI version 8 targets SPIR-V 1.3 and invalidates older WGSL
+Compiler ABI version 9 targets SPIR-V 1.3 and invalidates older WGSL
 cache entries. The loader checks the ABI of cached modules and rebuilds
 invalid entries from WGSL. It rejects incompatible precompiled packs.
 

@@ -1,5 +1,5 @@
 //! Short volume and fader samples. Keep their queues independent of decoded music.
-use super::{AudioError, build_audio_sink, make_element};
+use super::{AudioError, AudioOutputDriver, build_audio_sink, make_element};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
@@ -74,15 +74,20 @@ impl FeedbackOutput {
         })
     }
 
-    pub fn update(&mut self, cue: Option<FeedbackCue>) {
-        if let Err(error) = self.try_update(cue, Instant::now()) {
+    pub fn update(&mut self, cue: Option<FeedbackCue>, driver: &dyn AudioOutputDriver) {
+        if let Err(error) = self.try_update(cue, Instant::now(), driver) {
             eprintln!("[wavora] audio feedback unavailable: {error}");
             self.reset();
             self.retry_at = Some(Instant::now() + Duration::from_secs(2));
         }
     }
 
-    fn try_update(&mut self, cue: Option<FeedbackCue>, now: Instant) -> Result<(), AudioError> {
+    fn try_update(
+        &mut self,
+        cue: Option<FeedbackCue>,
+        now: Instant,
+        driver: &dyn AudioOutputDriver,
+    ) -> Result<(), AudioError> {
         if let Some(stream) = &self.stream {
             while let Some(msg) = stream.bus.pop() {
                 if let gst::MessageView::Error(error) = msg.view() {
@@ -98,7 +103,7 @@ impl FeedbackOutput {
             return Ok(());
         }
         if self.stream.is_none() {
-            self.stream = Some(Stream::new(now)?);
+            self.stream = Some(Stream::new(now, driver)?);
         }
         if let Some(stream) = &mut self.stream {
             stream.play(cue, now);
@@ -134,7 +139,7 @@ struct Stream {
 }
 
 impl Stream {
-    fn new(now: Instant) -> Result<Self, AudioError> {
+    fn new(now: Instant, driver: &dyn AudioOutputDriver) -> Result<Self, AudioError> {
         let caps = gst::Caps::builder("audio/x-raw")
             .field("format", "S16LE")
             .field("channels", 1_i32)
@@ -171,18 +176,12 @@ impl Stream {
         );
         let convert = make_element("audioconvert", "feedback-convert")?;
         let resample = make_element("audioresample", "feedback-resample")?;
-        let sink = build_audio_sink()?;
+        let sink = build_audio_sink(driver, true)?;
         if sink.has_property("async") {
             sink.set_property("async", false);
         }
         if sink.has_property("processing-deadline") {
             sink.set_property("processing-deadline", 0_u64);
-        }
-        if sink.factory().is_some_and(|f| f.name() == "pipewiresink") {
-            let props = gst::Structure::builder("props")
-                .field("node.latency", "128/48000")
-                .build();
-            sink.set_property("stream-properties", props);
         }
         let pipeline = gst::Pipeline::with_name("wavora-feedback");
         let chain = [source.upcast_ref(), &convert, &resample, &sink];
@@ -274,7 +273,8 @@ mod tests {
     #[test]
     fn feedback_reaches_the_sink_and_returns_to_silence_between_cues() {
         gst::init().unwrap();
-        let mut stream = Stream::new(Instant::now()).unwrap();
+        let driver = super::super::DefaultAudioOutputDriver;
+        let mut stream = Stream::new(Instant::now(), &driver).unwrap();
         let sink = stream.pipeline.by_name("wavora-test-sink").unwrap();
         let pad = sink.static_pad("sink").unwrap();
         let (tx, rx) = crossbeam_channel::bounded(64);
@@ -310,25 +310,26 @@ mod tests {
     #[test]
     fn reuse_live_sink_then_release_and_recreate_after_idle() {
         gst::init().unwrap();
+        let driver = super::super::DefaultAudioOutputDriver;
         let mut output = FeedbackOutput::default();
         let now = Instant::now();
         let cue = Some(FeedbackCue {
             sound: Sound::Volume,
             gain: 0.5,
         });
-        output.try_update(cue, now).unwrap();
+        output.try_update(cue, now, &driver).unwrap();
         let pipeline = output.stream.as_ref().unwrap().pipeline.clone();
         output
-            .try_update(cue, now + Duration::from_millis(100))
+            .try_update(cue, now + Duration::from_millis(100), &driver)
             .unwrap();
         assert_eq!(output.stream.as_ref().unwrap().pipeline, pipeline);
         output
-            .try_update(None, now + KEEP_ALIVE + Duration::from_secs(1))
+            .try_update(None, now + KEEP_ALIVE + Duration::from_secs(1), &driver)
             .unwrap();
         assert!(output.stream.is_none());
         assert_eq!(pipeline.current_state(), gst::State::Null);
         output
-            .try_update(cue, now + KEEP_ALIVE + Duration::from_secs(2))
+            .try_update(cue, now + KEEP_ALIVE + Duration::from_secs(2), &driver)
             .unwrap();
         assert_ne!(output.stream.unwrap().pipeline, pipeline);
     }

@@ -1,0 +1,36 @@
+[package]
+name = "wavora-platform-windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Windows platform integrations (bootstrap, SMTC, activation, WASAPI audio, D3D12 DXIL VFX) for Wavora"
+
+[dependencies]
+gstreamer.workspace = true
+notify = "8.2.0"
+serde_json.workspace = true
+wavora-app.workspace = true
+wavora-media.workspace = true
+wavora-platform.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+crossbeam-channel.workspace = true
+optics-gfx.workspace = true
+wavora-audio-analysis.workspace = true
+wavora-domain.workspace = true
+wavora-visuals.workspace = true
+windows = { version = "0.62.2", features = [
+    "Foundation", "Media", "Win32_Foundation", "Win32_System_WinRT",
+] }
+
+[build-dependencies]
+naga = { workspace = true, features = ["wgsl-in", "hlsl-out"] }
+optics-build.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -7,13 +7,7 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 use std::collections::VecDeque;
-
-#[cfg(all(target_os = "linux", not(any(test, feature = "test-audio"))))]
-use std::io::BufReader;
-#[cfg(any(test, unix))]
-use std::path::Path;
 use std::path::PathBuf;
-use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -26,123 +20,25 @@ mod analysis;
 mod continuation;
 mod diagnostics;
 mod feedback;
+mod output;
 use crate::StreamFormat;
 pub use diagnostics::PlaybackDiagnostics;
 use feedback::{FeedbackCue, FeedbackOutput, Sound};
+use output::WakeupSlot;
+pub use output::{
+    AudioLatencyWakeup, AudioOutputDriver, DefaultAudioOutputDriver, MAX_REPORTED_SINK_LATENCY_NS,
+    OutputLatencyMonitor, OutputLatencySnapshot, OutputTransportProfile,
+    PSYCHOACOUSTIC_SWEET_SPOT_NS, SharedOutputLatency,
+};
 /// Interleaved PCM headroom queued inside `GStreamer`'s `appsrc` (ADR-0013 `INV-SYNC-02`).
 /// 150 ms halves real-time SFX/speed control latency vs. 300 ms while keeping
 /// >3× headroom over the 40 ms analysis window.
 const APPSRC_BUFFER_MS: u64 = 150;
-/// Safety cap for OS/PipeWire-reported hardware sink latency (1 s).
-const MAX_REPORTED_SINK_LATENCY_NS: u64 = 1_000_000_000;
-/// Psychoacoustic causal sweet spot (ITU-R BT.1359): aiming for mathematical
-/// 0 ms leaves zero margin against downstream jitter and pushes visuals into
-/// the jarring visual-before-audio ("抢拍") zone. Targeting ~35 ms after sound
-/// onset keeps visual reaction dead-center in human causal fusion (ADR-0014).
-const PSYCHOACOUSTIC_SWEET_SPOT_NS: u64 = 35_000_000;
 const POSITION_INTERVAL: Duration = Duration::from_millis(32);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum time to hold the optimistic seek target while waiting for
 /// `GStreamer`'s `AsyncDone` bus message after a flushing seek.
 const SEEK_SETTLE_TIMEOUT: Duration = Duration::from_millis(500);
-
-/// Detected audio output transport / Bluetooth codec profile used to apply
-/// protocol-specific unreported DSP/codec headroom (ADR-0014 `INV-SYNC-06`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OutputTransportProfile {
-    /// Direct wired ALSA / USB DAC / built-in speaker.
-    Wired,
-    /// HDMI / `DisplayPort` audio output (monitor / TV / AVR frame buffer).
-    Hdmi,
-    /// Low-latency Bluetooth (`aptX LL`, `FastStream`, `LC3`, `Opus`).
-    BluetoothLowLatency,
-    /// Standard / HD / Adaptive `aptX` Bluetooth A2DP.
-    BluetoothAptx,
-    /// Sony `LDAC` high-bitrate Bluetooth A2DP.
-    BluetoothLdac,
-    /// Classic `SBC` / `SBC-XQ` (or unspecified `BlueZ5` A2DP).
-    BluetoothSbc,
-    /// `AAC` Bluetooth A2DP (1024-sample frame + headset buffer).
-    BluetoothAac,
-}
-
-impl OutputTransportProfile {
-    /// Resolves the transport profile from `PipeWire` sink metadata
-    /// (`device.api`, `api.bluez5.codec`, `node.name`).
-    #[must_use]
-    pub fn detect(
-        device_api: Option<&str>,
-        bluez_codec: Option<&str>,
-        node_name: Option<&str>,
-    ) -> Self {
-        let is_bluez = device_api == Some("bluez5")
-            || node_name.is_some_and(|n| n.starts_with("bluez_output."));
-        if is_bluez {
-            let codec = bluez_codec.unwrap_or("").to_ascii_lowercase();
-            return match codec.as_str() {
-                c if c.contains("aptx_ll")
-                    || c.contains("faststream")
-                    || c.contains("lc3")
-                    || c.contains("opus") =>
-                {
-                    Self::BluetoothLowLatency
-                }
-                c if c.contains("aptx") => Self::BluetoothAptx,
-                c if c.contains("ldac") => Self::BluetoothLdac,
-                c if c.contains("aac") => Self::BluetoothAac,
-                _ => Self::BluetoothSbc,
-            };
-        }
-        let lower_name = node_name.unwrap_or("").to_ascii_lowercase();
-        if lower_name.contains("hdmi") || lower_name.contains("displayport") {
-            Self::Hdmi
-        } else {
-            Self::Wired
-        }
-    }
-
-    /// Unreported internal codec / jitter-buffer / ANC DSP latency headroom in
-    /// milliseconds added on top of `PipeWire`'s reported graph latency.
-    #[must_use]
-    pub const fn unreported_headroom_ms(self) -> u32 {
-        match self {
-            Self::Wired | Self::BluetoothSbc => 0,
-            Self::Hdmi => 20,
-            Self::BluetoothLowLatency => 35,
-            Self::BluetoothAptx => 70,
-            Self::BluetoothLdac => 90,
-            Self::BluetoothAac => 115,
-        }
-    }
-
-    /// Short human-readable protocol label for UI diagnostics.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Wired => "Wired / ALSA",
-            Self::Hdmi => "HDMI / DP",
-            Self::BluetoothLowLatency => "Bluetooth · Low-Latency",
-            Self::BluetoothAptx => "Bluetooth · aptX",
-            Self::BluetoothLdac => "Bluetooth · LDAC",
-            Self::BluetoothSbc => "Bluetooth · SBC",
-            Self::BluetoothAac => "Bluetooth · AAC",
-        }
-    }
-}
-
-/// Transparent breakdown of the live automatic audio output latency compensation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OutputLatencySnapshot {
-    pub profile: OutputTransportProfile,
-    /// Applied latency from `PipeWire` (`minNs + minQuantum + minRate`).
-    pub pipewire_ms: u32,
-    /// Protocol/codec-specific unreported DSP headroom.
-    pub headroom_ms: u32,
-    /// Psychoacoustic causal sweet-spot bias.
-    pub sweet_spot_ms: u32,
-    /// Total automatic latency subtracted from the raw stream clock.
-    pub total_ms: u32,
-}
 /// Lock-free-on-read container for propagating [`AudioEffects`] updates from
 /// the audio worker thread to the `GStreamer` `appsrc` decode callback.
 struct SharedEffects {
@@ -353,8 +249,6 @@ pub enum AudioEvent {
     },
 }
 
-type WakeupSlot = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
-
 fn emit_event(events: &Sender<AudioEvent>, wakeup: &WakeupSlot, event: AudioEvent) {
     if events.send(event).is_ok()
         && let Some(cb) = wakeup
@@ -363,37 +257,6 @@ fn emit_event(events: &Sender<AudioEvent>, wakeup: &WakeupSlot, event: AudioEven
             .clone()
     {
         cb();
-    }
-}
-
-/// Shared live hardware output latency state updated asynchronously by the
-/// `PipeWire` monitor and read lock-free on the playback clock path.
-#[derive(Clone, Default)]
-struct SharedOutputLatency {
-    sink_latency_ns: Arc<AtomicU64>,
-    snapshot: Arc<Mutex<Option<OutputLatencySnapshot>>>,
-}
-
-impl SharedOutputLatency {
-    fn store(&self, latency_ns: u64, snapshot: OutputLatencySnapshot) -> bool {
-        self.sink_latency_ns.store(
-            latency_ns.min(MAX_REPORTED_SINK_LATENCY_NS),
-            Ordering::Relaxed,
-        );
-        let mut guard = self
-            .snapshot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let changed = *guard != Some(snapshot);
-        *guard = Some(snapshot);
-        changed
-    }
-
-    fn snapshot(&self) -> Option<OutputLatencySnapshot> {
-        *self
-            .snapshot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -411,18 +274,29 @@ pub struct AudioController {
 
 struct WorkerLifetime {
     commands: Sender<AudioCommand>,
-    monitor_shutdown: Arc<AtomicBool>,
-    monitor_child: Arc<Mutex<Option<Child>>>,
+    latency_monitor: Option<Box<dyn OutputLatencyMonitor>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
 impl AudioController {
-    /// Starts the dedicated playback worker.
+    /// Starts the dedicated playback worker with the default fallback output driver.
     ///
     /// # Errors
     ///
     /// Returns the operating-system thread creation error.
     pub fn spawn(initial_volume: f32) -> std::io::Result<Self> {
+        Self::spawn_with_driver(initial_volume, Arc::new(DefaultAudioOutputDriver))
+    }
+
+    /// Starts the dedicated playback worker using an injected platform [`AudioOutputDriver`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the operating-system thread creation error.
+    pub fn spawn_with_driver(
+        initial_volume: f32,
+        driver: Arc<dyn AudioOutputDriver>,
+    ) -> std::io::Result<Self> {
         let (command_tx, command_rx) = crossbeam_channel::unbounded();
         let (event_tx, event_rx) = crossbeam_channel::unbounded();
         let analysis_enabled = Arc::new(AtomicBool::new(true));
@@ -430,18 +304,14 @@ impl AudioController {
         let av_sync_offset_ms = Arc::new(AtomicI32::new(0));
         let worker_av_sync = Arc::clone(&av_sync_offset_ms);
         let output_latency = SharedOutputLatency::default();
-        let monitor_shutdown = Arc::new(AtomicBool::new(false));
-        let monitor_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
         let wakeup: WakeupSlot = Arc::new(Mutex::new(None));
-        #[cfg(all(target_os = "linux", not(any(test, feature = "test-audio"))))]
-        {
-            spawn_pipewire_latency_monitor(
-                output_latency.clone(),
-                Arc::clone(&monitor_shutdown),
-                Arc::clone(&monitor_child),
-                Arc::clone(&wakeup),
-            );
-        }
+        #[cfg(not(any(test, feature = "test-audio")))]
+        let latency_monitor = driver.spawn_latency_monitor(
+            output_latency.clone(),
+            AudioLatencyWakeup::new(Arc::clone(&wakeup)),
+        );
+        #[cfg(any(test, feature = "test-audio"))]
+        let latency_monitor: Option<Box<dyn OutputLatencyMonitor>> = None;
         let worker_output_latency = output_latency.clone();
         let worker_wakeup = Arc::clone(&wakeup);
         let worker = thread::Builder::new()
@@ -455,6 +325,7 @@ impl AudioController {
                     &worker_av_sync,
                     &worker_output_latency,
                     &worker_wakeup,
+                    &driver,
                 );
             })?;
         Ok(Self {
@@ -467,8 +338,7 @@ impl AudioController {
             wakeup,
             _lifetime: Arc::new(WorkerLifetime {
                 commands: command_tx,
-                monitor_shutdown,
-                monitor_child,
+                latency_monitor,
                 worker: Some(worker),
             }),
         })
@@ -617,16 +487,7 @@ impl AudioController {
 // Only the final controller handle shuts the workers down.
 impl Drop for WorkerLifetime {
     fn drop(&mut self) {
-        self.monitor_shutdown.store(true, Ordering::Release);
-        if let Some(mut child) = self
-            .monitor_child
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        drop(self.latency_monitor.take());
         let _ = self.commands.send(AudioCommand::Shutdown);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -687,6 +548,7 @@ impl PositionMonitor {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn audio_worker(
     commands: &Receiver<AudioCommand>,
     events: &Sender<AudioEvent>,
@@ -695,6 +557,7 @@ fn audio_worker(
     av_sync_offset_ms: &Arc<AtomicI32>,
     output_latency: &SharedOutputLatency,
     wakeup: &WakeupSlot,
+    driver: &Arc<dyn AudioOutputDriver>,
 ) {
     if let Err(error) = gst::init() {
         emit_event(
@@ -770,6 +633,7 @@ fn audio_worker(
                         effects,
                         Arc::clone(analysis_enabled),
                         output_latency.clone(),
+                        Arc::clone(driver),
                     ) {
                         Ok(new_playback) => {
                             playback = Some(new_playback);
@@ -958,16 +822,19 @@ fn audio_worker(
 
         // Only a known shared mixer can safely accept another stream during
         // playback. An automatic sink may resolve to an exclusive ALSA device.
-        feedback.update(pending_cue.filter(|_| {
-            !wavora_domain::volume_is_muted(volume)
-                && (!requested_state.is_active()
-                    || (requested_state.is_playing()
-                        && playback.as_ref().is_some_and(|p| {
-                            p.sink
-                                .factory()
-                                .is_some_and(|f| shared_output(f.name().as_str()))
-                        })))
-        }));
+        feedback.update(
+            pending_cue.filter(|_| {
+                !wavora_domain::volume_is_muted(volume)
+                    && (!requested_state.is_active()
+                        || (requested_state.is_playing()
+                            && playback.as_ref().is_some_and(|p| {
+                                p.sink
+                                    .factory()
+                                    .is_some_and(|f| driver.is_shared_mixer_sink(f.name().as_str()))
+                            })))
+            }),
+            driver.as_ref(),
+        );
 
         if let Some(active) = playback.as_mut() {
             // Drain bus messages before querying position so AsyncDone clears
@@ -1036,7 +903,7 @@ fn audio_worker(
                             source == active.sink.upcast_ref::<gst::Object>()
                                 || source.has_as_ancestor(&active.sink)
                         });
-                        if cfg!(windows)
+                        if driver.reopen_on_output_error()
                             && output_failed
                             && error.error().is::<gst::ResourceError>()
                             && requested_state == PlaybackState::Playing
@@ -1104,7 +971,10 @@ fn audio_worker(
                         last_position_ms = 0;
                         emit_event(events, wakeup, event);
                     }
-                    let live = active.position_ms(audible_ns);
+                    let live = monotonic_audible_ms(
+                        active.position_ms(audible_ns),
+                        active.held_position_ms,
+                    );
                     active.held_position_ms = live;
                     live
                 } else {
@@ -1243,14 +1113,11 @@ struct Playback {
     format: StreamFormat,
     pipeline: gst::Pipeline,
     appsrc: gst_app::AppSrc,
-    /// `GstPipeWireSink` inherits directly from `GstBaseSink` (not
-    /// `GstAudioBaseSink`): empirically, both `query_position()` and
-    /// `GST_QUERY_LATENCY` return 0 ms downstream delay even on Bluetooth A2DP
-    /// sinks. We probe `PipeWire`'s live graph latency (`pw-dump`) off-thread
-    /// whenever `pipewiresink` enters `Playing` or posts `GST_MESSAGE_LATENCY`
-    /// (device hot-switch) and subtract the exact `minNs + minQuantum + minRate`
-    /// downstream hardware latency before mapping onto the source timeline.
-    is_pipewire_sink: bool,
+    /// Whether the active platform driver probes out-of-band downstream
+    /// hardware latency for this sink whenever it enters `Playing` or posts
+    /// `GST_MESSAGE_LATENCY`.
+    supports_latency_probe: bool,
+    driver: Arc<dyn AudioOutputDriver>,
     sink_latency_ns: Arc<AtomicU64>,
     output_latency: SharedOutputLatency,
     latency_probe_in_flight: Arc<AtomicBool>,
@@ -1285,6 +1152,7 @@ fn gst_channel_mask(mask: u32) -> Result<u64, AudioError> {
 }
 
 impl Playback {
+    #[allow(clippy::too_many_arguments)]
     fn open(
         uri: &str,
         volume: f32,
@@ -1293,6 +1161,7 @@ impl Playback {
         initial_effects: AudioEffects,
         analysis_enabled: Arc<AtomicBool>,
         output_latency: SharedOutputLatency,
+        driver: Arc<dyn AudioOutputDriver>,
     ) -> Result<Self, AudioError> {
         let path = file_uri_to_path(uri).ok_or(AudioError::InvalidUri)?;
         let decoder = FileDecoder::open(&path)?;
@@ -1400,9 +1269,9 @@ impl Playback {
         let resample = make_element("audioresample", "wavora-resample")?;
         let volume_element = make_element("volume", "wavora-volume")?;
         volume_element.set_property("volume", f64::from(volume));
-        let sink = build_audio_sink()?;
+        let sink = build_audio_sink(driver.as_ref(), false)?;
         counters.observe(&sink);
-        let is_pipewire_sink = sink.factory().is_some_and(|f| f.name() == "pipewiresink");
+        let supports_latency_probe = driver.supports_latency_probe(&sink);
         let pipeline = gst::Pipeline::with_name("wavora-playback");
         pipeline
             .add_many([
@@ -1428,7 +1297,7 @@ impl Playback {
             let _ = pipeline.set_state(gst::State::Null);
             return Err(AudioError::Output(error.to_string()));
         }
-        let sink_latency_ns = if is_pipewire_sink {
+        let sink_latency_ns = if supports_latency_probe {
             Arc::clone(&output_latency.sink_latency_ns)
         } else {
             Arc::new(AtomicU64::new(0))
@@ -1440,7 +1309,8 @@ impl Playback {
             format: format_info,
             pipeline,
             appsrc,
-            is_pipewire_sink,
+            supports_latency_probe,
+            driver,
             sink_latency_ns,
             output_latency,
             latency_probe_in_flight: Arc::new(AtomicBool::new(false)),
@@ -1515,7 +1385,7 @@ impl Playback {
 
     fn refresh_sink_latency(&mut self) {
         let _ = self.pipeline.recalculate_latency();
-        if !self.is_pipewire_sink {
+        if !self.supports_latency_probe {
             return;
         }
         if self
@@ -1526,13 +1396,14 @@ impl Playback {
             return;
         }
         let shared_latency = self.output_latency.clone();
+        let driver = Arc::clone(&self.driver);
         let in_flight = Arc::clone(&self.latency_probe_in_flight);
         let pid = std::process::id();
         let spawned = thread::Builder::new()
-            .name("wavora-pw-latency".to_owned())
+            .name("wavora-audio-latency".to_owned())
             .spawn(move || {
-                if let Some((latency_ns, snapshot)) = query_pipewire_output_latency(pid) {
-                    shared_latency.store(latency_ns, snapshot);
+                if let Some((latency_ns, snapshot)) = driver.probe_output_latency(pid) {
+                    let _ = shared_latency.store(latency_ns, snapshot);
                 }
                 in_flight.store(false, Ordering::Release);
             });
@@ -1595,327 +1466,12 @@ fn audible_stream_ns(raw_stream_ns: u64, sink_latency_ns: u64) -> u64 {
     raw_stream_ns.saturating_sub(sink_latency_ns)
 }
 
-/// Spawns an event-driven `PipeWire` graph monitor (`pw-dump -m -N`) that
-/// sleeps at 0% CPU until an audio output route, stream link, device, codec,
-/// or latency changes (e.g. hot-switching between Speakers and Bluetooth while
-/// playing, paused, or idle), updating `output_latency` and waking the UI.
-#[cfg(all(target_os = "linux", not(any(test, feature = "test-audio"))))]
-fn spawn_pipewire_latency_monitor(
-    output_latency: SharedOutputLatency,
-    shutdown: Arc<AtomicBool>,
-    monitor_child: Arc<Mutex<Option<Child>>>,
-    wakeup: WakeupSlot,
-) {
-    use std::io::BufRead;
-    use std::process::Stdio;
-
-    let pid = std::process::id();
-    let _ = thread::Builder::new()
-        .name("wavora-pw-monitor".to_owned())
-        .spawn(move || {
-            let apply_snapshot = || {
-                if shutdown.load(Ordering::Acquire) {
-                    return;
-                }
-                if let Some((latency_ns, snapshot)) = query_pipewire_output_latency(pid) {
-                    let changed = output_latency.store(latency_ns, snapshot);
-                    if changed
-                        && let Some(cb) = wakeup
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .clone()
-                    {
-                        cb();
-                    }
-                }
-            };
-
-            // Initial synchronous probe so Frame 0 & Settings -> VFX show the
-            // active output immediately.
-            apply_snapshot();
-            if shutdown.load(Ordering::Acquire) {
-                return;
-            }
-
-            let Ok(mut child) = Command::new("pw-dump")
-                .args(["-m", "-N"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-            else {
-                return;
-            };
-            let Some(stdout) = child.stdout.take() else {
-                let _ = child.kill();
-                let _ = child.wait();
-                return;
-            };
-            {
-                let mut slot = monitor_child
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if shutdown.load(Ordering::Acquire) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return;
-                }
-                *slot = Some(child);
-            }
-
-            let reader = BufReader::new(stdout);
-            let mut batch_relevant = false;
-            let mut saw_initial_dump = false;
-            for line in reader.lines() {
-                if shutdown.load(Ordering::Acquire) {
-                    break;
-                }
-                let Ok(line) = line else {
-                    break;
-                };
-                if line.contains("\"default.audio.sink\"")
-                    || line.contains("\"Latency\"")
-                    || line.contains("\"api.bluez5.")
-                    || line.contains("\"Audio/Sink\"")
-                    || line.contains("\"PipeWire:Interface:Link\"")
-                {
-                    batch_relevant = true;
-                }
-                if line == "]" {
-                    if saw_initial_dump && batch_relevant {
-                        apply_snapshot();
-                    }
-                    saw_initial_dump = true;
-                    batch_relevant = false;
-                }
-            }
-        });
-}
-
-/// Probes `PipeWire`'s live graph via `pw-dump` to read the exact downstream
-/// hardware output latency and transport/codec profile for this process's
-/// active playback stream. Returns `None` on non-`PipeWire` systems.
-fn query_pipewire_output_latency(pid: u32) -> Option<(u64, OutputLatencySnapshot)> {
-    let output = Command::new("pw-dump").output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = std::str::from_utf8(&output.stdout).ok()?;
-    parse_pipewire_dump_latency(text, pid)
-}
-
-/// Parses `pw-dump` JSON and extracts the downstream input latency (in ns) and
-/// protocol-aware [`OutputLatencySnapshot`] for `pid`'s active
-/// `Stream/Output/Audio` node, falling back to the `Audio/Sink` named by
-/// `default.audio.sink` if the stream node is not yet linked.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-fn parse_pipewire_dump_latency(json: &str, pid: u32) -> Option<(u64, OutputLatencySnapshot)> {
-    let objects = serde_json::from_str::<Vec<serde_json::Value>>(json).ok()?;
-
-    // 1. Read global clock rate & quantum + default audio sink name from Metadata.
-    let mut clock_rate: f64 = 48_000.0;
-    let mut clock_quantum: f64 = 1_024.0;
-    let mut default_sink_name: Option<String> = None;
-    let mut own_client_ids: Vec<u64> = Vec::new();
-
-    for obj in &objects {
-        let obj_type = obj.get("type").and_then(serde_json::Value::as_str);
-        if obj_type == Some("PipeWire:Interface:Metadata")
-            && let Some(entries) = obj.get("metadata").and_then(serde_json::Value::as_array)
-        {
-            for entry in entries {
-                let key = entry.get("key").and_then(serde_json::Value::as_str);
-                let val = entry.get("value");
-                match key {
-                    Some("clock.rate") => {
-                        if let Some(r) = val.and_then(serde_json::Value::as_f64)
-                            && r >= 8_000.0
-                        {
-                            clock_rate = r;
-                        }
-                    }
-                    Some("clock.quantum") => {
-                        if let Some(q) = val.and_then(serde_json::Value::as_f64)
-                            && q >= 16.0
-                        {
-                            clock_quantum = q;
-                        }
-                    }
-                    Some("default.audio.sink") => {
-                        if let Some(name) = val
-                            .and_then(|v| v.get("name"))
-                            .and_then(serde_json::Value::as_str)
-                        {
-                            default_sink_name = Some(name.to_owned());
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        } else if obj_type == Some("PipeWire:Interface:Client")
-            && let Some(id) = obj.get("id").and_then(serde_json::Value::as_u64)
-            && let Some(proc_pid) = obj
-                .pointer("/info/props/application.process.id")
-                .and_then(serde_json::Value::as_u64)
-            && proc_pid == u64::from(pid)
-        {
-            own_client_ids.push(id);
-        }
-    }
-
-    let extract_input_latency_ns = |obj: &serde_json::Value| -> Option<u64> {
-        let latencies = obj.pointer("/info/params/Latency")?.as_array()?;
-        for entry in latencies {
-            if entry.get("direction").and_then(serde_json::Value::as_str) != Some("Input") {
-                continue;
-            }
-            let min_ns = entry
-                .get("minNs")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
-            let min_quantum = entry
-                .get("minQuantum")
-                .and_then(serde_json::Value::as_f64)
-                .unwrap_or(0.0)
-                .max(0.0);
-            let min_rate = entry
-                .get("minRate")
-                .and_then(serde_json::Value::as_f64)
-                .unwrap_or(0.0)
-                .max(0.0);
-            let quantum_ns = (min_quantum * clock_quantum / clock_rate * 1e9).round() as u64;
-            let rate_ns = (min_rate / clock_rate * 1e9).round() as u64;
-            return Some(min_ns.saturating_add(quantum_ns).saturating_add(rate_ns));
-        }
-        None
-    };
-
-    // Find our own active Stream/Output/Audio node (if currently playing).
-    let own_stream_node = objects.iter().find(|obj| {
-        obj.get("type").and_then(serde_json::Value::as_str) == Some("PipeWire:Interface:Node")
-            && obj
-                .pointer("/info/props/media.class")
-                .and_then(serde_json::Value::as_str)
-                == Some("Stream/Output/Audio")
-            && obj
-                .pointer("/info/props/client.id")
-                .and_then(serde_json::Value::as_u64)
-                .is_some_and(|cid| own_client_ids.contains(&cid))
-    });
-
-    // If our stream is explicitly linked to a sink (e.g. routed to Bluetooth in
-    // a patchbay while system default is Speakers), resolve the actual linked
-    // sink node instead of assuming `default.audio.sink`.
-    let linked_sink_node = own_stream_node
-        .and_then(|n| n.get("id").and_then(serde_json::Value::as_u64))
-        .and_then(|stream_id| {
-            objects.iter().find_map(|obj| {
-                if obj.get("type").and_then(serde_json::Value::as_str)
-                    != Some("PipeWire:Interface:Link")
-                {
-                    return None;
-                }
-                let out_node = obj
-                    .pointer("/info/output-node-id")
-                    .and_then(serde_json::Value::as_u64)?;
-                if out_node != stream_id {
-                    return None;
-                }
-                let in_node = obj
-                    .pointer("/info/input-node-id")
-                    .and_then(serde_json::Value::as_u64)?;
-                objects.iter().find(|cand| {
-                    cand.get("id").and_then(serde_json::Value::as_u64) == Some(in_node)
-                        && cand.get("type").and_then(serde_json::Value::as_str)
-                            == Some("PipeWire:Interface:Node")
-                })
-            })
-        });
-
-    let default_sink_node = default_sink_name.as_deref().and_then(|target_name| {
-        objects.iter().find(|obj| {
-            obj.get("type").and_then(serde_json::Value::as_str) == Some("PipeWire:Interface:Node")
-                && obj
-                    .pointer("/info/props/node.name")
-                    .and_then(serde_json::Value::as_str)
-                    == Some(target_name)
-        })
-    });
-
-    let target_sink_node = linked_sink_node.or(default_sink_node);
-    let profile = OutputTransportProfile::detect(
-        target_sink_node
-            .and_then(|n| n.pointer("/info/props/device.api"))
-            .and_then(serde_json::Value::as_str),
-        target_sink_node
-            .and_then(|n| n.pointer("/info/props/api.bluez5.codec"))
-            .and_then(serde_json::Value::as_str),
-        target_sink_node
-            .and_then(|n| n.pointer("/info/props/node.name"))
-            .and_then(serde_json::Value::as_str)
-            .or(default_sink_name.as_deref()),
-    );
-
-    // Direct output is already in sync. Publish zero even without latency
-    // metadata so switching from Bluetooth clears the previous compensation.
-    if profile == OutputTransportProfile::Wired
-        && (target_sink_node.is_some() || own_stream_node.is_some())
-    {
-        return Some((
-            0,
-            OutputLatencySnapshot {
-                profile,
-                pipewire_ms: 0,
-                headroom_ms: 0,
-                sweet_spot_ms: 0,
-                total_ms: 0,
-            },
-        ));
-    }
-
-    let finish = |pipewire_ns: u64| -> (u64, OutputLatencySnapshot) {
-        let headroom_ms = profile.unreported_headroom_ms();
-        let dsp_headroom_ns = u64::from(headroom_ms).saturating_mul(1_000_000);
-        let raw_total_ns = pipewire_ns
-            .saturating_add(dsp_headroom_ns)
-            .saturating_add(PSYCHOACOUSTIC_SWEET_SPOT_NS)
-            .min(MAX_REPORTED_SINK_LATENCY_NS);
-        // Round automatic total cleanly to the 10 ms grid matching the UI trim
-        // step (e.g. 221 ms -> 220 ms) so values read crisply without ±1 ms noise.
-        let rounded_total_ms = ((raw_total_ns / 1_000_000) + 5) / 10 * 10;
-        let total_ns = rounded_total_ms
-            .saturating_mul(1_000_000)
-            .min(MAX_REPORTED_SINK_LATENCY_NS);
-        let snapshot = OutputLatencySnapshot {
-            profile,
-            pipewire_ms: (pipewire_ns / 1_000_000) as u32,
-            headroom_ms,
-            sweet_spot_ms: (PSYCHOACOUSTIC_SWEET_SPOT_NS / 1_000_000) as u32,
-            total_ms: (total_ns / 1_000_000) as u32,
-        };
-        (total_ns, snapshot)
-    };
-
-    // 2. Prefer our own linked Stream/Output/Audio node (includes full downstream path).
-    if let Some(stream_node) = own_stream_node
-        && let Some(lat) = extract_input_latency_ns(stream_node)
-    {
-        return Some(finish(lat));
-    }
-
-    // 3. Fallback: read the target Audio/Sink node's input latency + 1 stream quantum.
-    if let Some(sink_node) = target_sink_node
-        && let Some(sink_lat) = extract_input_latency_ns(sink_node)
-    {
-        let one_quantum_ns = (clock_quantum / clock_rate * 1e9).round() as u64;
-        return Some(finish(sink_lat.saturating_add(one_quantum_ns)));
-    }
-
-    None
+/// Clamps live audible playhead reporting to be monotonically non-decreasing
+/// within a single playback epoch so mid-stream increases in `sink_latency_ns`
+/// (e.g. asynchronous `PipeWire` / Bluetooth probe completion) pause advancement
+/// cleanly instead of jumping backward (ADR-0027 `INV-SYNC-07`).
+fn monotonic_audible_ms(live_ms: u64, held_ms: u64) -> u64 {
+    live_ms.max(held_ms)
 }
 
 fn pop_analysis_for_playhead(
@@ -1960,81 +1516,13 @@ fn make_element(factory: &str, name: &str) -> Result<gst::Element, AudioError> {
         .map_err(|error| AudioError::Output(format!("{factory}: {error}")))
 }
 
-/// Resolves the `PipeWire` client socket path using `libpipewire`'s standard
-/// environment precedence (`PIPEWIRE_REMOTE`, `PIPEWIRE_RUNTIME_DIR`,
-/// `XDG_RUNTIME_DIR`).
-#[cfg(unix)]
-#[cfg_attr(feature = "test-audio", allow(dead_code))]
-fn resolve_pipewire_socket_path(
-    pipewire_remote: Option<&str>,
-    pipewire_runtime_dir: Option<&str>,
-    xdg_runtime_dir: Option<&str>,
-) -> Option<PathBuf> {
-    let remote = pipewire_remote
-        .filter(|value| !value.is_empty())
-        .unwrap_or("pipewire-0");
-    let remote_path = Path::new(remote);
-    if remote_path.is_absolute() {
-        return Some(remote_path.to_path_buf());
-    }
-    let runtime_dir = pipewire_runtime_dir
-        .filter(|value| !value.is_empty())
-        .or_else(|| xdg_runtime_dir.filter(|value| !value.is_empty()))?;
-    Some(Path::new(runtime_dir).join(remote_path))
-}
-
-#[cfg(unix)]
-#[cfg_attr(any(test, feature = "test-audio"), allow(dead_code))]
-fn pipewire_socket_reachable() -> bool {
-    let remote = std::env::var("PIPEWIRE_REMOTE").ok();
-    let pw_runtime = std::env::var("PIPEWIRE_RUNTIME_DIR").ok();
-    let xdg_runtime = std::env::var("XDG_RUNTIME_DIR").ok();
-    let Some(path) = resolve_pipewire_socket_path(
-        remote.as_deref(),
-        pw_runtime.as_deref(),
-        xdg_runtime.as_deref(),
-    ) else {
-        return false;
-    };
-    std::os::unix::net::UnixStream::connect(path).is_ok()
-}
-
-/// Use explicit endpoint factories on Windows. An automatic sink can
-/// silently fall back to a fake device when no audio endpoint is available.
-#[cfg(any(windows, test))]
-pub(crate) const WINDOWS_AUDIO_SINKS: &[&str] = &["wasapi2sink", "wasapisink", "directsoundsink"];
-
-fn shared_output(factory: &str) -> bool {
-    matches!(
-        factory,
-        "pipewiresink" | "pulsesink" | "wasapi2sink" | "wasapisink"
-    )
-}
-
-#[cfg(not(any(test, feature = "test-audio")))]
-fn output_candidates() -> &'static [&'static str] {
-    #[cfg(windows)]
-    {
-        WINDOWS_AUDIO_SINKS
-    }
-    #[cfg(target_os = "linux")]
-    {
-        // Construction alone does not prove that PipeWire accepts connections.
-        if pipewire_socket_reachable() {
-            &["pipewiresink", "pulsesink", "autoaudiosink", "alsasink"]
-        } else {
-            &["pulsesink", "autoaudiosink", "alsasink"]
-        }
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        &["autoaudiosink"]
-    }
-}
-
-fn build_audio_sink() -> Result<gst::Element, AudioError> {
+fn build_audio_sink(
+    driver: &dyn AudioOutputDriver,
+    for_feedback: bool,
+) -> Result<gst::Element, AudioError> {
     #[cfg(any(test, feature = "test-audio"))]
     {
+        let _ = (driver, for_feedback);
         let sink = make_element("fakesink", "wavora-test-sink")?;
         // Pace playback like a real sink so EOS cannot race ahead of
         // position, seek and analysis events in controller tests.
@@ -2044,7 +1532,7 @@ fn build_audio_sink() -> Result<gst::Element, AudioError> {
     }
     #[cfg(not(any(test, feature = "test-audio")))]
     {
-        let candidates = output_candidates();
+        let candidates = driver.sink_candidates();
         let sink = candidates
             .iter()
             .copied()
@@ -2055,21 +1543,10 @@ fn build_audio_sink() -> Result<gst::Element, AudioError> {
                     candidates.join(", ")
                 ))
             })?;
-        if sink
-            .factory()
-            .is_some_and(|f| matches!(f.name().as_str(), "wasapi2sink" | "wasapisink"))
-        {
-            // Both music and feedback must go through the Windows mixer.
-            // Keep the default endpoint dynamic and surface device failures.
-            sink.set_property("exclusive", false);
-            if sink.has_property("continue-on-error") {
-                sink.set_property("continue-on-error", false);
-            }
-        }
-        // PulseAudio otherwise buffers 200 ms downstream of our gain element.
-        if sink.factory().is_some_and(|f| f.name() == "pulsesink") {
-            sink.set_property("buffer-time", 40_000_i64);
-            sink.set_property("latency-time", 5_000_i64);
+        if for_feedback {
+            driver.configure_feedback_sink(&sink);
+        } else {
+            driver.configure_playback_sink(&sink);
         }
         Ok(sink)
     }
@@ -2254,18 +1731,7 @@ fn seek_decoder(state: &Mutex<DecodeState>, offset_ns: u64) -> bool {
 mod tests {
     use super::*;
     use crate::path_to_file_uri;
-
-    #[test]
-    fn windows_output_prefers_shared_wasapi_and_never_fakes_playback() {
-        assert_eq!(
-            WINDOWS_AUDIO_SINKS,
-            ["wasapi2sink", "wasapisink", "directsoundsink"]
-        );
-        assert!(shared_output("wasapi2sink"));
-        assert!(shared_output("wasapisink"));
-        assert!(!shared_output("autoaudiosink"));
-        assert!(!shared_output("alsasink"));
-    }
+    use std::path::Path;
 
     #[test]
     fn reopening_an_output_preserves_the_playhead_and_limits_retries() {
@@ -2281,6 +1747,7 @@ mod tests {
             AudioEffects::default(),
             Arc::new(AtomicBool::new(false)),
             SharedOutputLatency::default(),
+            Arc::new(DefaultAudioOutputDriver),
         )
         .unwrap();
         assert!(
@@ -2670,6 +2137,7 @@ mod tests {
                     AudioEffects::default(),
                     Arc::new(AtomicBool::new(false)),
                     SharedOutputLatency::default(),
+                    Arc::new(DefaultAudioOutputDriver),
                 )
                 .expect("open playback");
                 let message = playback.bus.timed_pop_filtered(
@@ -2754,99 +2222,18 @@ mod tests {
         // initial fill and shifts stream time accurately once running.
         assert_eq!(audible_stream_ns(100_000_000, 186_000_000), 0);
         assert_eq!(audible_stream_ns(500_000_000, 186_000_000), 314_000_000);
+
+        // Intra-epoch monotonic clamp holds high-water mark if sink latency
+        // rises mid-playback (e.g., async Bluetooth latency probe landing after
+        // initial playback started), then resumes smoothly once caught up.
+        assert_eq!(monotonic_audible_ms(80, 0), 80);
+        assert_eq!(monotonic_audible_ms(0, 80), 80);
+        assert_eq!(monotonic_audible_ms(60, 80), 80);
+        assert_eq!(monotonic_audible_ms(95, 80), 95);
     }
 
     #[test]
-    fn parse_pipewire_dump_extracts_stream_and_default_sink_latency() {
-        let dump = r#"[
-            {
-                "id": 31,
-                "type": "PipeWire:Interface:Metadata",
-                "metadata": [
-                    {"key": "clock.rate", "value": 48000},
-                    {"key": "clock.quantum", "value": 1024}
-                ]
-            },
-            {
-                "id": 39,
-                "type": "PipeWire:Interface:Metadata",
-                "metadata": [
-                    {"key": "default.audio.sink", "value": {"name": "bluez_output.test"}}
-                ]
-            },
-            {
-                "id": 110,
-                "type": "PipeWire:Interface:Client",
-                "info": {"props": {"application.process.id": 4242}}
-            },
-            {
-                "id": 123,
-                "type": "PipeWire:Interface:Node",
-                "info": {
-                    "props": {"media.class": "Stream/Output/Audio", "client.id": 110},
-                    "params": {
-                        "Latency": [
-                            {"direction": "Input", "minQuantum": 1.0, "minRate": 0, "minNs": 164854166}
-                        ]
-                    }
-                }
-            },
-            {
-                "id": 45,
-                "type": "PipeWire:Interface:Node",
-                "info": {
-                    "props": {
-                        "media.class": "Audio/Sink",
-                        "node.name": "bluez_output.test",
-                        "device.api": "bluez5",
-                        "api.bluez5.codec": "sbc"
-                    },
-                    "params": {
-                        "Latency": [
-                            {"direction": "Input", "minQuantum": 0.0, "minRate": 0, "minNs": 164854166}
-                        ]
-                    }
-                }
-            }
-        ]"#;
-
-        // Own PID on BlueZ5 SBC: 164.854 ms + 21.333 ms + 0 ms + 35 ms = 221.187 ms -> rounds cleanly to 220 ms.
-        let (own_ns, own_snap) =
-            parse_pipewire_dump_latency(dump, 4242).expect("own stream latency");
-        assert_eq!(own_snap.profile, OutputTransportProfile::BluetoothSbc);
-        assert_eq!(own_ns, 220_000_000);
-        assert_eq!(own_snap.total_ms, 220);
-        assert_eq!(own_snap.headroom_ms, 0);
-
-        // Unknown PID falls back cleanly to default.audio.sink + 1 quantum + SBC + sweet spot (220 ms).
-        let (fallback_ns, _) =
-            parse_pipewire_dump_latency(dump, 9999).expect("default sink fallback");
-        assert_eq!(fallback_ns, 220_000_000);
-
-        // Bluetooth AAC receives +115 ms headroom (336 ms -> rounds to 340 ms).
-        let aac_dump = dump.replace("\"sbc\"", "\"aac\"");
-        let (aac_ns, aac_snap) = parse_pipewire_dump_latency(&aac_dump, 4242).expect("aac");
-        assert_eq!(aac_snap.profile, OutputTransportProfile::BluetoothAac);
-        assert_eq!(aac_ns, 340_000_000);
-
-        // Direct speakers bypass both reported latency and the sweet spot.
-        let wired_dump = dump
-            .replace("bluez_output.test", "alsa_output.speaker")
-            .replace("\"bluez5\"", "\"alsa\"");
-        let (wired_ns, wired_snap) =
-            parse_pipewire_dump_latency(&wired_dump, 4242).expect("wired stream latency");
-        assert_eq!(wired_snap.profile, OutputTransportProfile::Wired);
-        assert_eq!(wired_snap.headroom_ms, 0);
-        assert_eq!(wired_ns, 0);
-        assert_eq!(wired_snap.pipewire_ms, 0);
-        assert_eq!(wired_snap.sweet_spot_ms, 0);
-        assert_eq!(wired_snap.total_ms, 0);
-        assert_eq!(
-            parse_pipewire_dump_latency(&wired_dump, 9999),
-            Some((0, wired_snap))
-        );
-
-        // HDMI output receives +20 ms headroom.
+    fn transport_profile_headroom_matches_detected_protocols() {
         assert_eq!(
             OutputTransportProfile::detect(Some("alsa"), None, Some("alsa_output.pci.HDMI1"))
                 .unreported_headroom_ms(),
@@ -2862,24 +2249,6 @@ mod tests {
                 .unreported_headroom_ms(),
             35
         );
-
-        // Explicit PipeWire Link overrides default.audio.sink (e.g. Wavora routed
-        // to Bluetooth LDAC while system default is wired Speakers).
-        let linked_dump = r#"[
-            {"id": 31, "type": "PipeWire:Interface:Metadata", "metadata": [{"key": "clock.rate", "value": 48000}, {"key": "clock.quantum", "value": 1024}]},
-            {"id": 39, "type": "PipeWire:Interface:Metadata", "metadata": [{"key": "default.audio.sink", "value": {"name": "alsa_output.speaker"}}]},
-            {"id": 110, "type": "PipeWire:Interface:Client", "info": {"props": {"application.process.id": 4242}}},
-            {"id": 123, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Stream/Output/Audio", "client.id": 110}, "params": {"Latency": [{"direction": "Input", "minQuantum": 1.0, "minRate": 0, "minNs": 150000000}]}}},
-            {"id": 45, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Sink", "node.name": "bluez_output.ldac", "device.api": "bluez5", "api.bluez5.codec": "ldac"}, "params": {"Latency": [{"direction": "Input", "minQuantum": 0.0, "minRate": 0, "minNs": 150000000}]}}},
-            {"id": 61, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Sink", "node.name": "alsa_output.speaker", "device.api": "alsa"}, "params": {"Latency": [{"direction": "Input", "minQuantum": 1.0, "minRate": 0, "minNs": 0}]}}},
-            {"id": 200, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 123, "input-node-id": 45}}
-        ]"#;
-        let (linked_ns, linked_snap) =
-            parse_pipewire_dump_latency(linked_dump, 4242).expect("linked sink latency");
-        assert_eq!(linked_snap.profile, OutputTransportProfile::BluetoothLdac);
-        assert_eq!(linked_snap.headroom_ms, 90);
-        // 150 + 21.333 + 90 + 35 = 296.333 ms -> rounds cleanly to 300 ms.
-        assert_eq!(linked_ns, 300_000_000);
     }
 
     #[test]
@@ -3119,38 +2488,5 @@ mod tests {
                 "paused seek snapped back to pre-pause position: got {pos} ms (target {target_ms} ms), all={resumed_positions:?}"
             );
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resolve_pipewire_socket_path_follows_libpipewire_precedence() {
-        assert_eq!(
-            resolve_pipewire_socket_path(None, None, Some("/run/user/1000")),
-            Some(PathBuf::from("/run/user/1000/pipewire-0"))
-        );
-        assert_eq!(
-            resolve_pipewire_socket_path(
-                Some("pipewire-1"),
-                Some("/run/pw"),
-                Some("/run/user/1000")
-            ),
-            Some(PathBuf::from("/run/pw/pipewire-1"))
-        );
-        assert_eq!(
-            resolve_pipewire_socket_path(Some("/tmp/custom-pw"), None, None),
-            Some(PathBuf::from("/tmp/custom-pw"))
-        );
-        assert_eq!(resolve_pipewire_socket_path(None, None, None), None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn pipewire_socket_connect_distinguishes_live_listener_from_missing() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let socket_path = dir.path().join("pipewire-0");
-        assert!(std::os::unix::net::UnixStream::connect(&socket_path).is_err());
-
-        let _listener = std::os::unix::net::UnixListener::bind(&socket_path).expect("bind socket");
-        assert!(std::os::unix::net::UnixStream::connect(&socket_path).is_ok());
     }
 }

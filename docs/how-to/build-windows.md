@@ -37,7 +37,7 @@ The release manifest covers all packages, including the
 the same player and support files. The portable build still uses the
 [per-user data directories](../reference/configuration.md#file-locations).
 
-With Optics 0.0.143, play a song and open **Settings → VFX** to see
+With Optics 0.0.144, play a song and open **Settings → VFX** to see
 Chroma Wave. Adjust **Audio Response** or **Glow**, then open the lyrics
 stage to see the same effect. The shader ships in the player. Neither
 package requires the developer toolchain. External effects require Linux.
@@ -65,7 +65,7 @@ both tracks appear once in the same window and uninstall removes both verbs.
 
 ### Software rendering in a VM
 
-Try launching normally first. With Optics 0.0.143, Wavora selects
+Try launching normally first. With Optics 0.0.144, Wavora selects
 `auto` by default. It tries Direct3D 12 hardware, then the WARP software
 renderer if no compatible adapter is found. Device errors such as failed
 allocations can still stop startup.
@@ -105,8 +105,9 @@ projects/
 |---|---|---|
 | Wavora 0.0.32, Portico 0.0.6 and Optics 0.0.142 | Hardware by default. Set `OPTICS_GFX_D3D12_WARP=1` for software rendering. | Unavailable |
 | Wavora 0.0.33, Portico 0.0.7 and Optics 0.0.143 | Hardware first with automatic WARP fallback | Settings preview and lyrics stage |
+| Wavora 0.0.37, Portico 0.0.9 and Optics 0.0.144 | Hardware first with automatic WARP fallback | Settings preview and lyrics stage, including the ARM64 WARP shader fix |
 
-Both versions use Wavora's title bar with native Win32 hit testing.
+All three versions use Wavora's title bar with native Win32 hit testing.
 To reproduce a release, check out the exact SDK commits recorded in
 `Cargo.lock`, as in [Windows CI](../../platforms/windows/ci.md).
 When syncing a Linux checkout into a guest, map the host Optics source
@@ -172,7 +173,7 @@ For targeted tests in the same shell, run
 ```bash
 source platforms/windows/scripts/toolchain.sh
 export CARGO_BUILD_JOBS="$JOBS"
-cargo nextest run --config "$config" --locked -p wavora-domain -p wavora-media -p wavora-platform --lib
+cargo nextest run --config "$config" --locked -p wavora-domain -p wavora-os -p wavora-media -p wavora-platform -p wavora-platform-windows --lib
 ```
 
 Check the Win32 window and D3D12 storage kernel against the DLLs you just built.

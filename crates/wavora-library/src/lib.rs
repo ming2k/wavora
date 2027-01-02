@@ -125,9 +125,9 @@ impl Catalog {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, CatalogError> {
         let path = path.into();
         if let Some(parent) = path.parent() {
-            create_private_directory(parent)?;
+            wavora_os::fs::create_private_dir(parent)?;
         }
-        prepare_private_file(&path)?;
+        wavora_os::fs::ensure_private_file(&path)?;
         let connection = Connection::open(&path)?;
         Self::from_connection(connection, path)
     }
@@ -2170,53 +2170,6 @@ fn normalize_positions(connection: &Connection, playlist_id: &str) -> Result<(),
         )?;
     }
     Ok(())
-}
-
-fn create_private_directory(path: &Path) -> std::io::Result<()> {
-    wavora_domain::create_private_directory(path)
-}
-
-fn prepare_private_file(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-        {
-            Ok(_) => {
-                // Newly created file: no existing SQLite connection can hold
-                // POSIX fcntl locks on this inode yet.
-                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                // Never open+close an already-existing SQLite file: POSIX
-                // `close(2)` drops every `fcntl` lock held by this process on
-                // the same inode across all open connections. `metadata` and
-                // `set_permissions` use only `stat(2)`/`chmod(2)`.
-                let mode = std::fs::metadata(path)?.permissions().mode() & 0o777;
-                if mode != 0o600 {
-                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-                }
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-        {
-            Ok(_) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-            Err(error) => Err(error),
-        }
-    }
 }
 
 fn unix_time_ms() -> i64 {

@@ -319,6 +319,16 @@ impl Session {
     }
 }
 
+impl wavora_platform::MediaSession for Session {
+    fn dispatch(&mut self, app: &mut App) -> bool {
+        Self::dispatch(self, app)
+    }
+
+    fn publish(&mut self, app: &App) {
+        Self::publish(self, app);
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         self.requests.close();

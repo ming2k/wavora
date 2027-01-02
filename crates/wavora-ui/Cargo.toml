@@ -44,4 +44,4 @@ cast_possible_wrap = "allow"
 cast_precision_loss = "allow"
 
 [build-dependencies]
-optics-build.workspace = true
+portico-build.workspace = true

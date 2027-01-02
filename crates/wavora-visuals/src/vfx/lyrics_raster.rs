@@ -198,9 +198,13 @@ impl VfxLyricRasterizer {
     }
 
     /// Rasterizes `cue` into a premultiplied semantic RGBA8 image of size
-    /// `(LYRIC_TEX_WIDTH, LYRIC_TEX_HEIGHT)`.
+    /// `(LYRIC_TEX_WIDTH, LYRIC_TEX_HEIGHT)`, using exact binary-search
+    /// vertical auto-fit so dense multi-line cues retain maximum legibility
+    /// without clipping even at elevated user typography scales (ADR-0027
+    /// `INV-SYNC-08`).
     #[must_use]
     pub fn rasterize(&mut self, cue: &VfxLyricCue) -> RasterizedLyric {
+        const MIN_MAIN_FONT_PX: f32 = 36.0;
         let width = LYRIC_TEX_WIDTH;
         let height = LYRIC_TEX_HEIGHT;
         let mut rgba = vec![0_u8; (width * height * 4) as usize];
@@ -209,78 +213,109 @@ impl VfxLyricRasterizer {
             .translation
             .as_deref()
             .is_some_and(|t| !t.trim().is_empty());
-        let main_font_size = if has_translation { 104.0 } else { 124.0 } * self.scale;
-        let main_line_height = main_font_size * 1.24;
+        let base_main_size = if has_translation { 104.0 } else { 124.0 } * self.scale;
+        let base_trans_size = 60.0_f32 * self.scale;
         let pad_x = 80.0_f32;
         let text_width = (width as f32) - pad_x * 2.0;
+        let max_content_h = (height as f32) - 48.0;
+        let min_fit = (MIN_MAIN_FONT_PX / base_main_size.max(1.0)).clamp(0.22, 0.42);
 
         let role_u8 = norm_to_u8(cue.role);
         let base_attrs = Attrs::new().family(self.lyric_family).weight(Weight::BOLD);
+        let trans_text = cue.translation.as_deref().filter(|t| !t.trim().is_empty());
 
-        let mut main_buf = Buffer::new(
-            &mut self.font_system,
-            Metrics::new(main_font_size, main_line_height),
-        );
-        main_buf.set_size(Some(text_width), Some(height as f32));
-        main_buf.set_wrap(Wrap::WordOrGlyph);
+        let mut shape_at = |fit: f32| {
+            let main_font_size = base_main_size * fit;
+            let main_line_height = main_font_size * 1.24;
 
-        if cue.segments.is_empty() {
-            let color = Color::rgba(0, 255, role_u8, 255);
-            main_buf.set_rich_text(
-                [(cue.text.as_str(), base_attrs.clone().color(color))],
-                &base_attrs,
-                Shaping::Advanced,
-                Some(Align::Center),
+            let mut mbuf = Buffer::new(
+                &mut self.font_system,
+                Metrics::new(main_font_size, main_line_height),
             );
-        } else {
-            let spans: Vec<(&str, Attrs<'_>)> = cue
-                .segments
-                .iter()
-                .map(|seg| {
-                    let s = norm_to_u8(seg.start_norm);
-                    let e = norm_to_u8(seg.end_norm.max(seg.start_norm));
-                    (
-                        seg.text.as_str(),
-                        base_attrs.clone().color(Color::rgba(s, e, role_u8, 255)),
-                    )
-                })
-                .collect();
-            main_buf.set_rich_text(spans, &base_attrs, Shaping::Advanced, Some(Align::Center));
-        }
-        main_buf.shape_until_scroll(&mut self.font_system, false);
+            mbuf.set_size(Some(text_width), None);
+            mbuf.set_wrap(Wrap::WordOrGlyph);
 
-        let main_lines = main_buf.layout_runs().count().max(1) as f32;
-        let main_block_h = main_lines * main_line_height;
+            if cue.segments.is_empty() {
+                let color = Color::rgba(0, 255, role_u8, 255);
+                mbuf.set_rich_text(
+                    [(cue.text.as_str(), base_attrs.clone().color(color))],
+                    &base_attrs,
+                    Shaping::Advanced,
+                    Some(Align::Center),
+                );
+            } else {
+                let spans: Vec<(&str, Attrs<'_>)> = cue
+                    .segments
+                    .iter()
+                    .map(|seg| {
+                        let s = norm_to_u8(seg.start_norm);
+                        let e = norm_to_u8(seg.end_norm.max(seg.start_norm));
+                        (
+                            seg.text.as_str(),
+                            base_attrs.clone().color(Color::rgba(s, e, role_u8, 255)),
+                        )
+                    })
+                    .collect();
+                mbuf.set_rich_text(spans, &base_attrs, Shaping::Advanced, Some(Align::Center));
+            }
+            mbuf.shape_until_scroll(&mut self.font_system, false);
 
-        let mut trans_buf = if let Some(trans) =
-            cue.translation.as_deref().filter(|t| !t.trim().is_empty())
-        {
-            let trans_size = 60.0_f32 * self.scale;
-            let trans_lh = trans_size * 1.25;
-            let trans_attrs = Attrs::new()
-                .family(self.lyric_family)
-                .weight(Weight::MEDIUM)
-                .color(Color::rgba(0, 255, 128, 255));
-            let mut buf = Buffer::new(&mut self.font_system, Metrics::new(trans_size, trans_lh));
-            buf.set_size(Some(text_width), Some(height as f32 * 0.45));
-            buf.set_wrap(Wrap::WordOrGlyph);
-            buf.set_rich_text(
-                [(trans, trans_attrs.clone())],
-                &trans_attrs,
-                Shaping::Advanced,
-                Some(Align::Center),
-            );
-            buf.shape_until_scroll(&mut self.font_system, false);
-            Some((buf, trans_lh))
-        } else {
-            None
+            let m_lines = mbuf.layout_runs().count().max(1) as f32;
+            let m_h = m_lines * main_line_height;
+
+            let gap = 20.0_f32 * fit;
+            let tbuf = trans_text.map(|trans| {
+                let trans_size = base_trans_size * fit;
+                let trans_lh = trans_size * 1.25;
+                let trans_attrs = Attrs::new()
+                    .family(self.lyric_family)
+                    .weight(Weight::MEDIUM)
+                    .color(Color::rgba(0, 255, 128, 255));
+                let mut buf =
+                    Buffer::new(&mut self.font_system, Metrics::new(trans_size, trans_lh));
+                buf.set_size(Some(text_width), None);
+                buf.set_wrap(Wrap::WordOrGlyph);
+                buf.set_rich_text(
+                    [(trans, trans_attrs.clone())],
+                    &trans_attrs,
+                    Shaping::Advanced,
+                    Some(Align::Center),
+                );
+                buf.shape_until_scroll(&mut self.font_system, false);
+                (buf, trans_lh)
+            });
+
+            let t_h = tbuf.as_ref().map_or(0.0, |(buf, lh)| {
+                buf.layout_runs().count().max(1) as f32 * lh + gap
+            });
+            (mbuf, m_h, tbuf, gap, m_h + t_h)
         };
 
-        let trans_block_h = trans_buf.as_ref().map_or(0.0, |(buf, lh)| {
-            buf.layout_runs().count().max(1) as f32 * lh + 20.0
-        });
-        let total_h = main_block_h + trans_block_h;
-        let top_y = (((height as f32) - total_h) * 0.5).max(16.0);
+        // Fast path: 1–2 line cues fit at 1.0× with zero extra shaping passes.
+        let mut best = shape_at(1.0);
+        if best.4 > max_content_h {
+            let floor_layout = shape_at(min_fit);
+            if floor_layout.4 > max_content_h {
+                best = floor_layout;
+            } else {
+                best = floor_layout;
+                let mut lo = min_fit;
+                let mut hi = 1.0_f32;
+                for _ in 0..5 {
+                    let mid = f32::midpoint(lo, hi);
+                    let candidate = shape_at(mid);
+                    if candidate.4 <= max_content_h {
+                        best = candidate;
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+            }
+        }
+        let (mut main_buf, main_block_h, mut trans_buf, trans_gap, total_h) = best;
+
+        let top_y = (((height as f32) - total_h) * 0.5).max(20.0);
 
         let default_color = Color::rgba(0, 255, role_u8, 255);
         blit_buffer(
@@ -296,7 +331,7 @@ impl VfxLyricRasterizer {
         );
 
         if let Some((buf, _)) = trans_buf.as_mut() {
-            let trans_y = (top_y + main_block_h + 20.0) as i32;
+            let trans_y = (top_y + main_block_h + trans_gap) as i32;
             blit_buffer(
                 buf,
                 &mut self.font_system,
@@ -554,13 +589,16 @@ enum RasterDone {
 }
 
 /// Latest-wins prioritized mailbox shared with the background raster worker.
-/// Holds at most 3 pending cues in priority order (`current` → `next` → `prev`)
-/// plus at most 1 pending track metadata snapshot so rapid scrubbing or track
-/// skipping never builds an obsolete FIFO backlog.
+/// Holds pending cues in strict priority order (`current` → `next` → `prev` →
+/// `lookahead`) plus at most 1 pending track metadata snapshot so rapid
+/// scrubbing or track skipping never builds an obsolete FIFO backlog or
+/// suffers priority inversion.
 #[derive(Default)]
 struct RasterMailbox {
     /// Pending cues ordered from highest to lowest priority.
     pending: Vec<VfxLyricCue>,
+    /// Key of the lyric cue currently being rasterized on the worker thread.
+    working: Option<u64>,
     /// Latest requested track metadata snapshot (latest-wins).
     pending_track: Option<VfxTrackMeta>,
     shutdown: bool,
@@ -578,6 +616,10 @@ pub struct AsyncLyricRasterizer {
     rx: Receiver<RasterDone>,
     in_flight: HashSet<u64>,
     ready: HashMap<u64, RasterizedLyric>,
+    /// Keys belonging to currently visible `{prev, current, next}` GPU slots
+    /// that still need a follow-up frame once rasterization finishes. Pure
+    /// lookahead keys stay warm in `ready` without keeping paused UI awake.
+    urgent_keys: HashSet<u64>,
     track_in_flight: Option<u64>,
     track_ready: Option<(u64, RasterizedTrackInfo)>,
     worker: Option<JoinHandle<()>>,
@@ -596,7 +638,8 @@ impl AsyncLyricRasterizer {
         Self::with_fonts(wavora_fonts::Resolved::default())
     }
 
-    pub(super) fn with_fonts(fonts: wavora_fonts::Resolved) -> Self {
+    #[must_use]
+    pub fn with_fonts(fonts: wavora_fonts::Resolved) -> Self {
         let mailbox = Arc::new((Mutex::new(RasterMailbox::default()), Condvar::new()));
         let worker_mailbox = Arc::clone(&mailbox);
         let (done_tx, done_rx) = mpsc::channel::<RasterDone>();
@@ -626,26 +669,35 @@ impl AsyncLyricRasterizer {
                             break;
                         }
                         if !guard.pending.is_empty() {
-                            Job::Lyric(guard.pending.remove(0))
+                            let cue = guard.pending.remove(0);
+                            guard.working = Some(cue.key);
+                            Job::Lyric(cue)
                         } else if let Some(track) = guard.pending_track.take() {
                             Job::Track(track)
                         } else {
                             continue;
                         }
                     };
-                    let msg = match job {
+                    let (msg, was_lyric) = match job {
                         Job::Lyric(cue) => {
                             let key = cue.key;
                             let raster = rasterizer.rasterize(&cue);
-                            RasterDone::Lyric(key, raster)
+                            (RasterDone::Lyric(key, raster), true)
                         }
                         Job::Track(meta) => {
                             let key = meta.key;
                             let raster = rasterizer.rasterize_track_info(&meta);
-                            RasterDone::TrackInfo(key, raster)
+                            (RasterDone::TrackInfo(key, raster), false)
                         }
                     };
-                    if done_tx.send(msg).is_err() {
+                    let sent = done_tx.send(msg).is_ok();
+                    if was_lyric {
+                        let mut guard = lock
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        guard.working = None;
+                    }
+                    if !sent {
                         break;
                     }
                 }
@@ -656,6 +708,7 @@ impl AsyncLyricRasterizer {
             rx: done_rx,
             in_flight: HashSet::new(),
             ready: HashMap::new(),
+            urgent_keys: HashSet::new(),
             track_in_flight: None,
             track_ready: None,
             worker,
@@ -728,15 +781,29 @@ impl AsyncLyricRasterizer {
     /// rapid scrubbing and keeping staging memory strictly bounded to
     /// `active_keys`.
     pub fn sync_requests(&mut self, prioritized_missing: &[&VfxLyricCue], active_keys: &[u64]) {
+        self.sync_window(prioritized_missing, &[], active_keys);
+    }
+
+    /// Synchronizes both urgent visible slot misses (`current → next → prev`)
+    /// and non-urgent upcoming lookahead cues (`next + 1`, `next + 2`, ...)
+    /// against `active_keys` (ADR-0027 `INV-SYNC-08`).
+    ///
+    /// Rebuilds the pending queue in strict priority order on every call so a
+    /// previously queued lookahead cue promoted into `current` immediately
+    /// moves to the head of the queue (zero priority inversion). Lookahead
+    /// cues remain cached in `ready` without keeping paused-mode frames awake.
+    pub fn sync_window(
+        &mut self,
+        visible_missing: &[&VfxLyricCue],
+        lookahead: &[&VfxLyricCue],
+        active_keys: &[u64],
+    ) {
         self.poll_ready();
         self.ready.retain(|k, _| active_keys.contains(k));
-        self.in_flight.retain(|k| active_keys.contains(k));
-
-        let mut next_pending = Vec::with_capacity(prioritized_missing.len());
-        for &cue in prioritized_missing {
-            if !self.ready.contains_key(&cue.key) && !self.in_flight.contains(&cue.key) {
-                next_pending.push(cue.clone());
-                self.in_flight.insert(cue.key);
+        self.urgent_keys.clear();
+        for &cue in visible_missing {
+            if !self.ready.contains_key(&cue.key) {
+                self.urgent_keys.insert(cue.key);
             }
         }
 
@@ -744,19 +811,30 @@ impl AsyncLyricRasterizer {
         let mut guard = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Any previously queued-but-not-yet-started keys outside `active_keys`
-        // are discarded immediately; keep any still-active queued cues behind
-        // higher-priority newly missing ones without duplicates.
-        let mut merged = next_pending;
-        for old in guard.pending.drain(..) {
-            if active_keys.contains(&old.key)
-                && !self.ready.contains_key(&old.key)
-                && !merged.iter().any(|c| c.key == old.key)
+        let working = guard.working;
+
+        let mut next_pending = Vec::with_capacity(visible_missing.len() + lookahead.len());
+        for &cue in visible_missing.iter().chain(lookahead.iter()) {
+            if !self.ready.contains_key(&cue.key)
+                && working != Some(cue.key)
+                && !next_pending.iter().any(|c: &VfxLyricCue| c.key == cue.key)
             {
-                merged.push(old);
+                next_pending.push(cue.clone());
             }
         }
-        guard.pending = merged;
+
+        self.in_flight.clear();
+        if let Some(w) = working
+            && active_keys.contains(&w)
+            && !self.ready.contains_key(&w)
+        {
+            self.in_flight.insert(w);
+        }
+        for cue in &next_pending {
+            self.in_flight.insert(cue.key);
+        }
+
+        guard.pending = next_pending;
         if !guard.pending.is_empty() {
             cvar.notify_one();
         }
@@ -764,6 +842,7 @@ impl AsyncLyricRasterizer {
 
     /// Enqueues a single `cue` for background rasterization (convenience helper).
     pub fn request(&mut self, cue: &VfxLyricCue) {
+        self.urgent_keys.insert(cue.key);
         if self.ready.contains_key(&cue.key) || self.in_flight.contains(&cue.key) {
             return;
         }
@@ -781,30 +860,48 @@ impl AsyncLyricRasterizer {
     /// Takes a completed raster for `key`, if available.
     #[must_use]
     pub fn take_ready(&mut self, key: u64) -> Option<RasterizedLyric> {
-        self.ready.remove(&key)
+        let out = self.ready.remove(&key);
+        if out.is_some() {
+            self.urgent_keys.remove(&key);
+        }
+        out
     }
 
-    /// Whether any requested cue or track metadata is still rasterizing or
-    /// staged for upload, signaling the host to schedule another frame (even
-    /// while paused).
+    /// Whether any requested visible cue or track metadata is still
+    /// rasterizing or staged for immediate GPU upload, signaling the host to
+    /// schedule another frame (even while paused).
     #[must_use]
     pub fn has_pending(&self) -> bool {
         self.has_pending_lyrics() || self.has_pending_track_info()
     }
 
-    pub(super) fn has_pending_lyrics(&self) -> bool {
-        !self.in_flight.is_empty() || !self.ready.is_empty()
+    /// Whether any currently visible `{prev, current, next}` slot is still
+    /// awaiting off-thread rasterization or upload.
+    #[must_use]
+    pub fn has_pending_lyrics(&self) -> bool {
+        self.urgent_keys
+            .iter()
+            .any(|k| self.in_flight.contains(k) || self.ready.contains_key(k))
     }
 
-    pub(super) fn has_pending_track_info(&self) -> bool {
+    /// Whether any lyric raster (visible or lookahead) is in flight or staged
+    /// in memory.
+    #[must_use]
+    pub fn has_staged_lyrics(&self) -> bool {
+        !self.in_flight.is_empty() || !self.ready.is_empty() || !self.urgent_keys.is_empty()
+    }
+
+    #[must_use]
+    pub fn has_pending_track_info(&self) -> bool {
         self.track_in_flight.is_some() || self.track_ready.is_some()
     }
 
-    /// Drops staged rasters outside the active `{prev, curr, next}` window so
-    /// CPU staging memory remains strictly bounded.
+    /// Drops staged rasters outside `keep` so CPU staging memory remains
+    /// strictly bounded.
     pub fn retain_keys(&mut self, keep: &[u64]) {
         self.ready.retain(|k, _| keep.contains(k));
         self.in_flight.retain(|k| keep.contains(k));
+        self.urgent_keys.retain(|k| keep.contains(k));
     }
 
     /// Clears all pending lyric requests and staged lyric rasters.
@@ -812,6 +909,7 @@ impl AsyncLyricRasterizer {
         self.poll_ready();
         self.ready.clear();
         self.in_flight.clear();
+        self.urgent_keys.clear();
         let (lock, _) = &*self.mailbox;
         let mut guard = lock
             .lock()
@@ -958,5 +1056,95 @@ mod typography_tests {
             lit_pixels > 500,
             "expected Han glyphs rasterized from offline bundled sans, got {lit_pixels} lit px"
         );
+    }
+
+    #[test]
+    fn dense_multiline_cue_auto_fits_without_bottom_edge_clipping() {
+        let fonts = wavora_fonts::Resolved {
+            lyrics_percent: 130,
+            ..Default::default()
+        };
+        let mut raster = VfxLyricRasterizer::with_fonts(&fonts);
+        let cue = VfxLyricCue {
+            key: 3,
+            text: "松木恒秀（E.ギター）、岡沢章（ベース）、坂本龍一（キーボード）、村上\"PONTA\"秀一（ドラムス）、吉田美奈子（コーラス）".into(),
+            translation: Some(
+                "Matsuki Tsunehide (E. Guitar), Okazawa Akira (Bass), Sakamoto Ryuichi (Keyboards), Murakami Shuichi (Drums), Yoshida Minako (Chorus)".into(),
+            ),
+            segments: Vec::new(),
+            role: 0.0,
+        };
+        let out = raster.rasterize(&cue);
+        let row_stride = (out.width * 4) as usize;
+        // Translation glyphs (encoded with B ≈ 128) must appear cleanly and the
+        // very bottom 8 pixel rows must remain clear (no bottom-edge clipping),
+        // even at 130% user typography scale.
+        let has_translation_pixels = out
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|px| px[3] > 32 && px[2] > 16);
+        assert!(
+            has_translation_pixels,
+            "translation line must not be clipped off the bottom of 2048x512 atlas"
+        );
+        let bottom_band = &out.rgba[(out.height as usize - 8) * row_stride..];
+        let bottom_lit = bottom_band
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 8)
+            .count();
+        assert_eq!(
+            bottom_lit, 0,
+            "auto-fit must preserve clean bottom margin inside 2048x512 atlas"
+        );
+    }
+
+    #[test]
+    fn sync_window_promotes_queued_lookahead_cue_to_head_without_priority_inversion() {
+        let make_cue = |key: u64| VfxLyricCue {
+            key,
+            text: format!("Cue {key}"),
+            translation: None,
+            segments: Vec::new(),
+            role: 0.0,
+        };
+        let (done_tx, done_rx) = mpsc::channel::<RasterDone>();
+        drop(done_tx);
+        let mailbox = Arc::new((Mutex::new(RasterMailbox::default()), Condvar::new()));
+        let mut raster = AsyncLyricRasterizer {
+            mailbox: Arc::clone(&mailbox),
+            rx: done_rx,
+            in_flight: HashSet::new(),
+            ready: HashMap::new(),
+            urgent_keys: HashSet::new(),
+            track_in_flight: None,
+            track_ready: None,
+            worker: None,
+        };
+        let c1 = make_cue(1);
+        let c2 = make_cue(2);
+        let c3 = make_cue(3);
+        let c4 = make_cue(4);
+
+        // Initially queue c1 and c2 as low-priority lookahead.
+        raster.sync_window(&[], &[&c1, &c2], &[1, 2]);
+        {
+            let guard = mailbox.0.lock().unwrap();
+            let keys: Vec<u64> = guard.pending.iter().map(|c| c.key).collect();
+            assert_eq!(keys, vec![1, 2]);
+        }
+
+        // Rapid jump: c2 is now `current` (urgent), c3 is `next`, c4 is lookahead.
+        // c2 must jump directly to index 0 ahead of c3 and c4!
+        raster.sync_window(&[&c2, &c3], &[&c4], &[2, 3, 4]);
+        {
+            let guard = mailbox.0.lock().unwrap();
+            let keys: Vec<u64> = guard.pending.iter().map(|c| c.key).collect();
+            assert_eq!(keys, vec![2, 3, 4]);
+        }
+        assert!(raster.has_pending_lyrics());
     }
 }

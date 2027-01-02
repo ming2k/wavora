@@ -5,7 +5,7 @@
 - **Scope**: `domain/wavora-domain`, `media/wavora-media`, `app/wavora-app`, `visuals/wavora-visuals`, `ui/wavora-ui`
 - **Extends**: ADR-0010, ADR-0011
 
-Amended by: [ADR-0017](0017-playback-pipeline.md) for buffering and timing.
+Amended by: [ADR-0017](0017-playback-pipeline.md) for buffering and timing, and [ADR-0027](0027-monotonic-audible-clock-and-adaptive-vfx-lyrics.md) for non-ratcheting monotonic clock gating, multi-cue lookahead, and GPU lyric texture recycling.
 The worker now measures the 32 ms position interval with a monotonic clock.
 The two-tick cadence below describes the original implementation.
 

@@ -14,20 +14,17 @@ mod library;
 mod lyrics;
 mod scan;
 mod stretcher;
-mod uri;
 mod watcher;
-#[cfg(windows)]
-mod windows_runtime;
-#[cfg(windows)]
-pub use windows_runtime::check_windows_runtime;
 
 pub use artwork::{
     ARTWORK_CACHE_VERSION, ArtworkData, ArtworkDiskCache, THUMBNAIL_MAX_EDGE, artwork_hash,
     decode_square_artwork, load_artwork, read_artwork_bytes,
 };
 pub use audio::{
-    AudioController, AudioError, AudioEvent, OutputLatencySnapshot, OutputTransportProfile,
-    PlaybackDiagnostics,
+    AudioController, AudioError, AudioEvent, AudioLatencyWakeup, AudioOutputDriver,
+    DefaultAudioOutputDriver, MAX_REPORTED_SINK_LATENCY_NS, OutputLatencyMonitor,
+    OutputLatencySnapshot, OutputTransportProfile, PSYCHOACOUSTIC_SWEET_SPOT_NS,
+    PlaybackDiagnostics, SharedOutputLatency,
 };
 pub use decoder::StreamFormat;
 pub use dsp::DspChain;
@@ -38,12 +35,12 @@ pub use library::{
     mime_types_for_extension,
 };
 pub use lyrics::{
-    LYRIC_SIDECAR_EXTENSIONS, LoadedLyrics, LyricsFormat, LyricsOrigin, load_lyrics,
-    lyric_sidecar_paths,
+    LYRIC_SIDECAR_EXTENSIONS, LoadedLyrics, LyricsCandidateError, LyricsFailureKind, LyricsFormat,
+    LyricsLoadError, LyricsOrigin, load_lyrics, lyric_sidecar_paths,
 };
 pub use scan::{ScanRoot, ScanScope};
 pub use stretcher::{MAX_SPEED, MIN_SPEED, TimeStretcher};
-pub use uri::{file_uri_to_path, path_to_file_uri};
 pub use wavora_audio_analysis::{
     ANALYZER_BANDS, ANALYZER_FREQUENCIES, AudioFeatures, SPECTRUM_BANDS,
 };
+pub use wavora_os::uri::{file_uri_to_path, path_to_file_uri};

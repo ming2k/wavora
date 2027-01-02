@@ -5,8 +5,8 @@ use crate::vfx::conditioning::condition_spectrum_for_vfx;
 use crate::vfx::manifest::MAX_VFX_PARAMS;
 use wavora_audio_analysis::{AudioFeatures, SPECTRUM_BANDS};
 
-/// Number of `vec4<f32>` rows packed into the uniform texture (`15 * 4 = 60` floats).
-pub const VFX_UNIFORM_VEC4_COUNT: usize = 15;
+/// Number of `vec4<f32>` rows packed into the uniform texture (`16 * 4 = 64` floats).
+pub const VFX_UNIFORM_VEC4_COUNT: usize = 16;
 
 /// Push-constant `flags` bit indicating `backdrop_handle` holds a valid prior pass.
 pub const VFX_FLAG_HAS_BACKDROP: u32 = 1 << 0;
@@ -33,12 +33,13 @@ pub const VFX_UNIFORM_TEX_WIDTH: u32 = (VFX_UNIFORM_VEC4_COUNT * 4) as u32;
 pub const VFX_AUDIO_TEX_WIDTH: u32 = SPECTRUM_BANDS as u32;
 pub const VFX_AUDIO_TEX_HEIGHT: u32 = 2;
 
-/// Complete Host↔Shader uniform payload (ADR-0010 §4).
+/// Complete Host↔Shader uniform payload (ADR-0010 §4, extended by ADR-0027).
 ///
-/// Stored as 15 `vec4<f32>` slots and uploaded losslessly as exact IEEE-754
-/// `f32` bits in a `60 x 1` `RGBA8_UNORM` texture so both `.wgsl` and `.spv`
+/// Stored as 16 `vec4<f32>` slots and uploaded losslessly as exact IEEE-754
+/// `f32` bits in a `64 x 1` `RGBA8_UNORM` texture so both `.wgsl` and `.spv`
 /// shaders read full-precision floats through Optics's existing bindless
-/// sampled-image heap without extra descriptor sets.
+/// sampled-image heap without extra descriptor sets. Rows `0..14` stay
+/// bit-identical to ABI v1.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VfxUniforms {
@@ -72,6 +73,9 @@ pub struct VfxUniforms {
     pub i_pointer: [f32; 4],
     /// Interactive click state: `(click_norm_x, click_norm_y, click_count, click_age_sec)`.
     pub i_pointer_click: [f32; 4],
+    /// Active slot durations and speed:
+    /// `(prev_duration_sec, current_duration_sec, next_duration_sec, playback_speed)`.
+    pub i_lyric_durations: [f32; 4],
 }
 
 impl Default for VfxUniforms {
@@ -92,13 +96,14 @@ impl Default for VfxUniforms {
             i_params1: [0.0; 4],
             i_pointer: [0.5, 0.5, 0.0, 0.0],
             i_pointer_click: [0.5, 0.5, 0.0, VFX_CLICK_INITIAL_AGE_SEC],
+            i_lyric_durations: [0.0, 0.0, 0.0, 1.0],
         }
     }
 }
 
 impl VfxUniforms {
-    /// Packs all 60 `f32` uniform values as exact little-endian bytes for upload
-    /// into the `60 x 1` `RGBA8_UNORM` uniform texture.
+    /// Packs all 64 `f32` uniform values as exact little-endian bytes for upload
+    /// into the `64 x 1` `RGBA8_UNORM` uniform texture.
     #[must_use]
     pub fn to_rgba8_bytes(&self) -> [u8; VFX_UNIFORM_VEC4_COUNT * 16] {
         let rows: [[f32; 4]; VFX_UNIFORM_VEC4_COUNT] = [
@@ -117,6 +122,7 @@ impl VfxUniforms {
             self.i_params1,
             self.i_pointer,
             self.i_pointer_click,
+            self.i_lyric_durations,
         ];
         let mut out = [0_u8; VFX_UNIFORM_VEC4_COUNT * 16];
         let mut cursor = 0;
@@ -190,7 +196,7 @@ pub struct VfxPushConstants {
 }
 
 impl VfxPushConstants {
-    pub(super) const BYTE_SIZE: u32 = 76;
+    pub const BYTE_SIZE: u32 = 76;
 }
 
 const _: () =
@@ -345,19 +351,47 @@ pub struct VfxLyricCue {
 }
 
 /// Complete lyric state passed from the host to the VFX stage each frame.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VfxLyricFrame {
     pub prev: Option<std::sync::Arc<VfxLyricCue>>,
     pub current: Option<std::sync::Arc<VfxLyricCue>>,
     pub next: Option<std::sync::Arc<VfxLyricCue>>,
+    /// Additional upcoming cues strictly after `next` prefetched off-thread so
+    /// rapid cue bursts never stall on CPU shaping (ADR-0027 `INV-SYNC-08`).
+    pub lookahead: Vec<std::sync::Arc<VfxLyricCue>>,
     /// Active cue normalized progress (`0.0..=1.0`).
     pub current_progress: f32,
     /// Seconds elapsed since the active cue started.
     pub current_age_sec: f32,
-    /// Seconds elapsed since `prev` cue ended (drives particle dispersion).
+    /// Seconds elapsed since `prev` cue deactivated (drives particle dispersion).
     pub prev_age_sec: f32,
     /// Seconds until `next` cue starts.
     pub next_eta_sec: f32,
+    /// Active slot duration (seconds) of `prev`, `current`, and `next`.
+    pub prev_duration_sec: f32,
+    pub current_duration_sec: f32,
+    pub next_duration_sec: f32,
+    /// Live playback speed multiplier (`0.5..=2.0`) for wall-clock adaptation.
+    pub playback_speed: f32,
+}
+
+impl Default for VfxLyricFrame {
+    fn default() -> Self {
+        Self {
+            prev: None,
+            current: None,
+            next: None,
+            lookahead: Vec::new(),
+            current_progress: 0.0,
+            current_age_sec: 0.0,
+            prev_age_sec: 0.0,
+            next_eta_sec: 0.0,
+            prev_duration_sec: 0.0,
+            current_duration_sec: 0.0,
+            next_duration_sec: 0.0,
+            playback_speed: 1.0,
+        }
+    }
 }
 
 /// Host-supplied per-frame pointer sample relative to the active VFX viewport.

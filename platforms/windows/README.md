@@ -80,8 +80,8 @@ are unsigned by default.
 
 ## Graphics requirements
 
-Portico 0.0.8 provides native hit testing for Wavora's title bar.
-Optics 0.0.143 provides Direct3D 12 rendering and the storage kernel
+Portico 0.0.9 provides native hit testing for Wavora's title bar.
+Optics 0.0.144 provides Direct3D 12 rendering and the storage kernel
 required by Chroma Wave. The Windows build compiles the built-in effect
 to DXIL and embeds it in the player. Each update reads back a 512 × 288
 image. External packs require the Linux Vulkan backend.

@@ -380,7 +380,6 @@ pub(super) fn parameter(
                             neutral: Some(spec.neutral),
                             active_value: dirty,
                             enabled: effects.enabled,
-                            backdrop: p.surface_card,
                         },
                     );
                     if changed {
@@ -617,7 +616,6 @@ fn console_deck(
                                         dirty,
                                         enabled,
                                         FADER_HEIGHT,
-                                        strip_bg,
                                     );
                                     next_emphasis[band] = fader_emph;
                                     if fader_changed {
@@ -703,7 +701,8 @@ fn response_analyzer_row(frame: &mut Frame, chart: Chart, live: Live, row: usize
 
 /// Vertical bipolar mixing console fader:
 /// - Delegates pointer drag, click-to-jump, keyboard arrows, and accessibility
-///   to `frame.slider_with` (Optics sliders never intercept scroll wheel events).
+///   to `frame.slider_response` with `custom_paint: true` (Portico sliders
+///   never intercept scroll wheel events).
 /// - Paints a tonal slot, flanking dB tick marks, center-out bipolar
 ///   accent glow, and a rounded-rectangular fader cap with etched center line.
 fn console_vertical_fader(
@@ -716,7 +715,6 @@ fn console_vertical_fader(
     dirty: bool,
     enabled: bool,
     height: f32,
-    backdrop: Color,
 ) -> (bool, f32) {
     let p = palette();
     let box_w = 28.0_f32;
@@ -738,10 +736,10 @@ fn console_vertical_fader(
         .height(height)
         .show(|frame| {
             frame.stack().width(box_w).height(height).show(|frame| {
-                // Layer 0: Native Optics vertical slider (continuous drag so we
-                // can apply a smooth magnetic 0 dB center detent without jitter).
+                // Layer 0: Native Portico vertical slider interaction (custom
+                // painted so no default track/knob chrome is emitted beneath).
                 frame.size_next(box_w, height);
-                let raw_changed = frame.slider_with(
+                let resp = frame.slider_response(
                     slider_label,
                     value,
                     min,
@@ -749,12 +747,11 @@ fn console_vertical_fader(
                     &SliderOpts {
                         step: 0.0,
                         vertical: true,
+                        knob_size: cap_h,
+                        custom_paint: true,
                     },
                 );
-                let resp = frame.response();
-                if resp.focused {
-                    kit::SLIDER_FOCUSED.set(true);
-                }
+                let raw_changed = resp.changed;
                 emphasis =
                     resp.hover_t
                         .max(resp.active_t)
@@ -788,15 +785,7 @@ fn console_vertical_fader(
                 let is_neutral = value.abs() < step.max(0.01) * 0.1;
                 let at_detent = is_neutral && emphasis > 0.15;
 
-                // Layer 1: Opaque backdrop masking the default white slider skin.
-                frame
-                    .column()
-                    .width(box_w)
-                    .height(height)
-                    .bg(backdrop)
-                    .show(|_| {});
-
-                // Layer 2: Flanking dB scale tick marks (+12, +6, 0 datum, -6, -12).
+                // Layer 1: Flanking dB scale tick marks (+12, +6, 0 datum, -6, -12).
                 let tick_positions = [
                     (half_cap, false),
                     (half_cap + travel * 0.25, false),
@@ -1020,7 +1009,6 @@ fn format_gain_db(gain_db: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui_widgets::Appearance;
     use std::time::Duration;
 
     #[test]
@@ -1093,7 +1081,6 @@ mod tests {
         use portico_app::ui::{Input, MouseButton, Ui};
 
         let mut ui = Ui::headless().expect("create headless ui");
-        let p = Palette::new(Appearance::Dark, [90, 210, 190]);
         let mut vert_val = 0.0_f32;
         let mut horiz_val = 0.0_f32;
 
@@ -1110,7 +1097,6 @@ mod tests {
                         false,
                         true,
                         120.0,
-                        p.surface_sunken,
                     );
                     kit::slider(
                         frame,
@@ -1124,7 +1110,6 @@ mod tests {
                             neutral: Some(0.0),
                             active_value: false,
                             enabled: true,
-                            backdrop: p.surface,
                         },
                     );
                 });

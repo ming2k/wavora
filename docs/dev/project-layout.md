@@ -8,8 +8,8 @@ is the minimal binary launcher.
 
 ```text
 src/
-  main.rs                 binary entry point (-h/-V, delegates to cli or wavora_ui::run)
-  windows.rs              bundled GStreamer plugin and scanner discovery on Windows
+  main.rs                 binary entry point (bootstrap, probes, -h/-V, delegates to cli or wavora_ui::run)
+  platform.rs             single target-gated composition root instantiating Box<dyn PlatformHost>
   cli.rs                  headless `library` and `playlist` CLI dispatcher
   lib.rs                  re-exports for workspace integration tests
 crates/
@@ -19,11 +19,13 @@ crates/
   wavora-fonts            bundled assets, managed font catalog and semantic typography roles
   wavora-i18n             locale resolution and English / Simplified Chinese copy tables
   wavora-library          SQLite WAL catalog, epoch reconciliation, playlists, favorites, history, artwork_hash references
-  wavora-media            file URIs, Symphonia/libopus decode, queue preroll, multi-mode stretcher (Music/Speech/Tape), real-time DSP (dsp.rs), GStreamer output, PipeWire/BlueZ5 latency tracking, scanner, notify watcher, Chromaprint, thumbnails, sidecar and embedded lyric selection
-  wavora-platform         desktop media sessions (Linux MPRIS and Windows SMTC), OS directory opening
+  wavora-media            Symphonia/libopus decode, queue preroll, multi-mode stretcher (Music/Speech/Tape), real-time DSP (dsp.rs), GStreamer output + AudioOutputDriver DIP port, scanner, notify watcher, Chromaprint, thumbnails, sidecar and embedded lyric selection
+  wavora-os               stateless OS leaf primitives (sys/{unix,linux,windows,fallback}: private fs, dir fsync, file identity, file:// URIs, background thread demotion)
+  wavora-platform         pure PlatformHost, MediaSession, SingleInstance, and capability contracts + NoopHost (0 OS dependencies)
   wavora-ui               Portico host loop (runner), artwork worker and GPU texture caches, page views & product widgets (ui/, ui/kit.rs), theme & design tokens (ui_widgets/)
-  wavora-visuals          unified GPU VFX pack runtime (vfx/), built-in Chroma Wave shader, optics-gfx renderer
+  wavora-visuals          OS-agnostic VFX pack orchestrator (VfxManager), shader validation/compilation, lyric rasterizer, and VfxGpuBackend DIP port
 tests/
+  lyrics_curtain_gpu.rs   composition-root GPU curtain readback test via PlatformHost
   optics_pin.rs           enforces SDK pin and 11-package Cargo.lock parity (ADR-0005)
   playlist_cli.rs         end-to-end tests for headless library and playlist CLI commands
 assets/
@@ -31,17 +33,19 @@ assets/
   fonts/                  bundled UI/display font assets (`noto-sans-sc`, `cormorant-garamond`)
   icons/                  outline and solid SVG icons (+ tools/icons/generate.py)
   screenshots/            shared screenshots referenced by Linux AppStream metadata
+  shaders/                shared WGSL shader source (`builtin_chroma_wave.wgsl`)
 examples/
   lyrics/                 CC0 audio and W3C TTML sidecar examples
 platforms/
-  linux/                  launcher, AppStream metadata and raster application icons
-  windows/                Win32 resources, Inno Setup, native build, packaging and validation
+  linux/                  wavora-platform-linux crate (MPRIS, PipeWire audio, Vulkan VFX), launcher, AppStream metadata and raster icons
+  windows/                wavora-platform-windows crate (bootstrap, SMTC, activation, WASAPI audio, DXIL VFX), Win32 resources, Inno Setup, native build, packaging and validation
 scripts/
   assemble-release.sh     verifies the Linux and Windows packages and creates SHA256SUMS
   build-release.py        prepares the pinned SDKs and builds the Linux player
   install.sh              installs the Linux executable and sidecar assets
   check-nfr-sync.sh       two-way guard between code constants and docs/reference/nonfunctional.md
   check-packaging-sync.sh guard between SUPPORTED_AUDIO_MIME_TYPES and .desktop MimeType=
+  check-platform-isolation.sh enforces ADR-0025 `[INV-PLAT-01]` & `[INV-PLAT-02]` boundaries
   package-release.sh      checks native dependencies and stages the verified Linux binary
 ```
 
@@ -65,9 +69,13 @@ scripts/
   backend dependencies.
 - **Headless boundary**: `wavora-app` owns all application state machines and
   never depends on `portico-app`, `portico-ui`, or `portico-window`.
-- **Desktop integration** lives in `wavora-platform`. Packaging and test
-  assets live under [platforms/](../../platforms/README.md). VM orchestration
-  stays outside the player repository.
+- **Platform isolation ([ADR-0025](../adr/0025-platform-isolation-and-dip-boundaries.md))**:
+  Stateless OS syscall wrappers live in `wavora-os/src/sys/`; platform
+  contracts live in `wavora-platform`; concrete OS implementations live
+  alongside their packaging under [platforms/](../../platforms/README.md)
+  (`platforms/<os>/crates/wavora-platform-<os>`) and are wired exclusively in
+  `src/platform.rs` and root `Cargo.toml`. VM orchestration stays outside the
+  player repository.
 - **Presentation boundary**: `wavora-ui` composes `portico-ui` widgets and
   translates UI interactions into `wavora-app` actions. Reusable widget
   mechanics stay in Portico; product styling and tokens live in

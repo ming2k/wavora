@@ -4,6 +4,7 @@
 - **Date**: 2026-12-22
 - **Scope**: `visuals/wavora-visuals`, `ui/wavora-ui`, external `wavora-vfx`
 - **Extends**: ADR-0010, ADR-0011, ADR-0013
+- **Extended by**: [ADR-0027](0027-monotonic-audible-clock-and-adaptive-vfx-lyrics.md) for `i_lyric_durations()` ABI row 15 and vertical auto-fit shaping inside `2048×512`.
 
 ## Context
 

@@ -1308,8 +1308,8 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "optics-build"
-version = "0.0.143"
-source = "git+https://github.com/formastack/optics?rev=e54b6cdd6109df9f6e8c737e78c2bdd4557855b0#e54b6cdd6109df9f6e8c737e78c2bdd4557855b0"
+version = "0.0.144"
+source = "git+https://github.com/formastack/optics?rev=52d3d370da15a0368cb413bf76fbc0dbd94568ce#52d3d370da15a0368cb413bf76fbc0dbd94568ce"
 dependencies = [
  "bindgen",
  "pkg-config",
@@ -1317,8 +1317,8 @@ dependencies = [
 
 [[package]]
 name = "optics-gfx"
-version = "0.0.143"
-source = "git+https://github.com/formastack/optics?rev=e54b6cdd6109df9f6e8c737e78c2bdd4557855b0#e54b6cdd6109df9f6e8c737e78c2bdd4557855b0"
+version = "0.0.144"
+source = "git+https://github.com/formastack/optics?rev=52d3d370da15a0368cb413bf76fbc0dbd94568ce#52d3d370da15a0368cb413bf76fbc0dbd94568ce"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -1326,8 +1326,8 @@ dependencies = [
 
 [[package]]
 name = "optics-gfx-sys"
-version = "0.0.143"
-source = "git+https://github.com/formastack/optics?rev=e54b6cdd6109df9f6e8c737e78c2bdd4557855b0#e54b6cdd6109df9f6e8c737e78c2bdd4557855b0"
+version = "0.0.144"
+source = "git+https://github.com/formastack/optics?rev=52d3d370da15a0368cb413bf76fbc0dbd94568ce#52d3d370da15a0368cb413bf76fbc0dbd94568ce"
 dependencies = [
  "optics-build",
 ]
@@ -1420,8 +1420,8 @@ dependencies = [
 
 [[package]]
 name = "portico-app"
-version = "0.0.8"
-source = "git+https://github.com/formastack/portico?tag=v0.0.8#f7b83ffc5196bbd30bd2212ac71ecac7b5bfe998"
+version = "0.0.9"
+source = "git+https://github.com/formastack/portico?tag=v0.0.9#49699a29c976470f3f63bbbcb594c2b2fa1d3e3c"
 dependencies = [
  "optics-build",
  "optics-gfx",
@@ -1433,8 +1433,8 @@ dependencies = [
 
 [[package]]
 name = "portico-app-sys"
-version = "0.0.8"
-source = "git+https://github.com/formastack/portico?tag=v0.0.8#f7b83ffc5196bbd30bd2212ac71ecac7b5bfe998"
+version = "0.0.9"
+source = "git+https://github.com/formastack/portico?tag=v0.0.9#49699a29c976470f3f63bbbcb594c2b2fa1d3e3c"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -1446,8 +1446,8 @@ dependencies = [
 
 [[package]]
 name = "portico-build"
-version = "0.0.8"
-source = "git+https://github.com/formastack/portico?tag=v0.0.8#f7b83ffc5196bbd30bd2212ac71ecac7b5bfe998"
+version = "0.0.9"
+source = "git+https://github.com/formastack/portico?tag=v0.0.9#49699a29c976470f3f63bbbcb594c2b2fa1d3e3c"
 dependencies = [
  "bindgen",
  "pkg-config",
@@ -1455,8 +1455,8 @@ dependencies = [
 
 [[package]]
 name = "portico-render-sys"
-version = "0.0.8"
-source = "git+https://github.com/formastack/portico?tag=v0.0.8#f7b83ffc5196bbd30bd2212ac71ecac7b5bfe998"
+version = "0.0.9"
+source = "git+https://github.com/formastack/portico?tag=v0.0.9#49699a29c976470f3f63bbbcb594c2b2fa1d3e3c"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -1466,8 +1466,8 @@ dependencies = [
 
 [[package]]
 name = "portico-ui"
-version = "0.0.8"
-source = "git+https://github.com/formastack/portico?tag=v0.0.8#f7b83ffc5196bbd30bd2212ac71ecac7b5bfe998"
+version = "0.0.9"
+source = "git+https://github.com/formastack/portico?tag=v0.0.9#49699a29c976470f3f63bbbcb594c2b2fa1d3e3c"
 dependencies = [
  "optics-build",
  "optics-gfx",
@@ -1476,8 +1476,8 @@ dependencies = [
 
 [[package]]
 name = "portico-ui-sys"
-version = "0.0.8"
-source = "git+https://github.com/formastack/portico?tag=v0.0.8#f7b83ffc5196bbd30bd2212ac71ecac7b5bfe998"
+version = "0.0.9"
+source = "git+https://github.com/formastack/portico?tag=v0.0.9#49699a29c976470f3f63bbbcb594c2b2fa1d3e3c"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -1486,8 +1486,8 @@ dependencies = [
 
 [[package]]
 name = "portico-window"
-version = "0.0.8"
-source = "git+https://github.com/formastack/portico?tag=v0.0.8#f7b83ffc5196bbd30bd2212ac71ecac7b5bfe998"
+version = "0.0.9"
+source = "git+https://github.com/formastack/portico?tag=v0.0.9#49699a29c976470f3f63bbbcb594c2b2fa1d3e3c"
 dependencies = [
  "portico-build",
  "portico-window-sys",
@@ -1495,8 +1495,8 @@ dependencies = [
 
 [[package]]
 name = "portico-window-sys"
-version = "0.0.8"
-source = "git+https://github.com/formastack/portico?tag=v0.0.8#f7b83ffc5196bbd30bd2212ac71ecac7b5bfe998"
+version = "0.0.9"
+source = "git+https://github.com/formastack/portico?tag=v0.0.9#49699a29c976470f3f63bbbcb594c2b2fa1d3e3c"
 dependencies = [
  "portico-build",
 ]
@@ -2488,7 +2488,8 @@ dependencies = [
 name = "wavora"
 version = "0.0.37"
 dependencies = [
- "optics-build",
+ "portico-app",
+ "portico-build",
  "serde",
  "serde_json",
  "tempfile",
@@ -2497,7 +2498,11 @@ dependencies = [
  "wavora-domain",
  "wavora-library",
  "wavora-media",
+ "wavora-platform",
+ "wavora-platform-linux",
+ "wavora-platform-windows",
  "wavora-ui",
+ "wavora-visuals",
 ]
 
 [[package]]
@@ -2515,6 +2520,7 @@ dependencies = [
  "wavora-i18n",
  "wavora-library",
  "wavora-media",
+ "wavora-os",
  "wavora-visuals",
 ]
 
@@ -2558,6 +2564,7 @@ dependencies = [
  "uuid",
  "wavora-domain",
  "wavora-media",
+ "wavora-os",
 ]
 
 [[package]]
@@ -2569,13 +2576,11 @@ dependencies = [
  "gstreamer",
  "gstreamer-app",
  "image",
- "libc",
  "lofty",
  "notify",
  "quick-xml",
  "realfft",
  "rusty-chromaprint",
- "serde_json",
  "symphonia",
  "symphonia-adapter-libopus",
  "tempfile",
@@ -2583,27 +2588,71 @@ dependencies = [
  "walkdir",
  "wavora-audio-analysis",
  "wavora-domain",
+ "wavora-os",
+]
+
+[[package]]
+name = "wavora-os"
+version = "0.0.37"
+dependencies = [
+ "libc",
+ "tempfile",
 ]
 
 [[package]]
 name = "wavora-platform"
 version = "0.0.37"
 dependencies = [
+ "serde",
+ "wavora-app",
+ "wavora-domain",
+ "wavora-media",
+ "wavora-visuals",
+]
+
+[[package]]
+name = "wavora-platform-linux"
+version = "0.0.37"
+dependencies = [
  "async-channel",
  "crossbeam-channel",
  "futures-lite",
+ "gstreamer",
  "mpris-server",
- "notify",
- "serde",
+ "optics-build",
+ "optics-gfx",
  "serde_json",
  "tempfile",
  "wavora-app",
+ "wavora-audio-analysis",
  "wavora-domain",
  "wavora-library",
  "wavora-media",
+ "wavora-platform",
+ "wavora-visuals",
+ "zip",
+ "zruntime",
+]
+
+[[package]]
+name = "wavora-platform-windows"
+version = "0.0.37"
+dependencies = [
+ "crossbeam-channel",
+ "gstreamer",
+ "naga",
+ "notify",
+ "optics-build",
+ "optics-gfx",
+ "serde_json",
+ "tempfile",
+ "wavora-app",
+ "wavora-audio-analysis",
+ "wavora-domain",
+ "wavora-media",
+ "wavora-platform",
  "wavora-visuals",
  "windows",
- "zruntime",
 ]
 
 [[package]]
@@ -2612,8 +2661,8 @@ version = "0.0.37"
 dependencies = [
  "crossbeam-channel",
  "image",
- "optics-build",
  "portico-app",
+ "portico-build",
  "roxmltree",
  "svgtypes",
  "tempfile",

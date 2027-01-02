@@ -1,18 +1,24 @@
 //! Windows desktop System Media Transport Controls (SMTC).
 mod native;
 
+use std::ffi::c_void;
 use std::sync::Arc;
 
 use wavora_app::App;
 use wavora_domain::{PlaybackSpeed, PlaybackState, SkipDirection, Track};
+use wavora_platform::{MediaSession, NativeWindowHandle, WakeFn};
 use windows::Media::MediaPlaybackStatus;
+use windows::Win32::Foundation::HWND;
 
-use native::{Command, Native, Wake};
+use native::{Command, Native};
 
-/// The UI loop owns the session. Construction precedes HWND creation, so the
-/// first foreground frame with a selection attaches the native transport.
+/// The UI loop owns the session. Portico assigns the process `AppUserModelID`
+/// via `Config::app_id` and supplies the live `HWND` through `StartHost::native_surface`
+/// (`MediaSession::attach_window`), so SMTC attaches reliably even when Wavora
+/// starts unfocused or minimized.
 pub struct Session {
-    pending: Option<Wake>,
+    window: Option<HWND>,
+    pending: Option<WakeFn>,
     native: Option<Native>,
     last: Option<Snapshot>,
 }
@@ -101,19 +107,27 @@ impl Snapshot {
 }
 
 impl Session {
-    pub fn start(_app: &App, wake: impl Fn() + Send + Sync + 'static) -> Option<Self> {
-        if let Err(err) = native::set_app_id(wavora_domain::APP_ID) {
-            eprintln!("Cannot set Windows app identity: {err}");
-        }
-        Some(Self {
-            pending: Some(Arc::new(wake)),
+    pub(super) fn new(wake: WakeFn) -> Self {
+        Self {
+            window: None,
+            pending: Some(wake),
             native: None,
             last: None,
-        })
+        }
+    }
+}
+
+impl MediaSession for Session {
+    fn attach_window(&mut self, window: NativeWindowHandle) {
+        if let NativeWindowHandle::Win32 { hwnd } = window
+            && hwnd != 0
+        {
+            self.window = Some(HWND(std::ptr::with_exposed_provenance_mut::<c_void>(hwnd)));
+        }
     }
 
     /// Run a bounded batch on the host thread before deciding whether to paint.
-    pub fn dispatch(&self, app: &mut App) -> bool {
+    fn dispatch(&mut self, app: &mut App) -> bool {
         let Some(native) = &self.native else {
             return false;
         };
@@ -143,10 +157,10 @@ impl Session {
         changed
     }
 
-    pub fn publish(&mut self, app: &App) {
+    fn publish(&mut self, app: &App) {
         if self.pending.is_some()
             && app.current_track().is_some()
-            && let Some(window) = native::active_window()
+            && let Some(window) = self.window
             && let Some(wake) = self.pending.take()
         {
             self.native = Native::connect(window, wake)

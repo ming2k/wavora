@@ -25,23 +25,6 @@ pub const MAX_LYRIC_CUES: usize = 20_000;
 pub const MAX_LYRIC_TEXTS_PER_CUE: usize = 16;
 pub const MAX_LYRIC_SEGMENTS_PER_TEXT: usize = 2_000;
 
-/// Creates `path` and any missing parent directories with user-only (`0700`)
-/// permissions on Unix.
-///
-/// # Errors
-///
-/// Returns an I/O error if any directory component cannot be created.
-pub fn create_private_directory(path: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(path)
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(transparent)]
 pub struct TrackId(Uuid);
@@ -1028,10 +1011,16 @@ pub struct LyricWindow {
     pub current_progress: f32,
     /// Elapsed seconds since `current` started (`0.0` when absent).
     pub current_age_sec: f32,
-    /// Seconds elapsed since `prev` ended (`0.0` when absent).
+    /// Seconds elapsed since `prev` deactivated (`0.0` when absent).
     pub prev_age_sec: f32,
     /// Seconds remaining until `next` starts (`0.0` when absent).
     pub next_eta_sec: f32,
+    /// Active slot duration in seconds of `prev` (`0.0` when absent).
+    pub prev_duration_sec: f32,
+    /// Active slot duration in seconds of `current` (`0.0` when absent).
+    pub current_duration_sec: f32,
+    /// Active slot duration in seconds of `next` (`0.0` when absent).
+    pub next_duration_sec: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1059,6 +1048,7 @@ pub struct LyricTiming {
 pub struct LyricIndex {
     timings: Vec<LyricTiming>,
     ends: Vec<(u64, usize)>,
+    deactivated: Vec<(u64, usize)>,
     tracks: Vec<(bool, Vec<usize>)>,
 }
 
@@ -1072,6 +1062,12 @@ impl LyricIndex {
             .map(|(i, t)| (t.end_ms, i))
             .collect();
         ends.sort_unstable();
+        let mut deactivated: Vec<_> = timings
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.active_until_ms, i))
+            .collect();
+        deactivated.sort_unstable();
         let mut by_track = HashMap::<&str, Vec<usize>>::new();
         for (i, cue) in doc.cues.iter().enumerate() {
             by_track.entry(&cue.track_id).or_default().push(i);
@@ -1089,6 +1085,7 @@ impl LyricIndex {
         Self {
             timings,
             ends,
+            deactivated,
             tracks,
         }
     }
@@ -1121,6 +1118,13 @@ impl LyricIndex {
         Some(self.ends[count.checked_sub(1)?])
     }
 
+    // Most recently deactivated cue (`active_until_ms <= pos`) for seamless
+    // single-stage handoff when same-track cues overlap (ADR-0027 INV-SYNC-08).
+    fn last_deactivated(&self, pos: u64) -> Option<(u64, usize)> {
+        let count = self.deactivated.partition_point(|&(until, _)| until <= pos);
+        Some(self.deactivated[count.checked_sub(1)?])
+    }
+
     #[must_use]
     pub fn transitioning(&self, pos: u64, attack: u64, release: u64) -> bool {
         let started = self.timings.partition_point(|span| span.start_ms <= pos);
@@ -1130,6 +1134,19 @@ impl LyricIndex {
                 .is_some_and(|(end, _)| pos - end < release)
     }
 
+    /// Up to `max_extra` upcoming cues strictly after `next` with non-zero
+    /// active spans for multi-cue VFX lookahead rasterization.
+    #[must_use]
+    pub fn lookahead_after(&self, next: Option<usize>, max_extra: usize) -> Vec<usize> {
+        let Some(start) = next.map(|i| i + 1) else {
+            return Vec::new();
+        };
+        (start..self.timings.len())
+            .filter(|&i| self.timings[i].active_until_ms > self.timings[i].start_ms)
+            .take(max_extra)
+            .collect()
+    }
+
     #[must_use]
     #[allow(clippy::cast_precision_loss)]
     pub fn window(&self, pos: u64) -> Option<LyricWindow> {
@@ -1137,16 +1154,21 @@ impl LyricIndex {
             return None;
         }
         let current = self.active(pos).min().map(|(_, i)| i);
-        let prev = self.last_end(pos).map(|(_, i)| i);
+        let prev = self.last_deactivated(pos).map(|(_, i)| i);
         let cutoff = self.timings.partition_point(|span| span.start_ms <= pos);
-        let next = (cutoff < self.timings.len()).then_some(cutoff);
+        let next = (cutoff..self.timings.len())
+            .find(|&i| self.timings[i].active_until_ms > self.timings[i].start_ms);
+        let active_dur_sec = |idx: Option<usize>| -> f32 {
+            idx.map_or(0.0, |i| {
+                let span = self.timings[i];
+                span.active_until_ms.saturating_sub(span.start_ms) as f32 * 0.001
+            })
+        };
         let (current_progress, current_age_sec) = current.map_or((0., 0.), |i| {
             let span = self.timings[i];
             let elapsed = (pos - span.start_ms) as f32;
-            (
-                elapsed / (span.end_ms - span.start_ms) as f32,
-                elapsed * 0.001,
-            )
+            let span_ms = span.end_ms.saturating_sub(span.start_ms).max(1) as f32;
+            (elapsed / span_ms, elapsed * 0.001)
         });
         Some(LyricWindow {
             prev,
@@ -1154,8 +1176,13 @@ impl LyricIndex {
             next,
             current_progress,
             current_age_sec,
-            prev_age_sec: prev.map_or(0., |i| (pos - self.timings[i].end_ms) as f32 * 0.001),
+            prev_age_sec: prev.map_or(0., |i| {
+                (pos - self.timings[i].active_until_ms) as f32 * 0.001
+            }),
             next_eta_sec: next.map_or(0., |i| (self.timings[i].start_ms - pos) as f32 * 0.001),
+            prev_duration_sec: active_dur_sec(prev),
+            current_duration_sec: active_dur_sec(current),
+            next_duration_sec: active_dur_sec(next),
         })
     }
 }
@@ -2211,10 +2238,11 @@ mod tests {
                     assert_eq!(active, doc.active_cue_indices(pos));
                     assert_eq!(index_table.active_cue_indices(pos), active);
                     let window = index_table.window(pos).unwrap();
-                    let prev = (0..doc.cues.len())
-                        .filter_map(|i| {
-                            let end = doc.effective_cue_end_ms(i)?;
-                            (end <= pos).then_some((end, i))
+                    let prev = timings
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, t)| {
+                            (t.active_until_ms <= pos).then_some((t.active_until_ms, i))
                         })
                         .max()
                         .map(|(_, i)| i);
@@ -2586,5 +2614,105 @@ mod tests {
         assert_eq!(after_lead.prev, Some(0));
         assert_eq!(after_lead.next, None);
         assert!((after_lead.prev_age_sec - 0.5).abs() < 1e-4);
+        assert!((after_lead.prev_duration_sec - 4.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn lyric_window_reports_active_durations_same_track_handoff_and_lookahead() {
+        let doc = LyricsDocument {
+            offset_ms: 0,
+            media: None,
+            metadata: LyricsMetadata::default(),
+            tracks: vec![LyricTrack {
+                id: "main".into(),
+                role: "main".into(),
+                label: None,
+                language: None,
+                direction: None,
+            }],
+            cues: vec![
+                // Explicit end overlaps cue 1: active_until_ms = 2000 (duration 2.0s).
+                LyricCue {
+                    id: "c0".into(),
+                    track_id: "main".into(),
+                    start_ms: 0,
+                    end_ms: Some(4_000),
+                    texts: vec![LyricText {
+                        kind: "original".into(),
+                        language: None,
+                        direction: None,
+                        text: "Overlap 0".into(),
+                        segments: Vec::new(),
+                    }],
+                },
+                // Rapid 250 ms cue [2000..2250).
+                LyricCue {
+                    id: "c1".into(),
+                    track_id: "main".into(),
+                    start_ms: 2_000,
+                    end_ms: Some(2_250),
+                    texts: vec![LyricText {
+                        kind: "original".into(),
+                        language: None,
+                        direction: None,
+                        text: "Fast 1".into(),
+                        segments: Vec::new(),
+                    }],
+                },
+                // Zero-span marker at 2250 ms must be skipped by next/lookahead.
+                LyricCue {
+                    id: "c2_zero".into(),
+                    track_id: "main".into(),
+                    start_ms: 2_250,
+                    end_ms: Some(2_250),
+                    texts: vec![LyricText {
+                        kind: "original".into(),
+                        language: None,
+                        direction: None,
+                        text: String::new(),
+                        segments: Vec::new(),
+                    }],
+                },
+                LyricCue {
+                    id: "c3".into(),
+                    track_id: "main".into(),
+                    start_ms: 2_250,
+                    end_ms: Some(2_500),
+                    texts: vec![LyricText {
+                        kind: "original".into(),
+                        language: None,
+                        direction: None,
+                        text: "Fast 3".into(),
+                        segments: Vec::new(),
+                    }],
+                },
+                LyricCue {
+                    id: "c4".into(),
+                    track_id: "main".into(),
+                    start_ms: 2_500,
+                    end_ms: Some(2_800),
+                    texts: vec![LyricText {
+                        kind: "original".into(),
+                        language: None,
+                        direction: None,
+                        text: "Fast 4".into(),
+                        segments: Vec::new(),
+                    }],
+                },
+            ],
+        };
+
+        let index = LyricIndex::new(&doc);
+        // At 2100 ms: c0 deactivated at 2000 ms (prev_age = 0.1s, prev_dur = 2.0s),
+        // c1 is current (dur = 0.25s), c3 is next (skipping zero-span c2_zero).
+        let w = index.window(2_100).expect("window");
+        assert_eq!(w.prev, Some(0));
+        assert_eq!(w.current, Some(1));
+        assert_eq!(w.next, Some(3));
+        assert!((w.prev_age_sec - 0.1).abs() < 1e-4);
+        assert!((w.prev_duration_sec - 2.0).abs() < 1e-4);
+        assert!((w.current_duration_sec - 0.25).abs() < 1e-4);
+        assert!((w.next_duration_sec - 0.25).abs() < 1e-4);
+        assert_eq!(index.lookahead_after(w.next, 2), vec![4]);
     }
 }

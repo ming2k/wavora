@@ -319,11 +319,19 @@ impl Default for VisualRenderer {
 }
 
 impl VisualRenderer {
-    /// Construct a renderer with explicit pack, cache and state directories.
+    /// Construct a renderer with explicit pack, cache and state directories
+    /// using the no-op fallback GPU backend.
     #[must_use]
     pub fn new(paths: vfx::VfxPaths) -> Self {
+        Self::with_backend(paths, Box::new(vfx::UnsupportedVfxBackend))
+    }
+
+    /// Construct a renderer with explicit directories and an injected platform
+    /// [`vfx::VfxGpuBackend`].
+    #[must_use]
+    pub fn with_backend(paths: vfx::VfxPaths, backend: Box<dyn vfx::VfxGpuBackend>) -> Self {
         Self {
-            vfx: vfx::VfxManager::new(paths),
+            vfx: vfx::VfxManager::with_backend(paths, backend),
             cached_stage: None,
             stage_revision: 0,
             cached_scene: None,

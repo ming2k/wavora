@@ -73,7 +73,6 @@ pub(super) fn albums(
             search_width,
         )
     });
-    app.text_input_focused |= search.focused;
     let query = search_buf.as_str();
     let (scroll_id, saved) = if query.trim().is_empty() {
         (GRID_SCROLL_ID, &mut scroll.albums)
@@ -149,11 +148,12 @@ pub(super) fn albums(
                                 let album = &albums[index];
                                 let token = album_token(&album.key);
                                 let id = format!("albums-card-{token:x}");
+                                let cover = galleries.album_cover(token, &album.cover_uri);
                                 if kit::cover_card(
                                     frame,
                                     &id,
                                     app_icons,
-                                    galleries.album_cover(token, &album.cover_uri),
+                                    cover.as_ref(),
                                     Glyph::Album,
                                     &album.title,
                                     album_artist(album, language),
@@ -220,10 +220,11 @@ fn album_detail(
         .gap(space::XXL)
         .items_center()
         .show(|frame| {
+            let cover_tex = galleries.album_cover(token, &album.cover_uri);
             kit::artwork(
                 frame,
                 app_icons,
-                galleries.album_cover(token, &album.cover_uri),
+                cover_tex.as_ref(),
                 cover,
                 radius::LG,
                 Glyph::Album,

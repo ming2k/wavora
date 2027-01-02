@@ -146,7 +146,7 @@ impl App {
         }
         self.catalog.maintenance_checkpoint();
         self.artwork_generation = self.artwork_generation.wrapping_add(1);
-        self.refresh_current_lyrics();
+        self.request_playback_io(false);
         self.mark_index_ui_changed();
     }
     /// Drains the scanner channel and applies what it found.
@@ -1909,5 +1909,159 @@ mod watcher_event_tests {
         assert_eq!(loaded.cues.len(), 1);
         assert_eq!(loaded.cues[0].texts[0].text, "Second lyrics");
         assert_eq!(app.lyrics_text().as_deref(), Some("Second lyrics"));
+    }
+
+    #[test]
+    fn lyrics_errors_use_friendly_localized_messages_and_gate_background_toasts() {
+        use crate::app::playback_io::format_lyrics_load_error;
+        use wavora_media::{
+            LyricsCandidateError, LyricsFailureKind, LyricsLoadError, LyricsOrigin,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = test_app(dir.path());
+        let path = dir.path().join("song.flac");
+        std::fs::write(&path, b"not a valid audio container").unwrap();
+        let sidecar = path.with_extension("lrc");
+        std::fs::write(&sidecar, [0xff, 0xfe]).unwrap();
+        app.apply_library_events([
+            LibraryEvent::Track(Box::new(scanned_track(&path, "Song", 1))),
+            LibraryEvent::WatchBatchFinished { updated: 1 },
+        ]);
+        app.current_index = Some(0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.playback_io.wake_with(move || {
+            let _ = tx.send(());
+        });
+
+        // 1. Background playback load with lyrics closed must NOT pop up a toast,
+        // while still recording the structured error for Track Info -> Lyrics.
+        app.request_playback_io(true);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while app.recent.is_empty() && Instant::now() < deadline {
+            app.poll_playback_io();
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let _ = rx.recv_timeout(remaining.min(Duration::from_millis(50)));
+        }
+        app.poll_playback_io();
+        assert_eq!(app.recent.len(), 1);
+        assert!(
+            app.toast.is_none(),
+            "unexpected background toast: {:?}",
+            app.toast
+        );
+        assert_eq!(
+            app.lyrics_error()
+                .and_then(|err| err.primary())
+                .map(|f| f.kind),
+            Some(LyricsFailureKind::InvalidEncoding)
+        );
+
+        // 2. Explicit refresh (e.g. Track Info -> Lyrics / Reload) surfaces a
+        // friendly localized error toast naming only the file basename.
+        app.refresh_current_lyrics();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        app.poll_playback_io();
+        let (message, _) = app.toast.as_ref().expect("explicit refresh error toast");
+        assert!(app.toast_is_error);
+        assert!(message.contains("song.lrc"), "message was: {message}");
+        assert!(
+            message.contains(text(Language::English, Key::LyricsErrorInvalidEncoding)),
+            "message was: {message}"
+        );
+        assert!(
+            !message.contains("Sidecar("),
+            "message leaked Debug: {message}"
+        );
+        assert!(
+            !message.contains(&dir.path().display().to_string()),
+            "message leaked full directory path: {message}"
+        );
+
+        // 3. Closing the lyrics sheet before a late error arrives suppresses the toast.
+        app.toast = None;
+        app.open_lyrics_sheet();
+        app.close_lyrics_sheet();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        app.poll_playback_io();
+        assert!(
+            app.toast.is_none(),
+            "late closed-sheet error should stay silent"
+        );
+
+        // 4. Opening the lyrics sheet in Chinese on a corrupt embedded container
+        // shows a localized Chinese message without raw Rust Debug or lofty text.
+        std::fs::remove_file(&sidecar).unwrap();
+        app.language = Language::SimplifiedChinese;
+        app.open_lyrics_sheet();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        app.poll_playback_io();
+        let (message, _) = app.toast.as_ref().expect("chinese embedded error toast");
+        assert!(app.toast_is_error);
+        assert!(message.contains("歌词载入失败"), "message was: {message}");
+        assert!(message.contains("内嵌标签"), "message was: {message}");
+        assert!(
+            message.contains(text(
+                Language::SimplifiedChinese,
+                Key::LyricsErrorInvalidAudioMetadata
+            )),
+            "message was: {message}"
+        );
+        assert!(
+            !message.contains("Embedded {"),
+            "message leaked Debug: {message}"
+        );
+
+        // 5. Every failure kind formats cleanly in both languages.
+        for kind in [
+            LyricsFailureKind::UnsupportedUri,
+            LyricsFailureKind::Io,
+            LyricsFailureKind::InvalidEncoding,
+            LyricsFailureKind::TooLarge,
+            LyricsFailureKind::InvalidAudioMetadata,
+            LyricsFailureKind::InvalidTtml,
+            LyricsFailureKind::InvalidLrc,
+            LyricsFailureKind::InvalidSylt,
+            LyricsFailureKind::EmptyOrInvalidText,
+            LyricsFailureKind::MediaBindingMismatch,
+        ] {
+            let err = LyricsLoadError {
+                failures: vec![LyricsCandidateError {
+                    origin: Some(LyricsOrigin::Embedded {
+                        audio: path.clone(),
+                        field: "ID3".into(),
+                    }),
+                    kind,
+                    detail: "internal parser detail".into(),
+                }],
+            };
+            let en = format_lyrics_load_error(Language::English, &err);
+            let zh = format_lyrics_load_error(Language::SimplifiedChinese, &err);
+            assert!(!en.contains("internal parser detail"));
+            assert!(!zh.contains("internal parser detail"));
+            assert!(!en.contains("Embedded {"));
+            assert!(!zh.contains("Embedded {"));
+            assert_ne!(en, zh);
+            let en_detail = App::format_lyrics_error_detail(Language::English, &err);
+            let zh_detail = App::format_lyrics_error_detail(Language::SimplifiedChinese, &err);
+            assert!(!en_detail.contains("internal parser detail"));
+            assert!(!zh_detail.contains("internal parser detail"));
+            assert_ne!(en_detail, zh_detail);
+        }
+
+        // 6. Fixing or removing the broken source clears `lyrics_error`, and
+        // switching tracks never exposes the previous track's error.
+        let other = dir.path().join("other.flac");
+        app.insert_track(scanned_track(&other, "Other", 2).track);
+        app.current_index = Some(1);
+        assert!(app.lyrics_error().is_none());
+        app.current_index = Some(0);
+        assert!(app.lyrics_error().is_some());
+        std::fs::write(&sidecar, "[00:00.01]Recovered").unwrap();
+        app.refresh_current_lyrics();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        app.poll_playback_io();
+        assert!(app.lyrics_error().is_none());
+        assert!(app.has_lyrics());
     }
 }

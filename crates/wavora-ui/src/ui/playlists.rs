@@ -155,9 +155,8 @@ impl PlaylistDialog {
     pub(super) fn close(&mut self, frame: &mut Frame, galleries: Galleries<'_>) {
         if self.is_open() {
             frame.place_close(DIALOG);
-            kit::clear_focus(frame);
-            kit::track_input_focus(NAME_FIELD, false);
-            kit::track_input_focus(DESCRIPTION_FIELD, false);
+            frame.clear_focus();
+            kit::mark_animation_pending();
             galleries.playlists.borrow_mut().clear_preview();
             *self = Self::default();
         }
@@ -303,7 +302,6 @@ impl PlaylistDialog {
                             content,
                             open.is_some(),
                         );
-                        app.text_input_focused |= field.focused;
                         enter = field.submitted;
                     }
                     if matches!(action, Action::Create(_) | Action::Description(_)) {
@@ -318,7 +316,6 @@ impl PlaylistDialog {
                             content,
                             matches!(open, Some(Action::Description(_))),
                         );
-                        app.text_input_focused |= description.focused;
                         enter |= description.submitted;
                     }
                 }
@@ -332,7 +329,7 @@ impl PlaylistDialog {
                         .selected_playlist()
                         .map_or_else(|| self.name.as_str().to_string(), |list| list.name.clone());
                     frame.row().gap(space::MD).items_center().show(|frame| {
-                        sleeve(frame, icons, texture, &name, control::SM * 2.);
+                        sleeve(frame, icons, texture.as_ref(), &name, control::SM * 2.);
                         let label = if self.pending.is_some() {
                             Key::LoadingCover
                         } else if self.cover.is_some() {
@@ -469,7 +466,7 @@ fn monogram(name: &str) -> String {
 fn sleeve(
     frame: &mut Frame,
     icons: &Icons,
-    texture: Option<ArtworkTexture>,
+    texture: Option<&ArtworkTexture>,
     name: &str,
     size: f32,
 ) {
@@ -496,7 +493,7 @@ enum Record {
 fn draw_sleeve(
     frame: &mut Frame,
     icons: &Icons,
-    texture: Option<ArtworkTexture>,
+    texture: Option<&ArtworkTexture>,
     name: &str,
     size: f32,
     record: Record,
@@ -556,7 +553,7 @@ fn draw_sleeve(
 fn sleeve_front(
     frame: &mut Frame,
     icons: &Icons,
-    texture: Option<ArtworkTexture>,
+    texture: Option<&ArtworkTexture>,
     name: &str,
     size: f32,
 ) {
@@ -665,7 +662,7 @@ fn playlist_card(
     icons: &Icons,
     id: &str,
     name: &str,
-    texture: Option<ArtworkTexture>,
+    texture: Option<&ArtworkTexture>,
     width: f32,
     size: f32,
     transport: Option<RecordControl<'_>>,
@@ -882,10 +879,11 @@ fn playlist_detail(
         .items_center()
         .show(|frame| {
             if show_cover {
+                let texture = playlist_artwork.texture(playlist_id);
                 draw_sleeve(
                     frame,
                     app_icons,
-                    playlist_artwork.texture(playlist_id),
+                    texture.as_ref(),
                     &playlist_name,
                     cover,
                     Record::Detail,
@@ -1152,12 +1150,13 @@ fn playlist_grid(
                                             playback: playback.when(current),
                                         }
                                     });
+                                let texture = playlist_artwork.texture(playlist.id);
                                 let (response, toggle) = playlist_card(
                                     frame,
                                     app_icons,
                                     &id,
                                     &playlist.name,
-                                    playlist_artwork.texture(playlist.id),
+                                    texture.as_ref(),
                                     card,
                                     size,
                                     transport,

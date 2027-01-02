@@ -17,6 +17,7 @@ wavora-fonts.workspace = true
 wavora-i18n.workspace = true
 wavora-library.workspace = true
 wavora-media.workspace = true
+wavora-os.workspace = true
 wavora-visuals.workspace = true
 
 [lints.rust]

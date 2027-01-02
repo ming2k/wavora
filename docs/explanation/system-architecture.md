@@ -13,10 +13,14 @@ For exact crate responsibilities and dependency edges, see the
 
 The interface runs on the Portico host thread. It owns headless `App` state
 (`wavora-app`), builds the `portico-ui` tree (`wavora-ui`), and dispatches
-commands to dedicated workers. The GUI owns the optional
-`wavora-platform` desktop session. Linux uses [MPRIS](../adr/0019-mpris.md)
-and Windows uses [SMTC](../../platforms/windows/validation.md). Both adapters
-publish transport snapshots and forward commands to the host thread.
+commands to dedicated workers. Platform-specific integrations are inverted via
+`wavora-platform`, `wavora-media::AudioOutputDriver`, and
+`wavora-visuals::vfx::VfxGpuBackend`, with concrete OS crates isolated under
+`platforms/<os>/crates/` and wired at the `wavora` binary composition root
+([ADR-0025](../adr/0025-platform-isolation-and-dip-boundaries.md)). Linux
+uses [MPRIS](../adr/0019-mpris.md) (`wavora-platform-linux`) and Windows uses
+[SMTC](../../platforms/windows/validation.md) (`wavora-platform-windows`). Both
+adapters publish transport snapshots and forward commands to the host thread.
 Headless commands never register a player. The Windows session attaches
 to Wavora's active window after a track is selected. The UI thread rejects
 seek requests for a superseded selection.

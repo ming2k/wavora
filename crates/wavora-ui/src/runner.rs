@@ -2,11 +2,12 @@ use crate::artwork::{
     ArtworkCache, ArtworkGallery, clear_resolved_artwork_hashes, configure_artwork_store,
 };
 use crate::ui::icons::Icons;
-use portico_app::ui::{MouseButton, key};
-use portico_app::window::{record_mark_static, request_frame_skip_render};
+use portico_app::ui::{A11yRole, MouseButton, key};
+use portico_app::window::{FramePolicy, Handles, set_frame_policy};
 use portico_app::{Application, Config, DevtoolsMode, StartHost, StopHost};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use wavora_app::{
@@ -14,8 +15,7 @@ use wavora_app::{
     command_line_open_stage, command_line_paths, command_line_view, discover_default_music_dir,
 };
 use wavora_i18n::{Key, text};
-#[cfg(windows)]
-pub use wavora_visuals::vfx::check_graphics;
+use wavora_platform::{LaunchRequest, PlatformHost, SingleInstanceOutcome, WakeFn};
 use wavora_visuals::{VisualRenderer, shared_state};
 
 /// Opt-in host present decisions, not compositor or GPU completion times.
@@ -76,19 +76,8 @@ pub enum UiError {
     Launch(#[from] std::io::Error),
     #[error(transparent)]
     App(#[from] AppError),
-    #[error(
-        "the linked {library} is {found}, but this build needs {}.{}.{}. \
-         Rebuild the native libraries from the same source as the Rust bindings, then check \
-         `pkg-config --modversion portico-app portico-window portico-ui optics-gfx`",
-        expected.0,
-        expected.1,
-        expected.2
-    )]
-    GraphicsVersionMismatch {
-        library: &'static str,
-        found: String,
-        expected: (u32, u32, u32),
-    },
+    #[error(transparent)]
+    Abi(#[from] portico_app::AbiMismatch),
     #[error(transparent)]
     Persistence(#[from] wavora_app::PersistenceError),
     #[error(transparent)]
@@ -96,87 +85,29 @@ pub enum UiError {
 }
 
 /// Minimum graphics SDK pair for Windows storage kernels and native captions.
-pub const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 143);
-pub const MINIMUM_LINKED_PORTICO: (u32, u32, u32) = (0, 0, 7);
+pub const MINIMUM_LINKED_OPTICS: (u32, u32, u32) = (0, 0, 144);
+pub const MINIMUM_LINKED_PORTICO: (u32, u32, u32) = (0, 0, 9);
 
 // A pre-1.0 patch release may change C descriptor layouts. The dependency
-// floor controls the release pin. The selected headers control the binary ABI.
+// floor controls the release pin; `portico_app::verify_abi()` enforces exact
+// binary agreement between the loaded native libraries and compiled headers.
 const GFX_VERSION: (u32, u32, u32) = (
     portico_app::gfx::sys::OPTICS_GFX_VERSION_MAJOR,
     portico_app::gfx::sys::OPTICS_GFX_VERSION_MINOR,
     portico_app::gfx::sys::OPTICS_GFX_VERSION_PATCH,
-);
-const PORTICO_VERSION: (u32, u32, u32) = (
-    portico_app::window::sys::PORTICO_WINDOW_VERSION_MAJOR,
-    portico_app::window::sys::PORTICO_WINDOW_VERSION_MINOR,
-    portico_app::window::sys::PORTICO_WINDOW_VERSION_PATCH,
 );
 
 const fn packed_version((major, minor, patch): (u32, u32, u32)) -> u32 {
     (major << 16) | (minor << 8) | patch
 }
 
-const PORTICO_ABI: u32 = packed_version(PORTICO_VERSION);
+const PORTICO_ABI: u32 = packed_version(portico_app::HEADER_VERSION);
 const _: () = {
     assert!(PORTICO_ABI >= packed_version(MINIMUM_LINKED_PORTICO));
-    assert!(
-        PORTICO_ABI
-            == packed_version((
-                portico_app::ui::sys::PORTICO_UI_VERSION_MAJOR,
-                portico_app::ui::sys::PORTICO_UI_VERSION_MINOR,
-                portico_app::ui::sys::PORTICO_UI_VERSION_PATCH,
-            ))
-    );
+    assert!(PORTICO_ABI == packed_version(portico_app::window::HEADER_VERSION));
+    assert!(PORTICO_ABI == packed_version(portico_app::ui::HEADER_VERSION));
     assert!(packed_version(GFX_VERSION) >= packed_version(MINIMUM_LINKED_OPTICS));
 };
-
-fn check_library(
-    library: &'static str,
-    expected: (u32, u32, u32),
-    number: u32,
-    version: &str,
-) -> Result<(), UiError> {
-    if number != packed_version(expected) {
-        return Err(UiError::GraphicsVersionMismatch {
-            library,
-            expected,
-            found: version.to_owned(),
-        });
-    }
-    Ok(())
-}
-
-fn require_supported_graphics() -> Result<(), UiError> {
-    for (library, expected, number, version) in [
-        (
-            "libportico_app",
-            PORTICO_VERSION,
-            portico_app::version_number(),
-            portico_app::version(),
-        ),
-        (
-            "libportico_window",
-            PORTICO_VERSION,
-            portico_app::window::version_number(),
-            portico_app::window::version(),
-        ),
-        (
-            "libportico_ui",
-            PORTICO_VERSION,
-            portico_app::ui::version_number(),
-            portico_app::ui::version(),
-        ),
-        (
-            "liboptics_gfx",
-            GFX_VERSION,
-            portico_app::gfx::version_number(),
-            portico_app::gfx::version(),
-        ),
-    ] {
-        check_library(library, expected, number, version)?;
-    }
-    Ok(())
-}
 
 // Empty Favorites has no search field to receive Ctrl+F.
 fn search_view(current: View, favorite_count: usize) -> View {
@@ -258,11 +189,11 @@ fn partition_cli_paths(
 ///
 /// # Errors
 ///
-/// Returns [`UiError::GraphicsVersionMismatch`] when the linked graphics libraries do not
-/// match the build headers, and otherwise when configuration storage,
-/// worker creation, or the platform window/event loop cannot be initialized.
-pub fn run() -> Result<(), UiError> {
-    require_supported_graphics()?;
+/// Returns [`UiError::Abi`] when the linked native libraries do not match the
+/// build headers, and otherwise when configuration storage, worker creation,
+/// or the platform window/event loop cannot be initialized.
+pub fn run(host: Box<dyn PlatformHost>) -> Result<(), UiError> {
+    portico_app::verify_abi()?;
     let sandbox = std::env::var_os("WAVORA_SANDBOX")
         .map(std::path::PathBuf::from)
         .filter(|dir| dir.is_absolute());
@@ -276,15 +207,18 @@ pub fn run() -> Result<(), UiError> {
     let wake_ui = || {
         let _ = Application::post(|| {});
     };
-    #[cfg(windows)]
-    let Some(instance) = wavora_platform::activation::Instance::start(
+    let wake_fn: WakeFn = Arc::new(wake_ui);
+    let SingleInstanceOutcome::Primary {
+        mut instance,
+        handles_initial_selection,
+    } = host.acquire_single_instance(
         store.cache_dir(),
-        &wavora_platform::activation::Launch {
+        &LaunchRequest {
             paths: paths.clone(),
             mode,
             stage: open_stage,
         },
-        wake_ui,
+        Arc::clone(&wake_fn),
     )?
     else {
         return Ok(());
@@ -304,16 +238,16 @@ pub fn run() -> Result<(), UiError> {
     } else {
         &[]
     };
-    let mut app = App::new(config, store, startup_paths, visuals)?;
+    let audio_driver = host.create_audio_driver();
+    let mut app = App::new_with_audio_driver(config, store, startup_paths, visuals, audio_driver)?;
     app.set_system_locale(portico_app::window::system_locale());
     app.set_animation_callback(Application::request_frame);
     app.set_wakeup_callback(wake_ui);
-    #[cfg(not(windows))]
-    if mode != OpenMode::Default {
+    if !handles_initial_selection && mode != OpenMode::Default {
         app.open_selection(paths, mode == OpenMode::Enqueue);
     }
-    #[cfg(any(target_os = "linux", windows))]
-    let mut media_session = wavora_platform::Session::start(&app, wake_ui);
+    let media_session = Rc::new(RefCell::new(host.start_media_session(&app, wake_fn)));
+    let start_media_session = Rc::clone(&media_session);
     if let Some(view) = requested_view {
         app.view = view;
     }
@@ -354,13 +288,14 @@ pub fn run() -> Result<(), UiError> {
     let stop_artwork = Rc::clone(&artwork);
     let stop_playlist_artwork = Rc::clone(&playlist_artwork);
     let stop_queue_artwork = Rc::clone(&queue_artwork);
-    let visual_renderer = Rc::new(RefCell::new(
-        sandbox
-            .as_deref()
-            .map_or_else(VisualRenderer::default, |dir| {
-                VisualRenderer::new(wavora_visuals::vfx::VfxPaths::isolated(dir))
-            }),
-    ));
+    let vfx_paths = sandbox.as_deref().map_or_else(
+        wavora_visuals::vfx::VfxPaths::discover,
+        wavora_visuals::vfx::VfxPaths::isolated,
+    );
+    let visual_renderer = Rc::new(RefCell::new(VisualRenderer::with_backend(
+        vfx_paths,
+        host.create_vfx_backend(),
+    )));
     visual_renderer
         .borrow_mut()
         .vfx_mut()
@@ -420,18 +355,31 @@ pub fn run() -> Result<(), UiError> {
     let mut search_buf = crate::ui::WindowUi::new(&app.search);
     let mut playlist_dialog = crate::ui::PlaylistDialog::default();
 
-    let mut gestures = crate::ui::window_chrome::Gestures::default();
-    let caption = Rc::clone(&gestures.caption);
     let mut previous_window = portico_app::window::WindowState::default();
-    let mut edge_cursor = portico_app::window::Cursor::Default;
     let mut observed_artwork_generation = app.artwork_generation();
     Application::builder(window)
-        .on_event(move |event| gestures.on_event(event))
         .on_start(move |mut host: StartHost| {
             start_icons.set(Icons::register(host.ui()));
             *start_device.borrow_mut() = host
                 .try_optics_gfx_device()
                 .map(portico_app::gfx::Device::retain);
+            if let Some(surface) = host.native_surface() {
+                let native_handle = match surface.handles {
+                    Handles::Win32 { hwnd, .. } => wavora_platform::NativeWindowHandle::Win32 {
+                        hwnd: hwnd.expose_provenance(),
+                    },
+                    Handles::Wayland { display, surface } => {
+                        wavora_platform::NativeWindowHandle::Wayland {
+                            display: display.expose_provenance(),
+                            surface: surface.expose_provenance(),
+                        }
+                    }
+                    _ => wavora_platform::NativeWindowHandle::Other,
+                };
+                if let Some(session) = start_media_session.borrow_mut().as_mut() {
+                    session.attach_window(native_handle);
+                }
+            }
             true
         })
         .on_stop(move |mut host: StopHost| {
@@ -455,11 +403,6 @@ pub fn run() -> Result<(), UiError> {
             app.observe_stage_fullscreen(window.fullscreen);
             let can_toggle_fullscreen = crate::ui::window_chrome::can_toggle_fullscreen(window);
             previous_window = window;
-            let cursor = crate::ui::window_chrome::cursor(window, (width, height), input.cursor());
-            if edge_cursor != cursor {
-                portico_app::window::set_cursor(cursor);
-                edge_cursor = cursor;
-            }
             app.set_display_size(width, height);
             app.set_pointer_state(
                 input.cursor(),
@@ -475,13 +418,17 @@ pub fn run() -> Result<(), UiError> {
             let (_scroll_x, scroll_y) = input.scroll();
             let (_scroll_pixels_x, scroll_pixels_y) = input.scroll_pixels();
             app.set_wheel_scroll_y(scroll_y + scroll_pixels_y / 40.0);
+            let focused_role = frame.focused_role();
+            let text_input_focused =
+                matches!(focused_role, A11yRole::TextField | A11yRole::TextArea);
+            let slider_focused = focused_role == A11yRole::Slider;
             let shortcut_mod = frame.key_convention().shortcut_mod();
             if playlist_dialog.is_open() {
                 // Let the modal handle typing and Escape without firing app shortcuts.
             } else if app.track_menu().is_some() {
                 // Reserve arrows and Escape for Portico. Keep the advertised F binding.
                 if input.mods() == 0
-                    && !app.text_input_focused
+                    && !text_input_focused
                     && input
                         .pressed_keys()
                         .any(|event| !event.repeat && event.key == i32::from(b'f'))
@@ -489,7 +436,7 @@ pub fn run() -> Result<(), UiError> {
                     app.handle_action(ShortcutAction::ToggleFavorite);
                 }
             } else if input.mods() == portico_app::ui::mods::ALT
-                && !app.text_input_focused
+                && !text_input_focused
                 && !app.lyrics_sheet_visible()
                 && input
                     .pressed_keys()
@@ -531,13 +478,14 @@ pub fn run() -> Result<(), UiError> {
                         _ => {}
                     }
                 }
-            } else if app.text_input_focused && input.mods() == 0 {
+            } else if text_input_focused && input.mods() == 0 {
                 for event in input.pressed_keys() {
                     if event.repeat {
                         continue;
                     }
                     if event.key == key::F11 && can_toggle_fullscreen {
-                        crate::ui::kit::clear_focus(frame);
+                        frame.clear_focus();
+                        crate::ui::kit::mark_animation_pending();
                         app.toggle_stage_fullscreen();
                     } else if event.key == key::ESCAPE {
                         if app.view == View::Albums && !search_buf.albums.as_str().is_empty() {
@@ -548,14 +496,15 @@ pub fn run() -> Result<(), UiError> {
                             search_buf.tracks.set("");
                             app.set_search("");
                         } else {
-                            crate::ui::kit::clear_focus(frame);
+                            frame.clear_focus();
+                            crate::ui::kit::mark_animation_pending();
                         }
                     }
                 }
-            } else if !app.text_input_focused && input.mods() == 0 {
+            } else if !text_input_focused && input.mods() == 0 {
                 for event in input.pressed_keys() {
                     // Focused Portico sliders already consume arrows, including repeats.
-                    if crate::ui::kit::SLIDER_FOCUSED.get()
+                    if slider_focused
                         && matches!(event.key, key::UP | key::DOWN | key::LEFT | key::RIGHT)
                     {
                         continue;
@@ -572,8 +521,7 @@ pub fn run() -> Result<(), UiError> {
                     }
                 }
             }
-            #[cfg(windows)]
-            for request in instance.pending() {
+            for request in instance.drain_pending() {
                 if request.mode != OpenMode::Enqueue {
                     if window.suspended && !window.fullscreen {
                         portico_app::window::window_restore();
@@ -588,12 +536,10 @@ pub fn run() -> Result<(), UiError> {
                 }
             }
             app.tick();
-            #[cfg(any(target_os = "linux", windows))]
             let remote_input = media_session
-                .as_ref()
+                .borrow_mut()
+                .as_mut()
                 .is_some_and(|session| session.dispatch(&mut app));
-            #[cfg(not(any(target_os = "linux", windows)))]
-            let remote_input = false;
             frame.set_language(Some(app.language.bcp47()));
             crate::ui::style::set_system_prefers_dark(Application::prefers_dark());
             let is_lyrics_settled = app.lyrics_sheet_settled_open();
@@ -672,7 +618,7 @@ pub fn run() -> Result<(), UiError> {
                     && !app.stage_port_visible()
                     && let Some(device) = optics
                 {
-                    renderer.vfx_mut().finish_warmup(device);
+                    let _ = renderer.vfx_mut().finish_warmup(device);
                 }
                 shell_built |= !suspended;
                 let stage_revision = renderer.stage_revision();
@@ -686,7 +632,7 @@ pub fn run() -> Result<(), UiError> {
                     height,
                     window,
                     crate::ui::Galleries {
-                        current: artwork,
+                        current: artwork.as_ref(),
                         playlists: &build_playlist_artwork,
                         queue: &queue_gallery,
                         albums: &build_album_artwork,
@@ -698,18 +644,18 @@ pub fn run() -> Result<(), UiError> {
                         visuals: &build_visuals,
                         compositor: &mut compositor,
                         input,
+                        platform: host.as_ref(),
                     }),
                     &mut search_buf,
                     &mut playlist_dialog,
                 );
                 // A modal can open or close while building the current frame.
-                // Commit its input policy together with the new caption geometry.
-                caption.set(crate::ui::window_chrome::Caption::visible(
+                // Publish the matching client caption geometry to Portico.
+                let caption = crate::ui::window_chrome::Caption::visible(
                     app.lyrics_sheet_visible(),
                     playlist_dialog.is_open(),
-                ));
-                #[cfg(windows)]
-                crate::ui::window_chrome::publish_caption(window, width, caption.get());
+                );
+                crate::ui::window_chrome::publish_caption(window, width, caption);
                 artwork_changed |= renderer.stage_revision() != stage_revision;
                 if let Some(action) = action {
                     action.apply();
@@ -755,17 +701,21 @@ pub fn run() -> Result<(), UiError> {
             if let Some(path) = app.take_path_clipboard_request() {
                 frame.copy(&path);
             }
-            #[cfg(any(target_os = "linux", windows))]
-            if let Some(session) = &mut media_session {
+            if let Some(session) = media_session.borrow_mut().as_mut() {
                 session.publish(&app);
             }
             let ui_animating = crate::ui::take_ui_animations_pending();
             let ui_frame_dirty = crate::ui::take_ui_frame_dirty();
+            let tooltip_wake_delay = crate::ui::take_tooltip_wake_delay();
             let streaming = app.animation_pending() || frame.anim_pending() || ui_animating;
+            let wake_delay = match (app.stage_wake_delay(), tooltip_wake_delay) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
             if !suspended {
                 if streaming {
                     Application::request_frame();
-                } else if let Some(delay) = app.stage_wake_delay() {
+                } else if let Some(delay) = wake_delay {
                     let ms = delay.as_micros().div_ceil(1000).max(1);
                     portico_app::window::schedule_wake_ms(u32::try_from(ms).unwrap_or(u32::MAX));
                 }
@@ -776,16 +726,17 @@ pub fn run() -> Result<(), UiError> {
             );
             match decision {
                 PresentationDecision::Present => {
+                    set_frame_policy(FramePolicy::Present);
                     if let Some(log) = &mut present_log {
                         log.record(Instant::now(), streaming);
                     }
                 }
-                PresentationDecision::SkipRender => request_frame_skip_render(),
+                PresentationDecision::SkipRender => set_frame_policy(FramePolicy::Skip),
                 PresentationDecision::MarkStatic => {
                     if let Some(log) = &mut present_log {
                         log.previous = None;
                     }
-                    record_mark_static();
+                    set_frame_policy(FramePolicy::Static);
                 }
             }
         })?;
@@ -798,41 +749,25 @@ mod tests {
 
     #[test]
     fn linked_graphics_libraries_match_the_bindings() {
-        assert!(require_supported_graphics().is_ok());
+        assert_eq!(portico_app::verify_abi(), Ok(()));
         assert!(!portico_app::window::version_check(1, 0, 0));
         assert!(!portico_app::ui::version_check(1, 0, 0));
         assert!(!portico_app::gfx::version_check(1, 0, 0));
     }
 
     #[test]
-    fn mismatched_native_libraries_are_rejected_in_both_directions() {
-        for number in [
-            packed_version(GFX_VERSION) - 1,
-            packed_version(GFX_VERSION) + 1,
-        ] {
-            assert!(matches!(
-                check_library("liboptics_gfx", GFX_VERSION, number, "mismatched"),
-                Err(UiError::GraphicsVersionMismatch {
-                    library: "liboptics_gfx",
-                    ..
-                })
-            ));
-        }
-    }
-
-    #[test]
-    fn the_refusal_names_the_library_and_the_required_abi() {
-        let message = UiError::GraphicsVersionMismatch {
+    fn abi_mismatch_error_names_the_library_and_the_required_abi() {
+        let mismatch = portico_app::AbiMismatch {
             library: "libportico_ui",
-            expected: PORTICO_VERSION,
-            found: "0.0.95".to_owned(),
-        }
-        .to_string();
+            expected: portico_app::HEADER_VERSION,
+            found: "0.0.95",
+        };
+        let message = UiError::Abi(mismatch).to_string();
         assert!(message.contains("libportico_ui"), "{message}");
         assert!(message.contains("0.0.95"), "{message}");
-        let (major, minor, patch) = PORTICO_VERSION;
+        let (major, minor, patch) = portico_app::HEADER_VERSION;
         assert!(
-            message.contains(&format!("needs {major}.{minor}.{patch}")),
+            message.contains(&format!("{major}.{minor}.{patch}")),
             "the message must name the ABI it enforces: {message}"
         );
     }

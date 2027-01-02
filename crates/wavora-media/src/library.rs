@@ -807,30 +807,11 @@ const MAX_SCAN_WORKERS_FLOOR: usize = 2;
 
 /// Drops the calling scan worker to background CPU and I/O priority.
 ///
-/// `nice(10)` on POSIX plus `IOPRIO_CLASS_IDLE` on Linux. Both are
-/// best-effort: the helpers return `Result`, and failure (non-POSIX
-/// platform, restricted environment) is silently ignored — a scan that
-/// runs at normal priority is correct, merely less polite.
-#[allow(unsafe_code)]
+/// Best-effort via `wavora-os` (`nice(10)` on Unix plus `IOPRIO_CLASS_IDLE` on
+/// Linux): failure is silently ignored — a scan that runs at normal priority
+/// is correct, merely less polite.
 pub fn demote_scan_thread() {
-    #[cfg(unix)]
-    {
-        // SAFETY: libc::nice only touches the calling thread's scheduling
-        // priority (on Linux with NPTL each thread has its own nice value).
-        unsafe {
-            libc::nice(10);
-        }
-        // Best-effort I/O idle; the raw ioprio syscall is
-        // IOPRIO_PRIO_VALUE(IOPRIO_CLASS_IDLE=3, level 0) = (3 << 13) | 0.
-        // SAFETY: syscall() with these arguments only affects the calling
-        // thread's I/O scheduling class.
-        let _ = unsafe { libc::syscall(libc::SYS_ioprio_set, 3_i64, 0_i64, 0_i64) };
-    }
-    #[cfg(not(unix))]
-    {
-        // Windows/macOS have no per-thread nice; the worker cap already
-        // bounds contention there.
-    }
+    wavora_os::thread::demote_background_thread();
 }
 
 /// Only treat `NotFound` as deletion when the containing library is online.
@@ -1430,15 +1411,8 @@ pub(crate) fn file_identity(metadata: &std::fs::Metadata) -> FileIdentity {
     }
 }
 
-#[cfg(unix)]
 fn unix_file_identity(metadata: &std::fs::Metadata) -> (Option<u64>, Option<u64>) {
-    use std::os::unix::fs::MetadataExt;
-    (Some(metadata.dev()), Some(metadata.ino()))
-}
-
-#[cfg(not(unix))]
-fn unix_file_identity(_metadata: &std::fs::Metadata) -> (Option<u64>, Option<u64>) {
-    (None, None)
+    wavora_os::fs::file_identity(metadata)
 }
 
 #[must_use]

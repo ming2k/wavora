@@ -41,10 +41,26 @@ impl StartupScan {
 
 impl App {
     pub fn new(
+        config: AppConfig,
+        persistence_store: PersistenceStore,
+        paths: &[PathBuf],
+        visuals: SharedVisualState,
+    ) -> Result<Self, AppError> {
+        Self::new_with_audio_driver(
+            config,
+            persistence_store,
+            paths,
+            visuals,
+            std::sync::Arc::new(wavora_media::DefaultAudioOutputDriver),
+        )
+    }
+
+    pub fn new_with_audio_driver(
         mut config: AppConfig,
         persistence_store: PersistenceStore,
         paths: &[PathBuf],
         visuals: SharedVisualState,
+        audio_driver: std::sync::Arc<dyn wavora_media::AudioOutputDriver>,
     ) -> Result<Self, AppError> {
         let startup = StartupScan::plan(&mut config, paths);
         config.normalize();
@@ -125,7 +141,7 @@ impl App {
         };
         remove_retired_lyrics_cache(persistence_store.cache_dir());
         let playback_io = playback_io::PlaybackIo::new(Catalog::open(catalog.path())?)?;
-        let audio = AudioController::spawn(volume)?;
+        let audio = AudioController::spawn_with_driver(volume, audio_driver)?;
         if !config.playback_speed.is_normal() {
             audio.set_speed(config.playback_speed.as_f32());
         }
@@ -199,6 +215,7 @@ impl App {
             fullscreen_chrome_hovered: false,
             table_activation: TableActivationTracker::default(),
             lyrics: None,
+            lyrics_error: None,
             lyrics_scroll_current: 0.0,
             lyrics_scroll_target: 0.0,
             lyrics_scroll_velocity: 0.0,
@@ -208,6 +225,8 @@ impl App {
             lyrics_drag_start_scroll: 0.0,
             lyrics_drag_moved: false,
             position_synced_at: Instant::now(),
+            clock_advancing: false,
+            clock_floor_ms: 0,
             last_frame_dt: 1.0 / 60.0,
             pointer_pos: (0.0, 0.0),
             pointer_left_down: false,
@@ -252,7 +271,7 @@ impl App {
             playlists_changed: false,
             path_clipboard_request: None,
         };
-        app.refresh_current_lyrics();
+        app.request_playback_io(false);
         app.refresh_recent();
         Ok(app)
     }

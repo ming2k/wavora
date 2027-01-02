@@ -62,6 +62,15 @@ impl App {
         self.lyrics.as_ref()?.index.window(position_ms)
     }
 
+    /// Up to `max_extra` upcoming cue indices strictly after `next` for
+    /// multi-cue VFX lookahead rasterization (ADR-0027 `INV-SYNC-08`).
+    #[must_use]
+    pub fn lyric_lookahead_after(&self, next: Option<usize>, max_extra: usize) -> Vec<usize> {
+        self.lyrics.as_ref().map_or_else(Vec::new, |lyrics| {
+            lyrics.index.lookahead_after(next, max_extra)
+        })
+    }
+
     #[must_use]
     pub fn lyrics(&self) -> Option<&LyricsDocument> {
         self.lyrics.as_ref()?.content.timeline()
@@ -95,6 +104,34 @@ impl App {
         self.plain_lyrics().is_some() || self.lyrics().is_some_and(|doc| !doc.cues.is_empty())
     }
 
+    /// Last lyrics load failure for the currently selected track, if any.
+    ///
+    /// Scoped to the active track so switching songs never exposes a stale error.
+    #[must_use]
+    pub fn lyrics_error(&self) -> Option<&wavora_media::LyricsLoadError> {
+        let (track, error) = self.lyrics_error.as_ref()?;
+        (*track == self.current_track()?.id).then_some(error)
+    }
+
+    /// Localized single-line toast summary for a lyrics load failure.
+    #[must_use]
+    pub fn format_lyrics_error_summary(
+        language: Language,
+        error: &wavora_media::LyricsLoadError,
+    ) -> String {
+        super::playback_io::format_lyrics_load_error(language, error)
+    }
+
+    /// Localized source and reason for inline lyrics error UI (where the
+    /// heading already states the failure prefix).
+    #[must_use]
+    pub fn format_lyrics_error_detail(
+        language: Language,
+        error: &wavora_media::LyricsLoadError,
+    ) -> String {
+        super::playback_io::format_lyrics_load_error_detail(language, error)
+    }
+
     /// Text-only metadata for both timed and untimed lyrics.
     #[must_use]
     pub fn lyrics_text(&self) -> Option<Arc<str>> {
@@ -111,12 +148,14 @@ impl App {
 
     pub fn set_lyrics_content(&mut self, document: Option<LyricsContent>) {
         self.playback_io.invalidate_lyrics();
+        self.lyrics_error = None;
         let track = self.current_track().map(|t| t.id);
         self.replace_lyrics(document.map(|content| CurrentLyrics::new(track, content, None, None)));
     }
 
     pub fn set_loaded_lyrics(&mut self, loaded: Option<LoadedLyrics>) {
         self.playback_io.invalidate_lyrics();
+        self.lyrics_error = None;
         let track = self.current_track().map(|t| t.id);
         self.replace_lyrics(loaded.map(|loaded| {
             CurrentLyrics::new(
@@ -129,6 +168,9 @@ impl App {
     }
 
     pub(super) fn replace_lyrics(&mut self, lyrics: Option<CurrentLyrics>) {
+        if lyrics.is_some() {
+            self.lyrics_error = None;
+        }
         self.lyrics = lyrics;
         self.transport_changed = true;
         self.lyrics_scroll_current = 0.0;
@@ -241,6 +283,8 @@ impl App {
     }
 
     pub fn refresh_current_lyrics(&mut self) {
+        let track = self.current_track().map(|track| track.id);
+        self.playback_io.expect_error_feedback(track);
         self.request_playback_io(false);
     }
 
@@ -420,6 +464,8 @@ mod tests {
         let mut app = test_app(sandbox.path());
         app.duration_ms = 180_000;
         app.position_ms = 10_000;
+        app.clock_floor_ms = 10_000;
+        app.clock_advancing = true;
         app.position_synced_at = Instant::now()
             .checked_sub(Duration::from_secs(2))
             .expect("subtract 2s");
@@ -432,40 +478,136 @@ mod tests {
             app.smooth_position_ms(),
             10_000 + App::MAX_SMOOTH_EXTRAPOLATION_MS
         );
+
+        // Before hardware confirms clock movement (e.g., preroll or sink-latency
+        // drain), extrapolation must stay pinned at the anchor even while Playing.
+        app.clock_advancing = false;
+        assert_eq!(app.smooth_position_ms(), 10_000);
     }
 
     #[test]
-    fn audio_position_event_guards_small_backward_jitter_but_honors_real_seeks() {
+    fn audio_position_event_absorbs_jitter_without_ratcheting_anchor_and_honors_real_seeks() {
         let sandbox = tempfile::tempdir().unwrap();
         let mut app = test_app(sandbox.path());
+        let t0 = Instant::now();
         app.duration_ms = 180_000;
         app.playback_state = PlaybackState::Playing;
         app.position_ms = 10_000;
-        app.position_synced_at = Instant::now()
-            .checked_sub(Duration::from_millis(30))
-            .expect("subtract 30ms");
+        app.clock_floor_ms = 10_000;
+        app.clock_advancing = true;
+        app.position_synced_at = t0;
 
-        // Smooth position is ~10_030 ms. A hardware poll slightly behind (10_015 ms,
-        // within the 40 ms jitter guard) must not twitch backwards.
-        let before = app.smooth_position_ms();
-        app.handle_audio_event(AudioEvent::Position {
-            position_ms: 10_015,
-            duration_ms: 180_000,
-            epoch: 0,
-        });
-        assert!(
-            app.position_ms >= before,
-            "small backward jitter should be absorbed: before={before} after={}",
-            app.position_ms
+        // Smooth position at +30 ms is 10_030 ms. A hardware poll arriving
+        // slightly behind at 10_015 ms (within 40 ms guard) must keep the
+        // smooth display monotonic without ratcheting `position_ms` ahead of
+        // hardware truth.
+        let t1 = t0 + Duration::from_millis(30);
+        let before = app.raw_smooth_position_ms_at(t1);
+        assert_eq!(before, 10_030);
+        app.apply_audio_position(10_015, 180_000, t1);
+        assert_eq!(
+            app.position_ms, 10_015,
+            "hardware anchor must stay locked to hardware truth"
+        );
+        assert_eq!(
+            app.raw_smooth_position_ms_at(t1),
+            10_030,
+            "smooth display must not twitch backward"
+        );
+        // Once true clock advances +20 ms past t1 (10_015 + 20 = 10_035),
+        // display resumes smoothly in lockstep with hardware.
+        assert_eq!(
+            app.raw_smooth_position_ms_at(t1 + Duration::from_millis(20)),
+            10_035
         );
 
-        // A genuine backward seek (e.g. 5_000 ms, > 40 ms delta) must apply immediately.
-        app.handle_audio_event(AudioEvent::Position {
-            position_ms: 5_000,
-            duration_ms: 180_000,
-            epoch: 0,
-        });
+        // A genuine backward seek (e.g. 5_000 ms, > 40 ms delta) applies immediately.
+        let t2 = t1 + Duration::from_millis(32);
+        app.apply_audio_position(5_000, 180_000, t2);
         assert_eq!(app.position_ms, 5_000);
+        assert_eq!(app.raw_smooth_position_ms_at(t2), 5_000);
+    }
+
+    #[test]
+    fn startup_and_latency_drain_zero_polls_never_sawtooth_oscillate() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let mut app = test_app(sandbox.path());
+        let t0 = Instant::now();
+        app.duration_ms = 180_000;
+        app.playback_state = PlaybackState::Playing;
+        app.position_ms = 0;
+        app.clock_floor_ms = 0;
+        app.clock_advancing = false;
+        app.position_synced_at = t0;
+
+        // Simulate 400 ms of GStreamer preroll + Bluetooth A2DP sink_latency
+        // drain where audio_worker polls `Position(0)` every 32 ms while UI
+        // renders every 16 ms. Position must stay rock-solid at 0 ms with zero
+        // 0 -> 32 -> 64 -> 0 sawtooth oscillation.
+        for poll in 1..=12 {
+            let poll_t = t0 + Duration::from_millis(poll * 32);
+            let mid_t = t0 + Duration::from_millis(poll * 32 - 16);
+            assert_eq!(app.raw_smooth_position_ms_at(mid_t), 0);
+            assert_eq!(app.raw_smooth_position_ms_at(poll_t), 0);
+            app.apply_audio_position(0, 180_000, poll_t);
+            assert_eq!(app.position_ms, 0);
+            assert_eq!(app.raw_smooth_position_ms_at(poll_t), 0);
+        }
+
+        // The moment audible audio crosses 0 ms, extrapolation engages cleanly
+        // and stays strictly monotonic across jittery 32 ms polls and a stall.
+        let mut last_display = 0_u64;
+        let start_live = t0 + Duration::from_millis(13 * 32);
+        let live_polls = [18_u64, 45, 72, 108, 108, 108, 108, 155, 190];
+        for (idx, &hw_ms) in live_polls.iter().enumerate() {
+            let poll_t = start_live + Duration::from_millis((idx as u64) * 32);
+            if idx > 0 {
+                let mid_t = start_live + Duration::from_millis((idx as u64) * 32 - 16);
+                let mid_pos = app.raw_smooth_position_ms_at(mid_t);
+                assert!(
+                    mid_pos >= last_display,
+                    "monotonicity violated mid-frame: {last_display} -> {mid_pos}"
+                );
+                last_display = mid_pos;
+            }
+            let pre_poll = app.raw_smooth_position_ms_at(poll_t);
+            assert!(
+                pre_poll >= last_display,
+                "monotonicity violated pre-poll: {last_display} -> {pre_poll}"
+            );
+            last_display = pre_poll;
+
+            app.apply_audio_position(hw_ms, 180_000, poll_t);
+            let post_poll = app.raw_smooth_position_ms_at(poll_t);
+            assert!(
+                post_poll >= last_display,
+                "monotonicity violated post-poll at hw={hw_ms}: {last_display} -> {post_poll}"
+            );
+            last_display = post_poll;
+        }
+        assert!(last_display >= 190);
+
+        // Even a >40 ms stall (e.g. 90 ms late stationary poll while hardware
+        // held at 190 ms) must never jump display backward; it holds smoothly
+        // until hardware overtakes the display floor.
+        let stalled_t = start_live + Duration::from_millis((live_polls.len() as u64) * 32 + 90);
+        let pre_stall = app.raw_smooth_position_ms_at(stalled_t);
+        assert!(pre_stall >= last_display);
+        app.apply_audio_position(190, 180_000, stalled_t);
+        assert_eq!(app.position_ms, 190);
+        assert_eq!(
+            app.raw_smooth_position_ms_at(stalled_t),
+            pre_stall,
+            "late stationary poll must hold display floor without backward snap"
+        );
+        // Once hardware catches up past the display floor, clock resumes advancing.
+        let resumed_t = stalled_t + Duration::from_millis(120);
+        app.apply_audio_position(pre_stall + 25, 180_000, resumed_t);
+        assert_eq!(app.raw_smooth_position_ms_at(resumed_t), pre_stall + 25);
+        assert_eq!(
+            app.raw_smooth_position_ms_at(resumed_t + Duration::from_millis(16)),
+            pre_stall + 41
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
-    optics_build::relay_rpaths(&["DEP_WAVORA_UI_RPATHS"], false);
+    portico_build::relay_deps(&["DEP_WAVORA_UI_RPATHS"], false);
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

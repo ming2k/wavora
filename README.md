@@ -65,7 +65,7 @@ Keep the runtime DLLs, plugins and fonts together. The player executable
 depends on them and is never a separate download.
 
 Wavora draws its own title bar and renders the interface with Direct3D 12.
-With Optics 0.0.143, Wavora also renders Chroma Wave and tries
+With Optics 0.0.144, Wavora also renders Chroma Wave and tries
 [software rendering with WARP](docs/how-to/build-windows.md#software-rendering-in-a-vm)
 when no compatible hardware adapter is available. See the
 [version comparison](docs/how-to/build-windows.md#choose-the-source-set)

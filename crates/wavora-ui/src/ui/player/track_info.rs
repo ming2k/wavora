@@ -13,7 +13,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use wavora_app::TrackInfoTab;
 use wavora_domain::{LyricCue, LyricTiming, LyricsDocument, LyricsTiming};
-use wavora_media::{LyricsFormat, LyricsOrigin, StreamFormat, file_uri_to_path};
+use wavora_media::{LyricsFormat, LyricsLoadError, LyricsOrigin, StreamFormat, file_uri_to_path};
 
 /// Optical right inset for `control::XS` (24 px) icon buttons carrying an
 /// `icon_size::XS` (12 px) glyph so the glyph's trailing edge aligns flush
@@ -30,6 +30,25 @@ pub(super) enum LyricsBody<'a> {
         timings: &'a [LyricTiming],
     },
     Plain(&'a str),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum TrackInfoLyricsState<'a> {
+    Loaded(TrackInfoLyrics<'a>),
+    Failed(&'a LyricsLoadError),
+    Empty,
+}
+
+impl<'a> TrackInfoLyricsState<'a> {
+    pub(super) fn from_app(app: &'a App) -> Self {
+        if let Some(lyrics) = TrackInfoLyrics::from_app(app) {
+            Self::Loaded(lyrics)
+        } else if let Some(error) = app.lyrics_error() {
+            Self::Failed(error)
+        } else {
+            Self::Empty
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -271,11 +290,11 @@ pub(super) fn track_info_popover(
     app_icons: &Icons,
     track: &Track,
     source: Option<StreamFormat>,
-    lyrics: Option<TrackInfoLyrics<'_>>,
+    lyrics: TrackInfoLyricsState<'_>,
     active_tab: TrackInfoTab,
     interface_percent: u16,
     display_size: (f32, f32),
-    artwork: Option<ArtworkTexture>,
+    artwork: Option<&ArtworkTexture>,
     language: Language,
 ) -> TrackInfoAction {
     let p = palette();
@@ -569,7 +588,7 @@ fn render_details_tab(
 fn render_lyrics_tab(
     frame: &mut Frame,
     app_icons: &Icons,
-    lyrics: Option<TrackInfoLyrics<'_>>,
+    lyrics: TrackInfoLyricsState<'_>,
     inner_width: f32,
     scroll_height: f32,
     interface_percent: u16,
@@ -578,51 +597,121 @@ fn render_lyrics_tab(
     action: &mut TrackInfoAction,
 ) {
     let p = palette();
-    let Some(lyrics) = lyrics else {
-        let hint_width = (inner_width - space::XL * 2.0).max(80.0);
-        frame
-            .column()
-            .width(inner_width)
-            .padding_xy(space::XL, space::XXL)
-            .gap(space::SM)
-            .cross(Align::Center)
-            .bg(p.surface)
-            .corner_radii(radius::MD)
-            .show(|frame| {
-                kit::glyph(
-                    frame,
-                    app_icons.get(Glyph::Lyrics),
-                    icon_size::XL,
-                    p.text_tertiary,
-                );
-                frame
-                    .text(text(language, Key::NoLyricsTitle))
-                    .size(type_scale::LABEL)
-                    .weight(600.0)
-                    .color(p.text_secondary)
-                    .show();
-                frame
-                    .text(text(language, Key::NoLyricsHint))
-                    .size(type_scale::CAPTION)
-                    .color(p.text_tertiary)
-                    .wrap(true)
-                    .max_width(hint_width)
-                    .align(Align::Center)
-                    .show();
-                frame.spacer(space::XS);
-                if kit::button_xs(
-                    frame,
-                    "##track-info-reload-lyrics-empty",
-                    text(language, Key::ReloadLyrics),
-                    Some(app_icons.get(Glyph::Refresh)),
-                    Tone::Filled,
-                )
-                .clicked
-                {
-                    action.reload_lyrics = true;
-                }
-            });
-        return;
+    let lyrics = match lyrics {
+        TrackInfoLyricsState::Loaded(lyrics) => lyrics,
+        TrackInfoLyricsState::Failed(error) => {
+            let sidecar_path = match error.primary().and_then(|failure| failure.origin.as_ref()) {
+                Some(LyricsOrigin::Sidecar(path)) => Some(path.display().to_string()),
+                _ => None,
+            };
+            let detail = App::format_lyrics_error_detail(language, error);
+            let hint_width = (inner_width - space::XL * 2.0).max(80.0);
+            frame
+                .column()
+                .width(inner_width)
+                .gap(space::SM)
+                .show(|frame| {
+                    if let Some(path) = sidecar_path {
+                        meta_well(frame, inner_width, |frame| {
+                            if render_location_row(
+                                frame,
+                                app_icons,
+                                "##track-info-copy-lyrics-error-path",
+                                inner_width,
+                                &path,
+                                language,
+                            ) {
+                                *clipboard_copy = Some(path);
+                                action.copied_toast = Some(Key::PathCopied);
+                            }
+                        });
+                    }
+                    frame
+                        .column()
+                        .width(inner_width)
+                        .padding_xy(space::XL, space::XXL)
+                        .gap(space::SM)
+                        .cross(Align::Center)
+                        .bg(p.surface)
+                        .corner_radii(radius::MD)
+                        .show(|frame| {
+                            kit::glyph(frame, app_icons.get(Glyph::Alert), icon_size::XL, p.danger);
+                            frame
+                                .text(text(language, Key::LyricsLoadFailed))
+                                .size(type_scale::LABEL)
+                                .weight(600.0)
+                                .color(p.text)
+                                .show();
+                            frame
+                                .text(&detail)
+                                .size(type_scale::CAPTION)
+                                .color(p.text_secondary)
+                                .wrap(true)
+                                .max_width(hint_width)
+                                .align(Align::Center)
+                                .show();
+                            frame.spacer(space::XS);
+                            if kit::button_xs(
+                                frame,
+                                "##track-info-reload-lyrics-error",
+                                text(language, Key::ReloadLyrics),
+                                Some(app_icons.get(Glyph::Refresh)),
+                                Tone::Filled,
+                            )
+                            .clicked
+                            {
+                                action.reload_lyrics = true;
+                            }
+                        });
+                });
+            return;
+        }
+        TrackInfoLyricsState::Empty => {
+            let hint_width = (inner_width - space::XL * 2.0).max(80.0);
+            frame
+                .column()
+                .width(inner_width)
+                .padding_xy(space::XL, space::XXL)
+                .gap(space::SM)
+                .cross(Align::Center)
+                .bg(p.surface)
+                .corner_radii(radius::MD)
+                .show(|frame| {
+                    kit::glyph(
+                        frame,
+                        app_icons.get(Glyph::Lyrics),
+                        icon_size::XL,
+                        p.text_tertiary,
+                    );
+                    frame
+                        .text(text(language, Key::NoLyricsTitle))
+                        .size(type_scale::LABEL)
+                        .weight(600.0)
+                        .color(p.text_secondary)
+                        .show();
+                    frame
+                        .text(text(language, Key::NoLyricsHint))
+                        .size(type_scale::CAPTION)
+                        .color(p.text_tertiary)
+                        .wrap(true)
+                        .max_width(hint_width)
+                        .align(Align::Center)
+                        .show();
+                    frame.spacer(space::XS);
+                    if kit::button_xs(
+                        frame,
+                        "##track-info-reload-lyrics-empty",
+                        text(language, Key::ReloadLyrics),
+                        Some(app_icons.get(Glyph::Refresh)),
+                        Tone::Filled,
+                    )
+                    .clicked
+                    {
+                        action.reload_lyrics = true;
+                    }
+                });
+            return;
+        }
     };
 
     let source_label = lyrics
@@ -1340,7 +1429,7 @@ mod tests {
         let render_once = |ui: &mut Ui,
                            input: &Input,
                            tab: TrackInfoTab,
-                           lyrics: Option<TrackInfoLyrics<'_>>|
+                           lyrics: TrackInfoLyricsState<'_>|
          -> (TrackInfoAction, Vec<(String, Rect)>) {
             let mut action = TrackInfoAction::default();
             ui.frame(input, |frame| {
@@ -1386,7 +1475,7 @@ mod tests {
         let click = |ui: &mut Ui,
                      rect: Rect,
                      tab: TrackInfoTab,
-                     lyrics: Option<TrackInfoLyrics<'_>>|
+                     lyrics: TrackInfoLyricsState<'_>|
          -> TrackInfoAction {
             let cx = rect.x + rect.w * 0.5;
             let cy = rect.y + rect.h * 0.5;
@@ -1404,7 +1493,7 @@ mod tests {
             render_once(ui, &release, tab, lyrics).0
         };
 
-        let external_lyrics = Some(TrackInfoLyrics {
+        let external_lyrics = TrackInfoLyricsState::Loaded(TrackInfoLyrics {
             generation: 10,
             body: LyricsBody::Timed {
                 document: &doc,
@@ -1496,7 +1585,7 @@ mod tests {
         assert!(click(&mut ui, reload_rect, TrackInfoTab::Lyrics, external_lyrics).reload_lyrics);
 
         // Embedded LRC shows tag name, format, and timing, and omits duplicate sidecar path row.
-        let embedded_lyrics = Some(TrackInfoLyrics {
+        let embedded_lyrics = TrackInfoLyricsState::Loaded(TrackInfoLyrics {
             generation: 11,
             body: LyricsBody::Timed {
                 document: &doc,
@@ -1513,7 +1602,7 @@ mod tests {
         assert!(find_node(&emb_nodes, "复制路径").is_none());
 
         // Plain unsynced lyrics render cleanly without timestamps.
-        let plain_lyrics = Some(TrackInfoLyrics {
+        let plain_lyrics = TrackInfoLyricsState::Loaded(TrackInfoLyrics {
             generation: 12,
             body: LyricsBody::Plain("第一句\n\n第二句"),
             origin: Some(&embedded),
@@ -1526,13 +1615,92 @@ mod tests {
         assert!(find_node(&plain_nodes, "第二句").is_some());
         assert!(find_node(&plain_nodes, "复制歌词").is_some());
 
+        // Failed sidecar lyrics show a distinct error state with copyable file location and reload action.
+        let failed_sidecar = LyricsLoadError {
+            failures: vec![wavora_media::LyricsCandidateError {
+                origin: Some(LyricsOrigin::Sidecar(lyrics_path.clone())),
+                kind: wavora_media::LyricsFailureKind::InvalidEncoding,
+                detail: "invalid utf-8 sequence".into(),
+            }],
+        };
+        let failed_sidecar_state = TrackInfoLyricsState::Failed(&failed_sidecar);
+        let _ = render_once(&mut ui, &idle, TrackInfoTab::Lyrics, failed_sidecar_state);
+        let (_, err_sidecar_nodes) =
+            render_once(&mut ui, &idle, TrackInfoTab::Lyrics, failed_sidecar_state);
+        assert!(find_node(&err_sidecar_nodes, "歌词载入失败").is_some());
+        assert!(
+            find_node(&err_sidecar_nodes, "暂无歌词").is_none(),
+            "broken lyrics must stay distinct from missing lyrics"
+        );
+        assert!(
+            find_node(
+                &err_sidecar_nodes,
+                "song.flac.ttml：文件不是有效的 UTF-8 编码"
+            )
+            .is_some()
+        );
+        let err_copy = find_node(&err_sidecar_nodes, "复制路径").expect("copy failed sidecar path");
+        assert_eq!(
+            click(
+                &mut ui,
+                err_copy,
+                TrackInfoTab::Lyrics,
+                failed_sidecar_state
+            )
+            .copied_toast,
+            Some(Key::PathCopied)
+        );
+        let err_reload = find_node(&err_sidecar_nodes, "重新载入歌词").expect("error reload");
+        assert!(
+            click(
+                &mut ui,
+                err_reload,
+                TrackInfoTab::Lyrics,
+                failed_sidecar_state
+            )
+            .reload_lyrics
+        );
+
+        // Failed embedded lyrics omit duplicate sidecar location row and show embedded label.
+        let failed_embedded = LyricsLoadError {
+            failures: vec![wavora_media::LyricsCandidateError {
+                origin: Some(embedded.clone()),
+                kind: wavora_media::LyricsFailureKind::InvalidAudioMetadata,
+                detail: "Mpeg: File contains an invalid frame".into(),
+            }],
+        };
+        let failed_embedded_state = TrackInfoLyricsState::Failed(&failed_embedded);
+        let (_, err_emb_nodes) =
+            render_once(&mut ui, &idle, TrackInfoTab::Lyrics, failed_embedded_state);
+        assert!(find_node(&err_emb_nodes, "歌词载入失败").is_some());
+        assert!(find_node(&err_emb_nodes, "复制路径").is_none());
+        assert!(find_node(&err_emb_nodes, "内嵌标签：音频标签无法读取或文件格式异常").is_some());
+
         // Missing lyrics shows empty state with reload action.
-        let _ = render_once(&mut ui, &idle, TrackInfoTab::Lyrics, None);
-        let (_, empty_nodes) = render_once(&mut ui, &idle, TrackInfoTab::Lyrics, None);
+        let _ = render_once(
+            &mut ui,
+            &idle,
+            TrackInfoTab::Lyrics,
+            TrackInfoLyricsState::Empty,
+        );
+        let (_, empty_nodes) = render_once(
+            &mut ui,
+            &idle,
+            TrackInfoTab::Lyrics,
+            TrackInfoLyricsState::Empty,
+        );
         assert!(find_node(&empty_nodes, "暂无歌词").is_some());
         assert!(find_node(&empty_nodes, "复制歌词").is_none());
         let empty_reload = find_node(&empty_nodes, "重新载入歌词").expect("empty reload button");
-        assert!(click(&mut ui, empty_reload, TrackInfoTab::Lyrics, None).reload_lyrics);
+        assert!(
+            click(
+                &mut ui,
+                empty_reload,
+                TrackInfoTab::Lyrics,
+                TrackInfoLyricsState::Empty
+            )
+            .reload_lyrics
+        );
 
         // Large lyric document virtualizes rows instead of materializing all 2,000 cues.
         let large_doc = LyricsDocument {
@@ -1555,7 +1723,7 @@ mod tests {
             ..LyricsDocument::default()
         };
         let large_timings = large_doc.cue_timings();
-        let large_lyrics = Some(TrackInfoLyrics {
+        let large_lyrics = TrackInfoLyricsState::Loaded(TrackInfoLyrics {
             generation: 13,
             body: LyricsBody::Timed {
                 document: &large_doc,

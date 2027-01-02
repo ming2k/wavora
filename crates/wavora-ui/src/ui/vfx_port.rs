@@ -76,7 +76,7 @@ pub(super) struct VfxPortHost<'a> {
     pub renderer: &'a mut VisualRenderer,
     pub device: Option<&'a portico_app::gfx::Device>,
     pub visuals: &'a SharedVisualState,
-    pub artwork: Option<ArtworkTexture>,
+    pub artwork: Option<&'a ArtworkTexture>,
 }
 
 /// Per-channel animated meter envelope with fast live attack/release, slower
@@ -310,7 +310,7 @@ pub(super) fn vfx_viewport(
                         h_ctx.renderer.prepare_and_record_stage_with_vfx(
                             h_ctx.device,
                             h_ctx.visuals,
-                            h_ctx.artwork.map(|tex| (tex.raw, tex.revision)),
+                            h_ctx.artwork.map(|tex| (tex.raw(), tex.revision)),
                             visual_frame_changed,
                             &features,
                             track_pos_sec,

@@ -1673,9 +1673,9 @@ pub fn discover_packs(paths: &VfxPaths) -> (Vec<VfxPack>, Vec<VfxDiagnostic>) {
     let mut diagnostics = Vec::new();
 
     // Optional read-only XDG system data directories (lowest precedence).
-    if let Ok(xdg_dirs) = std::env::var("XDG_DATA_DIRS") {
-        for base in xdg_dirs.split(':').filter(|s| !s.is_empty()) {
-            let sys_vfx = PathBuf::from(base).join("wavora/vfx");
+    if let Some(xdg_dirs) = std::env::var_os("XDG_DATA_DIRS") {
+        for base in std::env::split_paths(&xdg_dirs).filter(|p| !p.as_os_str().is_empty()) {
+            let sys_vfx = base.join("wavora/vfx");
             if sys_vfx != paths.data_dir {
                 scan_vfx_tree(
                     &sys_vfx,

@@ -62,11 +62,12 @@ pub(super) fn recent(
             for album in albums {
                 let token = album_token(&album.key);
                 let id = format!("recent-album-{token:x}");
+                let cover = galleries.album_cover(token, &album.cover_uri);
                 if kit::cover_card(
                     frame,
                     &id,
                     app_icons,
-                    galleries.album_cover(token, &album.cover_uri),
+                    cover.as_ref(),
                     Glyph::Album,
                     &album.title,
                     album_artist(album, language),

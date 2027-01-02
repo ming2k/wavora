@@ -9,10 +9,10 @@ are opened read-only. No network lookup, tag writing or library rescan is needed
 | --- | --- |
 | Beside `Signal.flac` | `Signal.flac.ttml`, `Signal.ttml`, `Signal.flac.lrc`, `Signal.lrc` |
 | FLAC, Ogg Vorbis and Opus | Vorbis comments named `LYRICS`, `SYNCEDLYRICS`, `UNSYNCEDLYRICS` or `LYRICS_TTML` |
-| MP3 | ID3v2 `USLT`, `SYLT` and user text frames with the lyric names above |
+| MP3 | ID3v2 `USLT`, `SYLT`, user text frames (`TXXX`) and APEv2 tags with the lyric names above |
 | M4A (AAC or ALAC) | MP4 `©lyr` |
 
-Text fields can hold plain text, LRC, Enhanced LRC or TTML. Wavora detects
+Container formats are detected from file contents rather than trusted solely from filename extensions. Text fields can hold plain text, LRC, Enhanced LRC or TTML. Wavora detects
 timing from the payload, even for `USLT`. The custom `LYRICS_TTML` field
 specifically requires TTML. Sidecars use UTF-8. Each sidecar or decoded text
 candidate is limited to 4 MiB. ID3 SYLT supports millisecond and MPEG frame

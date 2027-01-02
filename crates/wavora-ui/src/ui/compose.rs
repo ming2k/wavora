@@ -4,7 +4,6 @@ use super::kit::{self, PlaybackMark};
 use super::style::palette;
 use crate::ui_widgets::tokens::{collection, radius, space, track_table, type_scale};
 use portico_app::ui::patterns::{MenuItem, PopupMenu};
-use portico_app::ui::sys;
 use portico_app::ui::{Frame, Rect, Theme};
 
 /// Stable id of the track row context menu.
@@ -304,13 +303,6 @@ where
         });
     });
     result
-}
-
-/// Whether the pointer is over the absolutely-placed subtree `id`.
-#[allow(unsafe_code)]
-pub fn place_hovered(frame: &mut Frame, id: &std::ffi::CStr) -> bool {
-    // SAFETY: the frame and the NUL-terminated ID both outlive this query.
-    unsafe { sys::portico_ui_place_hovered(frame.as_raw(), id.as_ptr()) }
 }
 
 /// Adjust `value` by the wheel scroll while a widget is hovered, clamped

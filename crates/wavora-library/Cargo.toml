@@ -13,6 +13,7 @@ thiserror.workspace = true
 uuid.workspace = true
 wavora-domain.workspace = true
 wavora-media.workspace = true
+wavora-os.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

@@ -30,12 +30,8 @@ pub(super) fn settings(
     width: f32,
     height: f32,
     language: Language,
-    artwork: Option<ArtworkTexture>,
-    stage_host: Option<(
-        &mut VisualRenderer,
-        Option<&portico_app::gfx::Device>,
-        &SharedVisualState,
-    )>,
+    artwork: Option<&ArtworkTexture>,
+    stage_host: Option<VfxHost<'_>>,
 ) {
     let compact = width < COMPACT_SETTINGS_WIDTH;
     let category_items = CATEGORIES.map(|(_, key, glyph)| {

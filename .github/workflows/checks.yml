@@ -60,6 +60,11 @@ jobs:
       - name: NFR reference constants match code
         run: bash scripts/check-nfr-sync.sh
 
+      - name: Core crates obey ADR-0025 platform isolation
+        run: |
+          bash scripts/check-platform-isolation.sh
+          bash scripts/tests/check-platform-isolation.sh
+
       - name: Check release assembly and rejection of invalid packages
         run: bash scripts/tests/assemble-release.sh
 

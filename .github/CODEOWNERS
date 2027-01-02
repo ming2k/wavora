@@ -1,0 +1,19 @@
+# Ownership boundaries aligned with ADR-0025 platform isolation.
+#
+# Diffs confined strictly to `platforms/<os>/` cannot alter compiled binaries
+# of other operating systems (`[INV-PLAT-02]`). Changes touching `crates/`,
+# `src/`, or root `Cargo.toml` cross platform contracts and require core review.
+
+# Cross-platform core, DIP contracts, and composition root
+/Cargo.toml
+/build.rs
+/src/
+/crates/
+/assets/
+/docs/adr/
+
+# Linux autonomous territory (MPRIS, PipeWire audio, Vulkan VFX, desktop packaging)
+/platforms/linux/
+
+# Windows autonomous territory (bootstrap, SMTC, activation, WASAPI audio, D3D12 DXIL VFX, installer)
+/platforms/windows/

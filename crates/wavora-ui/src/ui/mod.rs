@@ -51,7 +51,7 @@ use crate::ui_widgets::tokens::player::HEIGHT as PLAYER_HEIGHT;
 use crate::ui_widgets::tokens::{
     collection, control, icon as icon_size, radius, space, type_scale,
 };
-use compose::{TableColumn, TableOpts, adjust_float_on_scroll, place_hovered, table, with_theme};
+use compose::{TableColumn, TableOpts, adjust_float_on_scroll, table, with_theme};
 use icons::{Glyph, Icons};
 use portico_app::ui::{
     Align, Band, Color, Frame, Insets, LayoutOpts, PlaceMode, PlaceOpts, Rect, Response, TextBuf,
@@ -88,11 +88,11 @@ const QUEUE_ITEM_HEIGHT: f32 = 64.0;
 /// Per-frame geometry and choreography for the bottom-up / top-down Lyrics
 /// curtain overlay (`Band::Chrome`).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct LyricsCurtainGeometry {
+pub struct LyricsCurtainGeometry {
     /// Top Y coordinate of the full-height curtain (`height` offscreen -> `0.0` docked).
-    pub(super) sheet_y: f32,
+    pub sheet_y: f32,
     /// Leading top-left / top-right corner radius (`radius::XL` in flight -> `0.0` docked).
-    pub(super) top_radius: f32,
+    pub top_radius: f32,
     /// Subtle vertical parallax lag (`+20px` -> `0px`) for foreground lyrics content.
     pub(super) content_parallax_y: f32,
     /// Smooth foreground opacity (`0.0` -> `1.0`) while the solid curtain travels.
@@ -103,7 +103,8 @@ pub(super) struct LyricsCurtainGeometry {
 
 /// Computes the curtain's vertical travel, top-edge corner docking, and
 /// foreground parallax/opacity choreography from spring `progress` (`0.0..=1.0`).
-pub(super) fn lyrics_curtain_geometry(height: f32, progress: f32) -> LyricsCurtainGeometry {
+#[must_use]
+pub fn lyrics_curtain_geometry(height: f32, progress: f32) -> LyricsCurtainGeometry {
     let t = progress.clamp(0.0, 1.0);
     let sheet_y = (1.0 - t) * height;
     let dock = ((t - 0.85) / 0.15).clamp(0.0, 1.0);
@@ -123,7 +124,7 @@ pub(super) fn lyrics_curtain_geometry(height: f32, progress: f32) -> LyricsCurta
 
 // The stage image carries the curtain's corner clip. Do not add a
 // second, full-window rounded layer to this translated viewport.
-fn stage_viewport(
+pub fn stage_viewport(
     frame: &mut Frame,
     list: &portico_app::gfx::DisplayList,
     revision: u64,
@@ -154,7 +155,7 @@ struct QueueItem<'a> {
     position: usize,
     title: &'a str,
     metadata: Option<&'a str>,
-    artwork: Option<ArtworkTexture>,
+    artwork: Option<&'a ArtworkTexture>,
     playback: kit::PlaybackMark,
     context_target: bool,
 }
@@ -223,10 +224,18 @@ pub fn take_ui_frame_dirty() -> bool {
     kit::take_frame_dirty()
 }
 
+/// Remaining dwell delay until a hovered tooltip reveals, drained once per
+/// frame so the event loop can schedule a native timer wake instead of
+/// spawning a dedicated OS thread.
+#[must_use]
+pub fn take_tooltip_wake_delay() -> Option<std::time::Duration> {
+    kit::take_tooltip_wake_delay()
+}
+
 /// Artwork sources the frame draws from.
 #[derive(Clone, Copy)]
 pub struct Galleries<'a> {
-    pub current: Option<ArtworkTexture>,
+    pub current: Option<&'a ArtworkTexture>,
     pub playlists: &'a RefCell<ArtworkGallery<PlaylistId>>,
     pub queue: &'a ArtworkGallery<TrackId>,
     pub albums: &'a RefCell<ArtworkGallery<u64>>,
@@ -321,6 +330,16 @@ pub struct StageHost<'a> {
     pub visuals: &'a wavora_visuals::SharedVisualState,
     pub compositor: &'a mut Option<StageCompositor>,
     pub input: &'a portico_app::ui::Input,
+    pub platform: &'a dyn wavora_platform::PlatformHost,
+}
+
+/// Borrowed VFX inspector and desktop-action handles routed from [`build`]
+/// into Settings → VFX.
+pub(super) struct VfxHost<'a> {
+    pub renderer: &'a mut VisualRenderer,
+    pub device: Option<&'a portico_app::gfx::Device>,
+    pub visuals: &'a SharedVisualState,
+    pub platform: &'a dyn wavora_platform::PlatformHost,
 }
 
 /// Optics releases a scroll node while its page is absent. Keep the offset
@@ -387,34 +406,15 @@ pub fn build(
         .and_then(|host| host.renderer.vfx().active_accent());
     let palette = style::palette_for_accent(app, vfx_accent);
     style::install(palette);
-    kit::SLIDER_FOCUSED.set(false);
     kit::begin_tooltip_frame();
     equalizer::begin_frame();
-    let base_theme = palette.theme().with_bg(palette.canvas);
+    let frame_theme = palette.theme().with_bg(palette.canvas);
     let lyrics_visible = app.lyrics_sheet_visible();
     if (app.view != View::Playlists && !playlist_dialog.creating_for_track()) || lyrics_visible {
         playlist_dialog.close(frame, galleries);
     }
     let lyrics_settled = app.lyrics_sheet_settled_open();
     let lyrics_progress = app.lyrics_sheet_progress();
-    // Optics emits scrollbars at `portico_ui_end` using the frame's active
-    // `ui->theme` (after any scoped `with_theme` has already popped). Setting
-    // transparent scrollbar tokens and disabling scrollbar auto-hide animation
-    // on the frame theme while the immersive Lyrics curtain is visible
-    // guarantees zero scrollbar chrome and zero wasted fade-timer frames.
-    let frame_theme = if lyrics_visible {
-        base_theme
-            .with_scrollbar_width(0.0001)
-            .with_scrollbar_edge_inset(0.0)
-            .with_scrollbar_content_gap(0.0)
-            .with_scrollbar_auto_hide(false)
-            .with_scrollbar_track_color(Color::TRANSPARENT)
-            .with_scrollbar_thumb_color(Color::TRANSPARENT)
-            .with_scrollbar_thumb_hover_color(Color::TRANSPARENT)
-            .with_scrollbar_thumb_active_color(Color::TRANSPARENT)
-    } else {
-        base_theme
-    };
     frame.set_theme(frame_theme);
     let language = app.language();
     let shell = shell_geometry(width, height, app.queue_panel_progress());
@@ -454,9 +454,12 @@ pub fn build(
         let shell_stage_host = if lyrics_visible {
             None
         } else {
-            stage_host
-                .take()
-                .map(|host| (host.renderer, host.device, host.visuals))
+            stage_host.take().map(|host| VfxHost {
+                renderer: host.renderer,
+                device: host.device,
+                visuals: host.visuals,
+                platform: host.platform,
+            })
         };
         frame
             .column()
@@ -587,7 +590,7 @@ pub fn build(
             let features = app.live_audio_features();
             let track_pos_sec = (app.smooth_position_ms() as f32) * 0.001;
             let is_playing = app.playback_state.is_playing();
-            let artwork_arg = galleries.current.map(|tex| (tex.raw, tex.revision));
+            let artwork_arg = galleries.current.map(|tex| (tex.raw(), tex.revision));
             let (px, py) = app.pointer_pos();
             let over_chrome = geometry.hit_contains(
                 px,
@@ -657,10 +660,7 @@ pub fn build(
                         }
                         let compositor = host.compositor.as_mut()?;
                         let display_scale = frame.scale();
-                        #[allow(unsafe_code)]
-                        let text_scale = unsafe {
-                            portico_app::ui::sys::portico_ui_text_scale(frame.as_raw().cast_const())
-                        };
+                        let text_scale = frame.text_scale();
                         compositor.capture(
                             &search_buf.fonts.resolved,
                             device,
@@ -948,6 +948,10 @@ pub fn build(
     transient_toast(app, frame, app_icons, width, height);
     kit::render_tooltip(frame, height);
     equalizer::end_frame();
+    app.set_text_input_focused(matches!(
+        frame.focused_role(),
+        portico_app::ui::A11yRole::TextField | portico_app::ui::A11yRole::TextArea
+    ));
     action.filter(|_| !playlist_dialog.is_open())
 }
 
@@ -996,20 +1000,22 @@ pub(super) fn build_vfx_pointer_input(
 }
 
 pub(super) fn build_vfx_lyric_frame(app: &App) -> Option<wavora_visuals::vfx::VfxLyricFrame> {
-    // Keep only the last three slots. Adjacent windows rotate existing cues,
-    // and a refreshed sidecar has a new generation even for the same track.
-    type Slot = Option<std::sync::Arc<wavora_visuals::vfx::VfxLyricCue>>;
+    // Retain a bounded cache of active + lookahead Arc cues so advancing cues
+    // (`lookahead -> next -> current -> prev`) reuse identical Arcs with zero
+    // re-allocation, while a refreshed sidecar carries a new generation.
+    const EXTRA_LOOKAHEAD_CUES: usize = 2;
+    type CueArc = std::sync::Arc<wavora_visuals::vfx::VfxLyricCue>;
     thread_local! {
-        static SLOTS: std::cell::RefCell<[Slot; 3]> = const { std::cell::RefCell::new([None, None, None]) };
+        static CACHE: std::cell::RefCell<Vec<CueArc>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     let doc = app.lyrics()?;
     let pos_ms = app.smooth_position_ms();
     let window = app.lyric_window_at(pos_ms)?;
     let (generation, timings) = app.lyric_timings()?;
-    let previous = SLOTS.take();
-    let to_vfx_cue = |idx: usize| {
+    let previous = CACHE.take();
+    let to_vfx_cue = |idx: usize| -> CueArc {
         let key = (generation << 32) | (idx as u64 + 1);
-        if let Some(cached) = previous.iter().flatten().find(|c| c.key == key) {
+        if let Some(cached) = previous.iter().find(|c| c.key == key) {
             return std::sync::Arc::clone(cached);
         }
         let cue = &doc.cues[idx];
@@ -1054,16 +1060,34 @@ pub(super) fn build_vfx_lyric_frame(app: &App) -> Option<wavora_visuals::vfx::Vf
             role: if is_backing { 1.0 } else { 0.0 },
         })
     };
-    let slots = [window.prev, window.current, window.next].map(|i| i.map(to_vfx_cue));
-    SLOTS.set(slots.clone());
-    let [prev, current, next] = slots;
+    let prev = window.prev.map(to_vfx_cue);
+    let current = window.current.map(to_vfx_cue);
+    let next = window.next.map(to_vfx_cue);
+    let lookahead: Vec<CueArc> = app
+        .lyric_lookahead_after(window.next, EXTRA_LOOKAHEAD_CUES)
+        .into_iter()
+        .map(to_vfx_cue)
+        .collect();
+    let mut retained = Vec::with_capacity(3 + lookahead.len());
+    for slot in [&prev, &current, &next].into_iter().flatten() {
+        retained.push(std::sync::Arc::clone(slot));
+    }
+    for cue in &lookahead {
+        retained.push(std::sync::Arc::clone(cue));
+    }
+    CACHE.set(retained);
     Some(wavora_visuals::vfx::VfxLyricFrame {
         prev,
         current,
         next,
+        lookahead,
         current_progress: window.current_progress,
         current_age_sec: window.current_age_sec,
         prev_age_sec: window.prev_age_sec,
         next_eta_sec: window.next_eta_sec,
+        prev_duration_sec: window.prev_duration_sec,
+        current_duration_sec: window.current_duration_sec,
+        next_duration_sec: window.next_duration_sec,
+        playback_speed: app.playback_speed.as_f32(),
     })
 }

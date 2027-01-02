@@ -50,6 +50,8 @@ fn graphics_dependencies_share_their_sdk_pin_and_link_statically() {
         deps["optics-build"]["version"],
         deps["optics-gfx"]["version"]
     );
+    assert_eq!(deps["portico-build"]["tag"], deps["portico-app"]["tag"]);
+    assert_eq!(deps["portico-build"]["git"].as_str(), Some(PORTICO));
 }
 
 #[test]

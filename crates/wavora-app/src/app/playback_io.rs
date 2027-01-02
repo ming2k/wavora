@@ -20,7 +20,7 @@ struct Request {
 }
 
 type History = Result<(Vec<Track>, Vec<MostPlayedTrack>), CatalogError>;
-type LyricsResult = Result<Option<CurrentLyrics>, String>;
+type LyricsResult = Result<Option<CurrentLyrics>, wavora_media::LyricsLoadError>;
 
 struct Response {
     serial: u64,
@@ -36,6 +36,7 @@ pub(super) struct PlaybackIo {
     wake: Wake,
     serial: Arc<AtomicU64>,
     hint_for: Option<TrackId>,
+    error_hint_for: Option<TrackId>,
 }
 
 fn load(catalog: &Catalog, request: &Request) -> LyricsResult {
@@ -134,6 +135,7 @@ impl PlaybackIo {
             wake,
             serial,
             hint_for: None,
+            error_hint_for: None,
         })
     }
 
@@ -146,6 +148,10 @@ impl PlaybackIo {
 
     pub(super) fn invalidate_lyrics(&mut self) {
         self.serial.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(super) fn expect_error_feedback(&mut self, track: Option<TrackId>) {
+        self.error_hint_for = track;
     }
 }
 
@@ -166,7 +172,7 @@ impl App {
             // A playback-start request can supersede this read while buffering.
             // Keep the hint tied to the track until its current read completes.
             self.playback_io.hint_for = Some(track.id);
-            self.refresh_current_lyrics();
+            self.request_playback_io(false);
         }
     }
 
@@ -182,20 +188,32 @@ impl App {
         {
             self.replace_lyrics(None);
         }
+        if record
+            || self
+                .lyrics_error
+                .as_ref()
+                .is_some_and(|(track, _)| Some(*track) != self.current_track().map(|t| t.id))
+        {
+            self.lyrics_error = None;
+        }
         let Some(track) = self.current_track() else {
             return;
         };
-        let report_missing = self.playback_io.hint_for == Some(track.id);
+        let keep_missing_hint = self.playback_io.hint_for == Some(track.id);
+        let keep_error_hint = self.playback_io.error_hint_for == Some(track.id);
         let request = Request {
             serial: self.playback_io.serial.load(Ordering::Acquire),
             id: track.id,
             uri: track.uri.clone(),
             duration_ms: track.duration_ms,
             record,
-            report_missing: !record || report_missing,
+            report_missing: !record || keep_missing_hint,
         };
-        if !report_missing {
+        if !keep_missing_hint {
             self.playback_io.hint_for = None;
+        }
+        if !keep_error_hint {
+            self.playback_io.error_hint_for = None;
         }
         if self
             .playback_io
@@ -253,21 +271,90 @@ impl App {
                 continue;
             }
             let requested = self.playback_io.hint_for.take() == Some(response.id);
+            let report_error = self.playback_io.error_hint_for.take() == Some(response.id);
             match lyrics {
                 Ok(content) => {
+                    self.lyrics_error = None;
                     if content.is_none() && requested && self.lyrics_sheet_open {
                         self.set_toast(text(self.language, Key::LyricsMissing).to_owned(), false);
                     }
                     self.replace_lyrics(content);
                 }
                 Err(e) => {
+                    eprintln!("Could not load lyrics: {e}");
+                    let toast = format_lyrics_load_error(self.language, &e);
                     self.replace_lyrics(None);
-                    self.set_toast(
-                        format!("{}: {e}", text(self.language, Key::LyricsLoadFailed)),
-                        true,
-                    );
+                    self.lyrics_error = Some((response.id, e));
+                    if self.lyrics_sheet_open || report_error {
+                        self.set_toast(toast, true);
+                    }
                 }
             }
         }
+    }
+}
+
+fn lyrics_failure_reason_key(kind: wavora_media::LyricsFailureKind) -> Key {
+    match kind {
+        wavora_media::LyricsFailureKind::UnsupportedUri => Key::LyricsErrorLocalFileRequired,
+        wavora_media::LyricsFailureKind::Io => Key::LyricsErrorReadFailed,
+        wavora_media::LyricsFailureKind::InvalidEncoding => Key::LyricsErrorInvalidEncoding,
+        wavora_media::LyricsFailureKind::TooLarge => Key::LyricsErrorTooLarge,
+        wavora_media::LyricsFailureKind::InvalidAudioMetadata => {
+            Key::LyricsErrorInvalidAudioMetadata
+        }
+        wavora_media::LyricsFailureKind::InvalidTtml => Key::LyricsErrorInvalidTtml,
+        wavora_media::LyricsFailureKind::InvalidLrc => Key::LyricsErrorInvalidLrc,
+        wavora_media::LyricsFailureKind::InvalidSylt => Key::LyricsErrorInvalidSylt,
+        wavora_media::LyricsFailureKind::EmptyOrInvalidText => Key::LyricsErrorEmptyOrInvalidText,
+        wavora_media::LyricsFailureKind::MediaBindingMismatch => Key::LyricsErrorMediaMismatch,
+    }
+}
+
+fn lyrics_error_parts(
+    language: Language,
+    error: &wavora_media::LyricsLoadError,
+) -> Option<(Option<String>, &'static str)> {
+    let primary = error.primary()?;
+    let reason = text(language, lyrics_failure_reason_key(primary.kind));
+    let source = match &primary.origin {
+        Some(wavora_media::LyricsOrigin::Sidecar(path)) => path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned()),
+        Some(wavora_media::LyricsOrigin::Embedded { .. }) => {
+            Some(text(language, Key::LyricsSourceEmbedded).to_owned())
+        }
+        None => None,
+    };
+    Some((source, reason))
+}
+
+pub(super) fn format_lyrics_load_error(
+    language: Language,
+    error: &wavora_media::LyricsLoadError,
+) -> String {
+    let prefix = text(language, Key::LyricsLoadFailed);
+    let Some((source, reason)) = lyrics_error_parts(language, error) else {
+        return prefix.to_owned();
+    };
+    match (language, source) {
+        (Language::SimplifiedChinese, Some(source)) => format!("{prefix}（{source}）：{reason}"),
+        (Language::SimplifiedChinese, None) => format!("{prefix}：{reason}"),
+        (Language::English, Some(source)) => format!("{prefix} ({source}): {reason}"),
+        (Language::English, None) => format!("{prefix}: {reason}"),
+    }
+}
+
+pub(super) fn format_lyrics_load_error_detail(
+    language: Language,
+    error: &wavora_media::LyricsLoadError,
+) -> String {
+    let Some((source, reason)) = lyrics_error_parts(language, error) else {
+        return text(language, Key::LyricsLoadFailed).to_owned();
+    };
+    match (language, source) {
+        (Language::SimplifiedChinese, Some(source)) => format!("{source}：{reason}"),
+        (Language::English, Some(source)) => format!("{source}: {reason}"),
+        (_, None) => reason.to_owned(),
     }
 }

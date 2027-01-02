@@ -1,5 +1,4 @@
 use super::*;
-use std::path::Path;
 use wavora_fonts::{Catalog, Source, Typography};
 
 const PAGE: usize = 5;
@@ -242,9 +241,9 @@ fn choices_list(
     }
     if kit::button_sm(frame, "import", t(Key::FontImport), None, Tone::Filled).clicked
         && let Some(path) = portico_app::window::pick_file(Some(t(Key::FontImport)))
-            .and_then(|uri| portico_app::window::file_uri_to_path(&uri))
+            .and_then(|uri| wavora_media::file_uri_to_path(&uri))
     {
-        match picker.catalog.import(Path::new(&path)) {
+        match picker.catalog.import(&path) {
             Ok(faces) => {
                 picker.imported = true;
                 picker.imports = picker.catalog.imports();
@@ -259,7 +258,7 @@ fn choices_list(
         }
     }
     let old = picker.query.as_str().into_owned();
-    let search = kit::search_field(
+    let _search = kit::search_field(
         frame,
         "font-search",
         &mut picker.query,
@@ -268,7 +267,6 @@ fn choices_list(
         icons,
         width - kit::CARD_PADDING * 2.,
     );
-    app.text_input_focused |= search.focused;
     if old != picker.query.as_str() {
         picker.page = 0;
         picker.removing = None;

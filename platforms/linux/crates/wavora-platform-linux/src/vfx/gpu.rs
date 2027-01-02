@@ -3,15 +3,14 @@
 
 #![allow(unsafe_code)]
 
-use crate::vfx::abi::{
-    VFX_ACCUM_CHANNELS, VFX_AUDIO_TEX_HEIGHT, VFX_AUDIO_TEX_WIDTH, VFX_FLAG_HAS_BACKDROP,
-    VFX_FLAG_HAS_TRACK_INFO, VFX_PARTICLE_STRIDE_WORDS, VFX_UNIFORM_TEX_WIDTH, VfxPushConstants,
-    VfxUniforms,
-};
-use crate::vfx::compiler::{VFX_PARTICLE_WORKGROUP_SIZE, VFX_WORKGROUP_SIZE};
 use optics_gfx::{Device, Format, sys};
 use std::ffi::c_void;
 use std::ptr;
+use wavora_visuals::vfx::{
+    VFX_ACCUM_CHANNELS, VFX_AUDIO_TEX_HEIGHT, VFX_AUDIO_TEX_WIDTH, VFX_FLAG_HAS_BACKDROP,
+    VFX_FLAG_HAS_TRACK_INFO, VFX_PARTICLE_STRIDE_WORDS, VFX_PARTICLE_WORKGROUP_SIZE,
+    VFX_UNIFORM_TEX_WIDTH, VFX_WORKGROUP_SIZE, VfxPushConstants, VfxUniforms,
+};
 
 /// Mirrors `OPTICS_GFX_BINDLESS_INVALID` (`UINT32_C(0xffffffff)`) in
 /// `<optics/gfx/core.h>` (not emitted by bindgen because of `UINT32_C`).
@@ -471,6 +470,10 @@ pub struct VfxGpuState {
     overlay: PingPongTarget,
     post: PingPongTarget,
     lyric_slots: [Option<(u64, RawGpuImage)>; 3],
+    /// Bounded pool (at most 3) of evicted lyric textures reused in place via
+    /// `upload_all` to avoid per-cue Vulkan image creation/destruction churn
+    /// under rapid lyric updates (ADR-0027 `INV-SYNC-08`).
+    recycled_lyric_images: Vec<RawGpuImage>,
     track_info_slot: Option<(u64, RawGpuImage)>,
     main_pipeline: Option<VfxComputePipeline>,
     buffer_a_pipeline: Option<VfxComputePipeline>,
@@ -521,6 +524,7 @@ impl VfxGpuState {
             overlay: PingPongTarget::default(),
             post: PingPongTarget::default(),
             lyric_slots: [None, None, None],
+            recycled_lyric_images: Vec::new(),
             track_info_slot: None,
             main_pipeline: None,
             buffer_a_pipeline: None,
@@ -614,6 +618,7 @@ impl VfxGpuState {
             p.reset_accum();
         }
         self.post.reset();
+        self.recycled_lyric_images.clear();
     }
 
     /// Clears all active GPU particle pools and HDR accumulators (e.g., on
@@ -639,16 +644,28 @@ impl VfxGpuState {
 
     /// Migrates already-resident lyric textures into their target
     /// `{0=prev, 1=curr, 2=next}` slots by matching `CueKey` (e.g. `next → curr`,
-    /// `curr → prev`) with zero allocation or VRAM upload (ADR-0013 `INV-SYNC-04`).
+    /// `curr → prev`) with zero allocation or VRAM upload, recycling any
+    /// evicted image handles into the bounded reuse pool (ADR-0013 `INV-SYNC-04`,
+    /// ADR-0027 `INV-SYNC-08`).
     ///
     /// Returns `[bool; 3]` indicating which slots already hold the desired key
     /// (or are intentionally empty when `desired_keys[i]` is `None`).
     pub fn sync_lyric_slot_keys(&mut self, desired_keys: [Option<u64>; 3]) -> [bool; 3] {
-        migrate_lyric_slots(&mut self.lyric_slots, desired_keys)
+        migrate_lyric_slots_with_pool(
+            &mut self.lyric_slots,
+            desired_keys,
+            &mut self.recycled_lyric_images,
+        )
     }
 
     pub(super) fn invalidate_text(&mut self) {
-        self.lyric_slots = [None, None, None];
+        for slot in &mut self.lyric_slots {
+            if let Some((_, img)) = slot.take()
+                && self.recycled_lyric_images.len() < 3
+            {
+                self.recycled_lyric_images.push(img);
+            }
+        }
         self.track_info_slot = None;
     }
 
@@ -706,7 +723,8 @@ impl VfxGpuState {
     }
 
     /// Uploads a rasterized semantic lyric texture for slot `0=prev, 1=curr, 2=next`
-    /// only when its `key` changes.
+    /// only when its `key` changes, reusing matching-size GPU images in place
+    /// via `upload_all` whenever available (ADR-0027 `INV-SYNC-08`).
     ///
     /// # Errors
     /// Returns an error if the texture cannot be created or updated.
@@ -718,15 +736,36 @@ impl VfxGpuState {
         size: (u32, u32),
         rgba: Option<&[u8]>,
     ) -> Result<(), String> {
-        let Some(target) = self.lyric_slots.get_mut(slot) else {
+        if slot >= self.lyric_slots.len() {
             return Ok(());
-        };
+        }
         match (cue_key, rgba) {
             (Some(key), Some(bytes)) if size.0 > 0 && size.1 > 0 => {
-                if target
+                if self.lyric_slots[slot]
                     .as_ref()
                     .is_some_and(|(k, img)| *k == key && img.size() == size)
                 {
+                    return Ok(());
+                }
+                if let Some((slot_key, img)) = self.lyric_slots[slot].as_mut()
+                    && img.size() == size
+                {
+                    img.upload_all(bytes)?;
+                    *slot_key = key;
+                    return Ok(());
+                }
+                if let Some(pos) = self
+                    .recycled_lyric_images
+                    .iter()
+                    .position(|img| img.size() == size)
+                {
+                    let img = self.recycled_lyric_images.swap_remove(pos);
+                    img.upload_all(bytes)?;
+                    if let Some((_, old)) = self.lyric_slots[slot].replace((key, img))
+                        && self.recycled_lyric_images.len() < 3
+                    {
+                        self.recycled_lyric_images.push(old);
+                    }
                     return Ok(());
                 }
                 let img = RawGpuImage::create(
@@ -736,10 +775,18 @@ impl VfxGpuState {
                     sys::optics_gfx_image_usage::OPTICS_GFX_IMAGE_USAGE_SAMPLED,
                     Some(bytes),
                 )?;
-                *target = Some((key, img));
+                if let Some((_, old)) = self.lyric_slots[slot].replace((key, img))
+                    && self.recycled_lyric_images.len() < 3
+                {
+                    self.recycled_lyric_images.push(old);
+                }
             }
             _ => {
-                *target = None;
+                if let Some((_, old)) = self.lyric_slots[slot].take()
+                    && self.recycled_lyric_images.len() < 3
+                {
+                    self.recycled_lyric_images.push(old);
+                }
             }
         }
         Ok(())
@@ -1196,7 +1243,7 @@ impl VfxGpuState {
 
 #[test]
 fn compute_batches_survive_resize_and_pack_replacement() {
-    use crate::vfx::{compile_vfx_particle_wgsl, compile_vfx_wgsl};
+    use wavora_visuals::vfx::{compile_vfx_particle_wgsl, compile_vfx_wgsl};
 
     let device = match Device::new(true, &[], &[], 0) {
         Ok(device) => device,
@@ -1278,10 +1325,13 @@ fn compute_batches_survive_resize_and_pack_replacement() {
 }
 
 /// Migrates existing keyed resources across `{0=prev, 1=curr, 2=next}` slots
-/// in O(1) without reallocating or re-uploading matching keys.
-pub(crate) fn migrate_lyric_slots<T>(
+/// in O(1) without reallocating or re-uploading matching keys, pushing any
+/// evicted resources into `recycled` (bounded to at most 3 entries) for
+/// in-place reuse.
+pub(crate) fn migrate_lyric_slots_with_pool<T>(
     slots: &mut [Option<(u64, T)>; 3],
     desired_keys: [Option<u64>; 3],
+    recycled: &mut Vec<T>,
 ) -> [bool; 3] {
     let mut pool = [slots[0].take(), slots[1].take(), slots[2].take()];
     let mut satisfied = [false; 3];
@@ -1299,29 +1349,89 @@ pub(crate) fn migrate_lyric_slots<T>(
             satisfied[slot_idx] = true;
         }
     }
+    for leftover in pool.into_iter().flatten() {
+        if recycled.len() < 3 {
+            recycled.push(leftover.1);
+        }
+    }
     satisfied
 }
 
 #[test]
-fn migrate_lyric_slots_rotates_handles_zero_copy_on_cue_advance() {
+fn migrate_lyric_slots_rotates_handles_zero_copy_and_recycles_evicted_textures() {
     let mut slots: [Option<(u64, &'static str)>; 3] = [
         Some((10, "tex10")),
         Some((11, "tex11")),
         Some((12, "tex12")),
     ];
+    let mut recycled = Vec::new();
 
-    // Cue advances by 1: prev=11, curr=12, next=13.
-    let hits = migrate_lyric_slots(&mut slots, [Some(11), Some(12), Some(13)]);
+    // Cue advances by 1: prev=11, curr=12, next=13. tex10 is recycled for reuse.
+    let hits =
+        migrate_lyric_slots_with_pool(&mut slots, [Some(11), Some(12), Some(13)], &mut recycled);
     assert_eq!(hits, [true, true, false]);
     assert_eq!(slots[0], Some((11, "tex11")));
     assert_eq!(slots[1], Some((12, "tex12")));
     assert_eq!(slots[2], None);
+    assert_eq!(recycled, vec!["tex10"]);
 
     // Steady-state frame with identical keys: all 3 hit with zero work.
     slots[2] = Some((13, "tex13"));
-    let steady = migrate_lyric_slots(&mut slots, [Some(11), Some(12), Some(13)]);
+    let steady =
+        migrate_lyric_slots_with_pool(&mut slots, [Some(11), Some(12), Some(13)], &mut recycled);
     assert_eq!(steady, [true, true, true]);
     assert_eq!(slots[0], Some((11, "tex11")));
     assert_eq!(slots[1], Some((12, "tex12")));
     assert_eq!(slots[2], Some((13, "tex13")));
+    assert_eq!(recycled, vec!["tex10"]);
+
+    // Clearing all slots bounds the recycle pool to at most 3 images.
+    let cleared = migrate_lyric_slots_with_pool(&mut slots, [None, None, None], &mut recycled);
+    assert_eq!(cleared, [true, true, true]);
+    assert_eq!(recycled.len(), 3);
+}
+
+#[test]
+fn rapid_lyric_rotations_recycle_gpu_images_in_place() {
+    let device = match Device::new(true, &[], &[], 0) {
+        Ok(device) => device,
+        Err(error) => {
+            assert!(
+                std::env::var("OPTICS_TEST_REQUIRE_GPU").as_deref() != Ok("1"),
+                "required GPU unavailable: {error:?}"
+            );
+            eprintln!("skipping GPU lyric recycle test without GPU: {error:?}");
+            return;
+        }
+    };
+    let mut gpu = VfxGpuState::new(&device).unwrap();
+    let rgba = vec![128_u8; 64 * 16 * 4];
+    let mut seen_ptrs = std::collections::HashSet::new();
+
+    // Populate all 3 slots initially (keys 1, 2, 3).
+    assert_eq!(
+        gpu.sync_lyric_slot_keys([Some(1), Some(2), Some(3)]),
+        [false, false, false]
+    );
+    for (slot, key) in [(0, 1), (1, 2), (2, 3)] {
+        gpu.update_lyric_texture(&device, slot, Some(key), (64, 16), Some(&rgba))
+            .unwrap();
+        seen_ptrs.insert(gpu.lyric_slots[slot].as_ref().unwrap().1.as_raw() as usize);
+    }
+    assert_eq!(seen_ptrs.len(), 3);
+
+    // Advance rapidly through 12 cues: every rotation must reuse the original
+    // 3 RawGpuImage instances in place via `upload_all` without fresh creates.
+    for next_key in 4_u64..=15 {
+        let hits =
+            gpu.sync_lyric_slot_keys([Some(next_key - 2), Some(next_key - 1), Some(next_key)]);
+        assert_eq!(hits, [true, true, false]);
+        gpu.update_lyric_texture(&device, 2, Some(next_key), (64, 16), Some(&rgba))
+            .unwrap();
+        let ptr = gpu.lyric_slots[2].as_ref().unwrap().1.as_raw() as usize;
+        assert!(
+            seen_ptrs.contains(&ptr),
+            "expected recycled GPU image handle on cue {next_key}"
+        );
+    }
 }

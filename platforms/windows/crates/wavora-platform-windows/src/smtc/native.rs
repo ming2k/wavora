@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crossbeam_channel::{Receiver, Sender, bounded};
+use wavora_platform::WakeFn;
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Media::{
     MediaPlaybackStatus, MediaPlaybackType, PlaybackPositionChangeRequestedEventArgs,
@@ -17,12 +18,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::System::WinRT::{
     ISystemMediaTransportControlsInterop, RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
-use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
-use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 use windows::core::{HSTRING, Result, factory};
-
-pub(super) type Wake = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Command {
@@ -34,7 +30,7 @@ pub(super) enum Command {
     Seek { selection: u64, ms: u64 },
 }
 
-fn send(queue: &Sender<Command>, wake: &Wake, command: Command) {
+fn send(queue: &Sender<Command>, wake: &WakeFn, command: Command) {
     if queue.try_send(command).is_ok() {
         wake();
     }
@@ -56,28 +52,6 @@ fn seek_command(selection: u64, requested: TimeSpan) -> Option<Command> {
         selection,
         ms: ticks / TICKS_PER_MS.cast_unsigned(),
     })
-}
-
-/// Assign the same identity as the installed Start menu shortcut before
-/// Portico creates the taskbar window.
-#[allow(unsafe_code)]
-pub(super) fn set_app_id(id: &str) -> Result<()> {
-    // SAFETY: HSTRING keeps the UTF-16 application ID alive for the call.
-    unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(id)) }
-}
-
-// An active HWND is thread-local. Wait for activation when Windows launches
-// us in the background. Never attach controls to another process's window.
-#[allow(unsafe_code)]
-pub(super) fn active_window() -> Option<HWND> {
-    let mut process = 0;
-    // SAFETY: GetActiveWindow takes no arguments. process is a valid out parameter.
-    let window = unsafe { GetActiveWindow() };
-    if window.0.is_null() {
-        return None;
-    }
-    unsafe { GetWindowThreadProcessId(window, Some(&raw mut process)) };
-    (process == std::process::id()).then_some(window)
 }
 
 // A successful RoInitialize, including S_FALSE on an existing STA, requires
@@ -103,12 +77,14 @@ pub(super) struct Native {
 
 impl Native {
     #[allow(unsafe_code)]
-    pub(super) fn connect(window: HWND, wake: Wake) -> Result<Self> {
-        // SAFETY: Portico's Win32 UI thread uses a single-threaded apartment.
+    pub(super) fn connect(window: HWND, wake: WakeFn) -> Result<Self> {
+        // SAFETY: Portico's Win32 UI thread initializes and guarantees a
+        // single-threaded COM apartment (Portico ADR-0008 / thread-safety.md).
         unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
         let apartment = Apartment(PhantomData);
         let factory = factory::<Controls, ISystemMediaTransportControlsInterop>()?;
-        // SAFETY: The caller obtained this process's live active HWND on this thread.
+        // SAFETY: `window` is the live Win32 HWND created by Portico on this
+        // UI thread and delivered via `StartHost::native_surface()`.
         let controls: Controls = unsafe { factory.GetForWindow(window)? };
         let (tx, requests) = bounded(32);
         let queue = tx.clone();

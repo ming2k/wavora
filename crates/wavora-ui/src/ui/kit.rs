@@ -26,7 +26,6 @@ const TOOLTIP_ID: &str = "##wavora-tooltip";
 
 thread_local! {
     static UI_ANIMATIONS_PENDING: Cell<bool> = const { Cell::new(false) };
-    pub(crate) static SLIDER_FOCUSED: Cell<bool> = const { Cell::new(false) };
     static UI_FRAME_DIRTY: Cell<bool> = const { Cell::new(false) };
     static INDICATOR_SPRINGS: RefCell<HashMap<String, IndicatorSpring>> =
         RefCell::new(HashMap::new());
@@ -34,13 +33,13 @@ thread_local! {
     /// tactile travel when dragging, stepping, resetting, or switching presets.
     static FADER_VISUAL_STATE: RefCell<HashMap<String, (f32, Instant)>> =
         RefCell::new(HashMap::new());
-    static FOCUSED_INPUT_ID: RefCell<Option<String>> = const { RefCell::new(None) };
     static SEARCH_FOCUS_REQUESTED: Cell<bool> = const { Cell::new(false) };
     static TOOLTIP_STATE: RefCell<TooltipState> = RefCell::new(TooltipState::default());
 }
 
-/// Native Optics slider knob extent (`14.0 px` in `portico-ui`), matched 1:1 by
-/// our hardware fader caps so pointer drag tracks the cap with zero parallax.
+/// Hardware fader cap extent along the travel axis, passed explicitly through
+/// `SliderOpts::knob_size` so Portico's hit-testing and Wavora's custom cap
+/// align 1:1 with zero parallax.
 pub(super) const FADER_CAP_TRAVEL_EXTENT: f32 = 14.0;
 
 /// Configuration for the default app-level hardware-fader sliders
@@ -60,20 +59,17 @@ pub struct FaderOpts {
     pub active_value: bool,
     /// Whether the control is enabled (dims fill and cap indicator when false).
     pub enabled: bool,
-    /// Opaque parent surface color masking Optics' default slider skin.
-    pub backdrop: Color,
 }
 
 impl FaderOpts {
-    /// Unipolar default fader sitting on `backdrop`.
+    /// Unipolar default fader.
     #[must_use]
-    pub const fn unipolar(backdrop: Color) -> Self {
+    pub const fn unipolar() -> Self {
         Self {
             step: 0.0,
             neutral: None,
             active_value: false,
             enabled: true,
-            backdrop,
         }
     }
 }
@@ -204,12 +200,13 @@ struct TooltipState {
     dismissed_id: Option<String>,
     shown: bool,
     last_shown_at: Option<Instant>,
-    scheduled_deadline: Option<Instant>,
+    pending_wake: Option<Duration>,
 }
 
 impl TooltipState {
     fn begin_frame(&mut self) {
         self.candidate = None;
+        self.pending_wake = None;
     }
 
     fn record(&mut self, id: &str, label: &str, rect: Rect, hovered: bool, clicked: bool) {
@@ -222,7 +219,7 @@ impl TooltipState {
                 self.active_id = None;
                 self.hover_since = None;
                 self.shown = false;
-                self.scheduled_deadline = None;
+                self.pending_wake = None;
             }
         }
         if hovered && rect.w > 0.0 && rect.h > 0.0 {
@@ -243,7 +240,7 @@ impl TooltipState {
             self.active_id = None;
             self.hover_since = None;
             self.dismissed_id = None;
-            self.scheduled_deadline = None;
+            self.pending_wake = None;
             return TooltipDecision::Hide;
         };
 
@@ -254,7 +251,7 @@ impl TooltipState {
             self.shown = false;
             self.active_id = None;
             self.hover_since = None;
-            self.scheduled_deadline = None;
+            self.pending_wake = None;
             return TooltipDecision::Hide;
         }
 
@@ -275,14 +272,14 @@ impl TooltipState {
             } else {
                 now
             });
-            self.scheduled_deadline = None;
+            self.pending_wake = None;
         }
 
         let elapsed = now.saturating_duration_since(self.hover_since.unwrap_or(now));
         if elapsed >= TOOLTIP_SHOW_DELAY {
             self.shown = true;
             self.last_shown_at = Some(now);
-            self.scheduled_deadline = None;
+            self.pending_wake = None;
             TooltipDecision::Show(target)
         } else {
             self.shown = false;
@@ -291,58 +288,17 @@ impl TooltipState {
     }
 }
 
-#[cfg(not(test))]
-fn schedule_tooltip_wakeup(deadline: Instant) {
-    use std::sync::{Condvar, Mutex, OnceLock};
-
-    static WAKEUP: OnceLock<(Mutex<Option<Instant>>, Condvar)> = OnceLock::new();
-    let pair = WAKEUP.get_or_init(|| {
-        let state = (Mutex::new(None::<Instant>), Condvar::new());
-        let _ = std::thread::Builder::new()
-            .name("wavora-tooltip-timer".into())
-            .spawn(|| {
-                let (lock, cvar) = WAKEUP.wait();
-                let mut guard = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                loop {
-                    let Some(target) = *guard else {
-                        guard = cvar
-                            .wait(guard)
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        continue;
-                    };
-                    let now = Instant::now();
-                    if now >= target {
-                        *guard = None;
-                        drop(guard);
-                        portico_app::Application::request_frame();
-                        guard = lock
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    } else {
-                        let (next, _) = cvar
-                            .wait_timeout(guard, target.saturating_duration_since(now))
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        guard = next;
-                    }
-                }
-            });
-        state
-    });
-    let (lock, cvar) = pair;
-    if let Ok(mut guard) = lock.lock() {
-        *guard = Some(deadline);
-        cvar.notify_one();
-    }
-}
-
-#[cfg(test)]
-fn schedule_tooltip_wakeup(_deadline: Instant) {}
-
 /// Reset per-frame tooltip candidate tracking. Call once at the start of `ui::build`.
 pub fn begin_tooltip_frame() {
     TOOLTIP_STATE.with_borrow_mut(TooltipState::begin_frame);
+}
+
+/// Returns the remaining dwell delay until a hovered tooltip should reveal,
+/// resetting the per-frame wakeup slot for the event loop to schedule via
+/// `portico_app::window::schedule_wake_ms`.
+#[must_use]
+pub fn take_tooltip_wake_delay() -> Option<Duration> {
+    TOOLTIP_STATE.with_borrow_mut(|state| state.pending_wake.take())
 }
 
 /// Immediately hide and clear any active or pending hover tooltip (e.g. while
@@ -353,7 +309,7 @@ pub fn dismiss_tooltip() {
         state.active_id = None;
         state.hover_since = None;
         state.shown = false;
-        state.scheduled_deadline = None;
+        state.pending_wake = None;
     });
 }
 
@@ -395,20 +351,18 @@ fn tooltip_anchor_rect(target: Rect, tooltip_height: f32, viewport_height: f32) 
 pub fn render_tooltip(frame: &mut Frame, viewport_height: f32) {
     let now = Instant::now();
     let overlay_open = frame.has_open_overlay();
-    let decision = TOOLTIP_STATE.with_borrow_mut(|state| {
+    let (decision, visibility_changed) = TOOLTIP_STATE.with_borrow_mut(|state| {
+        let was_shown = state.shown;
         let decision = state.resolve(now, overlay_open);
-        if let TooltipDecision::Wait(remaining) = decision {
-            let deadline = now + remaining;
-            if state
-                .scheduled_deadline
-                .is_none_or(|prev| prev != deadline && deadline < prev)
-            {
-                state.scheduled_deadline = Some(deadline);
-                schedule_tooltip_wakeup(deadline);
-            }
-        }
-        decision
+        state.pending_wake = match decision {
+            TooltipDecision::Wait(remaining) => Some(remaining),
+            TooltipDecision::Show(_) | TooltipDecision::Hide => None,
+        };
+        (decision, was_shown != state.shown)
     });
+    if visibility_changed {
+        mark_frame_dirty();
+    }
 
     if let TooltipDecision::Show(target) = decision {
         let p = palette();
@@ -451,34 +405,6 @@ pub fn render_tooltip(frame: &mut Frame, viewport_height: f32) {
     }
 }
 
-/// Whether the input field `id` held keyboard focus on the previous frame.
-#[must_use]
-pub fn is_input_focused(id: &str) -> bool {
-    FOCUSED_INPUT_ID.with_borrow(|slot| slot.as_deref() == Some(id))
-}
-
-/// Record whether the input field `id` holds keyboard focus this frame.
-pub fn track_input_focus(id: &str, focused: bool) {
-    let changed = FOCUSED_INPUT_ID.with_borrow_mut(|slot| {
-        if focused {
-            if slot.as_deref() == Some(id) {
-                false
-            } else {
-                *slot = Some(id.to_owned());
-                true
-            }
-        } else if slot.as_deref() == Some(id) {
-            *slot = None;
-            true
-        } else {
-            false
-        }
-    });
-    if changed {
-        mark_animation_pending();
-    }
-}
-
 /// Ask the library search field to acquire keyboard focus on the next frame.
 pub fn request_search_focus() {
     SEARCH_FOCUS_REQUESTED.set(true);
@@ -489,14 +415,6 @@ pub fn request_search_focus() {
 #[must_use]
 pub fn take_search_focus_request() -> bool {
     SEARCH_FOCUS_REQUESTED.replace(false)
-}
-
-/// Release keyboard focus from whichever widget currently holds it.
-#[allow(unsafe_code)]
-pub fn clear_focus(frame: &mut Frame) {
-    // SAFETY: `as_raw()` is live inside this frame; 0 is the documented "no widget" id.
-    unsafe { portico_app::ui::sys::portico_ui_set_focus(frame.as_raw(), 0) };
-    mark_animation_pending();
 }
 
 /// Returns whether any UI-owned animation needs another frame, and resets the
@@ -514,7 +432,7 @@ pub fn take_frame_dirty() -> bool {
     UI_FRAME_DIRTY.replace(false)
 }
 
-pub(super) fn mark_animation_pending() {
+pub(crate) fn mark_animation_pending() {
     UI_ANIMATIONS_PENDING.set(true);
     UI_FRAME_DIRTY.set(true);
 }
@@ -1188,13 +1106,15 @@ pub fn text_field(
 ) -> Response {
     let p = palette();
     let motion = frame.motion(id);
-    let focused = request_focus || is_input_focused(id);
+    let field_id = format!("##{id}-input");
+    frame.push_id(id);
+    let focused = request_focus || frame.is_focused(&field_id);
+    frame.pop_id();
     let focus_t = frame.approach(
         &format!("##{id}-focus-t"),
         if focused { 1.0 } else { 0.0 },
         16.0,
     );
-    let field_id = format!("##{id}-input");
     let (well, mut field) = frame
         .row()
         .id(id)
@@ -1257,9 +1177,13 @@ pub fn text_field(
             field
         });
     if well.clicked && !field.focused {
+        frame.push_id(id);
         field.focused = frame.focus(&field_id);
+        frame.pop_id();
     }
-    track_input_focus(id, field.focused);
+    if field.focused != focused {
+        mark_animation_pending();
+    }
     field
 }
 
@@ -1458,10 +1382,10 @@ pub fn slider(
         .height(box_h)
         .show(|frame| {
             frame.stack().width(width).height(box_h).show(|frame| {
-                // Layer 0: Native Optics horizontal slider (pointer drag,
-                // keyboard navigation, focus; never consumes scroll wheel).
+                // Layer 0: Native Portico horizontal slider interaction (pointer drag,
+                // keyboard navigation, focus; custom painted, never consumes scroll wheel).
                 frame.size_next(width, box_h);
-                let raw_changed = frame.slider_with(
+                let resp = frame.slider_response(
                     slider_label,
                     value,
                     min,
@@ -1469,12 +1393,11 @@ pub fn slider(
                     &SliderOpts {
                         step: native_step,
                         vertical: false,
+                        knob_size: cap_w,
+                        custom_paint: true,
                     },
                 );
-                let resp = frame.response();
-                if resp.focused {
-                    SLIDER_FOCUSED.set(true);
-                }
+                let raw_changed = resp.changed;
                 let emphasis = resp.hover_t.max(resp.active_t);
                 let focus_visible = resp.focus_visible;
 
@@ -1506,15 +1429,7 @@ pub fn slider(
                 let cap_left = ratio * travel;
                 let cap_center_x = cap_left + half_cap;
 
-                // Layer 1: Opaque backdrop masking Optics' default slider skin.
-                frame
-                    .row()
-                    .width(width)
-                    .height(box_h)
-                    .bg(opts.backdrop)
-                    .show(|_| {});
-
-                // Layer 2: Optional center neutral datum notch (bipolar mode).
+                // Layer 1: Optional center neutral datum notch (bipolar mode).
                 let anchor_x = if let Some(neutral) = opts.neutral {
                     let neutral_ratio = ((neutral - min) / span).clamp(0.0, 1.0);
                     let neutral_x = neutral_ratio * travel + half_cap;
@@ -1677,9 +1592,9 @@ pub fn vertical_slider(
         .height(height)
         .show(|frame| {
             frame.stack().width(box_w).height(height).show(|frame| {
-                // Layer 0: Native Optics vertical slider.
+                // Layer 0: Native Portico vertical slider interaction (custom painted).
                 frame.size_next(box_w, height);
-                let raw_changed = frame.slider_with(
+                let resp = frame.slider_response(
                     slider_label,
                     value,
                     min,
@@ -1687,12 +1602,11 @@ pub fn vertical_slider(
                     &SliderOpts {
                         step: opts.step,
                         vertical: true,
+                        knob_size: cap_h,
+                        custom_paint: true,
                     },
                 );
-                let resp = frame.response();
-                if resp.focused {
-                    SLIDER_FOCUSED.set(true);
-                }
+                let raw_changed = resp.changed;
                 let emphasis = resp.hover_t.max(resp.active_t);
                 let focus_visible = resp.focus_visible;
                 if raw_changed {
@@ -1705,15 +1619,7 @@ pub fn vertical_slider(
                 let cap_center_y = cap_top + half_cap;
                 let bottom_y = travel + half_cap;
 
-                // Layer 1: Opaque backdrop masking Optics' default slider skin.
-                frame
-                    .column()
-                    .width(box_w)
-                    .height(height)
-                    .bg(opts.backdrop)
-                    .show(|_| {});
-
-                // Layer 2: Tonal vertical groove.
+                // Layer 1: Tonal vertical groove.
                 frame
                     .column()
                     .width(box_w)
@@ -2058,32 +1964,22 @@ pub fn segmented_tabs(
 }
 
 /// Square artwork with rounded corners, or a glyph placeholder.
-///
-/// # Safety contract
-/// `texture`, when present, must contain a live `optics_gfx_image` owned by an
-/// artwork cache that keeps it alive across this frame's build and render.
 pub fn artwork(
     frame: &mut Frame,
     icons: &Icons,
-    texture: Option<ArtworkTexture>,
+    texture: Option<&ArtworkTexture>,
     size: f32,
     round: f32,
     placeholder: Glyph,
 ) {
     let p = palette();
     if let Some(texture) = texture {
-        // Scope the leaf image node by its monotonic upload revision so a
-        // texture replacement always creates a fresh Optics node and never
-        // reuses a stale `cached_dl` under allocator address reuse or 32-bit
-        // pointer hash collisions.
-        frame.push_id_int(i64::try_from(texture.revision).unwrap_or(i64::MAX));
-        // SAFETY: the caller's artwork cache owns the texture for the whole
-        // build/paint/render cycle and only replaces it between frames.
-        #[allow(unsafe_code)]
-        unsafe {
-            frame.image_rounded(texture.raw.cast(), size, size, round);
-        }
-        frame.pop_id();
+        frame
+            .picture(texture.image())
+            .revision(texture.revision)
+            .size(size, size)
+            .corner_radius(round)
+            .show();
         return;
     }
     frame
@@ -2197,7 +2093,7 @@ pub enum ArtworkOverlay {
 pub fn artwork_with_overlay(
     frame: &mut Frame,
     icons: &Icons,
-    texture: Option<ArtworkTexture>,
+    texture: Option<&ArtworkTexture>,
     size: f32,
     round: f32,
     placeholder: Glyph,
@@ -2261,7 +2157,7 @@ pub fn cover_card(
     frame: &mut Frame,
     id: &str,
     icons: &Icons,
-    texture: Option<ArtworkTexture>,
+    texture: Option<&ArtworkTexture>,
     placeholder: Glyph,
     title: &str,
     subtitle: &str,
@@ -2641,22 +2537,31 @@ mod tests {
     }
 
     #[test]
-    fn track_input_focus_requests_redraw_only_on_transition() {
-        let _ = take_animations_pending();
+    fn tooltip_wait_records_event_loop_wake_delay_until_dismissed() {
+        use portico_app::ui::{Input, Ui};
 
-        track_input_focus("library-search", true);
-        assert!(is_input_focused("library-search"));
-        assert!(take_animations_pending());
+        let mut ui = Ui::headless().expect("headless portico ui");
+        let input = Input::new((320.0, 200.0), 1.0 / 60.0);
+        let rect = Rect {
+            x: 20.0,
+            y: 20.0,
+            w: 32.0,
+            h: 32.0,
+        };
+        dismiss_tooltip();
+        assert_eq!(take_tooltip_wake_delay(), None);
 
-        track_input_focus("library-search", true);
-        assert!(!take_animations_pending());
+        ui.frame(&input, |frame| {
+            begin_tooltip_frame();
+            track_tooltip("##wake-test", "Play", rect, true, false);
+            render_tooltip(frame, 200.0);
+        });
+        let delay = take_tooltip_wake_delay().expect("hovering schedules an event-loop wake");
+        assert!(delay > Duration::ZERO && delay <= TOOLTIP_SHOW_DELAY);
+        assert_eq!(take_tooltip_wake_delay(), None);
 
-        track_input_focus("library-search", false);
-        assert!(!is_input_focused("library-search"));
-        assert!(take_animations_pending());
-
-        track_input_focus("library-search", false);
-        assert!(!take_animations_pending());
+        dismiss_tooltip();
+        assert_eq!(take_tooltip_wake_delay(), None);
     }
 
     #[test]
@@ -2752,7 +2657,6 @@ mod tests {
         let mut ui = Ui::headless().expect("headless optics ui");
         let size = (240.0, 60.0);
         let mut val = 0.2_f32;
-        let bg = palette().surface_sunken;
 
         let mut run_frame = |input: &Input, v: &mut f32| {
             ui.frame(input, |frame| {
@@ -2763,7 +2667,7 @@ mod tests {
                     0.0,
                     1.0,
                     200.0,
-                    FaderOpts::unipolar(bg),
+                    FaderOpts::unipolar(),
                 );
             });
             let snap = ui.snapshot().expect("snapshot slider frame");

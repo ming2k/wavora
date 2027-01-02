@@ -10,31 +10,13 @@
 )]
 
 pub mod abi;
+pub mod backend;
 pub mod compiler;
 pub mod conditioning;
-#[cfg(target_os = "linux")]
-pub mod gpu;
 pub mod lyrics_raster;
 pub mod manager;
 pub mod manifest;
 pub mod sentinel;
-#[cfg(optics_dxil_kernel)]
-mod storage;
-
-/// Verify an offscreen Chroma Wave dispatch and pixel readback.
-///
-/// # Errors
-/// Fails if the device or shader cannot produce an opaque, nonuniform frame.
-#[cfg(windows)]
-pub fn check_graphics() -> Result<&'static str, String> {
-    #[cfg(optics_dxil_kernel)]
-    {
-        storage::check()?;
-        Ok("Optics D3D12 Chroma Wave frame OK")
-    }
-    #[cfg(not(optics_dxil_kernel))]
-    Err("This Optics build has no D3D12 storage kernel API".into())
-}
 
 pub use abi::{
     VFX_ACCUM_CHANNELS, VFX_AUDIO_TEX_HEIGHT, VFX_AUDIO_TEX_WIDTH, VFX_CLICK_DRAG_THRESHOLD_PX,
@@ -46,6 +28,11 @@ pub use abi::{
     normalize_loudness_db, normalize_pitch_hz, pack_audio_texture, pack_conditioned_audio_texture,
     pack_smoothed_audio_texture, srgb_to_linear_vec4,
 };
+pub use backend::{
+    BUILTIN_CHROMA_WAVE_ID, BUILTIN_CHROMA_WAVE_WGSL, CompiledPackShaders, UnsupportedVfxBackend,
+    VfxBackendCapabilities, VfxFrameInput, VfxFrameOutput, VfxGpuBackend, VfxRenderPass,
+    compile_pack_shaders,
+};
 pub use compiler::{
     CompiledVfxShader, SPIRV_MAGIC, VFX_COMPILER_ABI_VERSION, VFX_PARTICLE_WORKGROUP_SIZE,
     VFX_WORKGROUP_SIZE, compile_vfx_particle_wgsl, compile_vfx_wgsl, prepare_vfx_particle_shader,
@@ -56,8 +43,6 @@ pub use conditioning::{
     DEFAULT_SMOOTHING, DEFAULT_SPECTRUM_SPATIAL_SMOOTH, DEFAULT_SPECTRUM_TILT, PitchVisualTracker,
     VfxConditioningOverrides, condition_spectrum, condition_spectrum_for_vfx,
 };
-#[cfg(target_os = "linux")]
-pub use gpu::VfxGpuState;
 pub use lyrics_raster::{
     AsyncLyricRasterizer, LYRIC_TEX_HEIGHT, LYRIC_TEX_WIDTH, RasterizedLyric, RasterizedTrackInfo,
     TRACK_INFO_TEX_HEIGHT, TRACK_INFO_TEX_WIDTH, VfxLyricRasterizer,
@@ -85,6 +70,14 @@ mod tests {
     use super::*;
     use std::fs;
     use std::io::Write;
+
+    struct StubBackend(VfxBackendCapabilities);
+
+    impl VfxGpuBackend for StubBackend {
+        fn capabilities(&self) -> VfxBackendCapabilities {
+            self.0
+        }
+    }
 
     #[test]
     fn manifest_parses_valid_v1_toml_and_clamps_bounds() {
@@ -235,7 +228,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     #[test]
     fn runtime_descriptor_arrays_require_a_capability_even_on_cache_hits() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let source = include_str!("builtin_chroma_wave.wgsl");
+        let source = BUILTIN_CHROMA_WAVE_WGSL;
         let original = compile_vfx_wgsl(source, Some(dir.path())).unwrap();
         let mut words = original.spirv.clone();
         assert_eq!(words[1], 0x0001_0300);
@@ -287,8 +280,8 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     #[test]
     fn spirv_validator_accepts_valid_abi_v1_module_and_rejects_violations() {
         // Round-trip our built-in WGSL → SPIR-V bytes → universal `.spv` validator.
-        let compiled = compile_vfx_wgsl(include_str!("builtin_chroma_wave.wgsl"), None)
-            .expect("built-in WGSL must compile");
+        let compiled =
+            compile_vfx_wgsl(BUILTIN_CHROMA_WAVE_WGSL, None).expect("built-in WGSL must compile");
         let mut spv_bytes = Vec::with_capacity(compiled.spirv.len() * 4);
         for word in &compiled.spirv {
             spv_bytes.extend_from_slice(&word.to_le_bytes());
@@ -932,7 +925,7 @@ onset_sensitivity = 1.8
 
     #[test]
     fn builtin_chroma_wave_wgsl_compiles_to_valid_spirv() {
-        let compiled = compile_vfx_wgsl(include_str!("builtin_chroma_wave.wgsl"), None)
+        let compiled = compile_vfx_wgsl(BUILTIN_CHROMA_WAVE_WGSL, None)
             .expect("built-in Chroma Wave WGSL must compile cleanly");
         assert_eq!(compiled.spirv.first().copied(), Some(SPIRV_MAGIC));
     }
@@ -977,7 +970,13 @@ onset_sensitivity = 1.8
         )
         .expect("write rain overlay shader");
 
-        let mut mgr = VfxManager::new(paths.clone());
+        let full_caps = VfxBackendCapabilities {
+            builtin_gpu: true,
+            external_packs: true,
+            multipass_overlay: true,
+        };
+
+        let mut mgr = VfxManager::with_backend(paths.clone(), Box::new(StubBackend(full_caps)));
         mgr.select_pack(Some("neon")).expect("select neon");
         assert!(mgr.active_uses_lyrics());
         assert!(!mgr.has_active_overlay());
@@ -991,23 +990,24 @@ onset_sensitivity = 1.8
         });
         let exported = mgr.export_config();
 
-        let mut mgr2 = VfxManager::new(paths);
+        // Backends without external pack support ignore persisted active_pack_id
+        // while keeping saved pack_params intact.
+        let mut restricted = VfxManager::new(paths.clone());
+        restricted.apply_config(&exported);
+        assert_eq!(restricted.active_pack_id(), None);
+        assert_eq!(restricted.take_startup_notices(), []);
+        assert_eq!(
+            restricted.export_config().pack_params["neon"],
+            exported.pack_params["neon"]
+        );
+
+        let mut mgr2 = VfxManager::with_backend(paths, Box::new(StubBackend(full_caps)));
         mgr2.apply_config(&exported);
         assert!((mgr2.render_scale() - 1.0).abs() < f32::EPSILON);
         assert!((mgr2.smoothing() - 0.25).abs() < f32::EPSILON);
         assert!((mgr2.conditioning().spectrum_tilt - 0.9).abs() < f32::EPSILON);
         assert!((mgr2.conditioning().spectrum_spatial_smooth - 0.2).abs() < f32::EPSILON);
         assert!((mgr2.conditioning().onset_sensitivity - 1.5).abs() < f32::EPSILON);
-        if !VfxManager::supports_external_packs() {
-            assert_eq!(mgr2.active_pack_id(), None);
-            assert_eq!(mgr2.take_startup_notices(), []);
-            assert_eq!(
-                mgr2.export_config().pack_params["neon"],
-                exported.pack_params["neon"]
-            );
-            mgr2.select_pack(Some("neon"))
-                .expect("select saved pack explicitly");
-        }
         assert_eq!(mgr2.active_pack_id(), Some("neon"));
         assert_eq!(
             mgr2.resolved_presentation().lyrics.style,
@@ -1020,10 +1020,7 @@ onset_sensitivity = 1.8
             mgr2.active_pack().unwrap().manifest.overlay_pass.as_deref(),
             Some("overlay.wgsl")
         );
-        assert_eq!(
-            mgr2.has_active_overlay(),
-            VfxManager::supports_external_packs()
-        );
+        assert!(mgr2.has_active_overlay());
         assert!(!mgr2.active_uses_lyrics());
         mgr2.select_pack(None).expect("clear pack");
         assert!(!mgr2.has_active_overlay());
@@ -1579,6 +1576,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
         let u = VfxUniforms {
             i_pointer: [0.33, 0.66, 1.0, 0.0],
             i_pointer_click: [0.42, 0.58, 3.0, 0.25],
+            i_lyric_durations: [1.5, 0.35, 0.40, 1.25],
             ..Default::default()
         };
         let bytes = u.to_rgba8_bytes();
@@ -1591,6 +1589,60 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
         assert_eq!(read_f32(13, 2).to_bits(), 1.0_f32.to_bits());
         assert_eq!(read_f32(14, 2).to_bits(), 3.0_f32.to_bits());
         assert_eq!(read_f32(14, 3).to_bits(), 0.25_f32.to_bits());
+        assert_eq!(read_f32(15, 0).to_bits(), 1.5_f32.to_bits());
+        assert_eq!(read_f32(15, 1).to_bits(), 0.35_f32.to_bits());
+        assert_eq!(read_f32(15, 2).to_bits(), 0.40_f32.to_bits());
+        assert_eq!(read_f32(15, 3).to_bits(), 1.25_f32.to_bits());
+    }
+
+    #[test]
+    fn async_lyric_rasterizer_prefetches_lookahead_without_spinning_paused_idle() {
+        let mut async_raster = AsyncLyricRasterizer::new();
+        let look1 = VfxLyricCue {
+            key: 501,
+            text: "Lookahead 1".to_owned(),
+            translation: None,
+            segments: Vec::new(),
+            role: 0.0,
+        };
+        let look2 = VfxLyricCue {
+            key: 502,
+            text: "Lookahead 2".to_owned(),
+            translation: None,
+            segments: Vec::new(),
+            role: 0.0,
+        };
+        // Visible slots are all resident (`visible_missing` is empty); only
+        // lookahead cues are prefetched.
+        async_raster.sync_window(&[], &[&look1, &look2], &[500, 501, 502]);
+        assert!(
+            !async_raster.has_pending_lyrics(),
+            "pure lookahead cues must not keep paused-mode animation frames awake"
+        );
+        assert!(async_raster.has_staged_lyrics());
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            async_raster.poll_ready();
+            if let Some(r1) = async_raster.take_ready(501) {
+                assert_eq!((r1.width, r1.height), (LYRIC_TEX_WIDTH, LYRIC_TEX_HEIGHT));
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("lookahead cue should rasterize in background");
+    }
+
+    #[test]
+    fn wgsl_lyric_durations_helper_compiles_cleanly() {
+        let src = r"
+            fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
+                let d = i_lyric_durations();
+                return vec4<f32>(d.x, d.y, d.z, d.w);
+            }
+        ";
+        let compiled = compile_vfx_wgsl(src, None).expect("i_lyric_durations WGSL");
+        assert_eq!(compiled.spirv.first().copied(), Some(SPIRV_MAGIC));
     }
 
     #[test]
@@ -1788,7 +1840,14 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
             sentinel.begin_activation("dev-aurora");
         }
 
-        let mut mgr = VfxManager::new(paths);
+        let mut mgr = VfxManager::with_backend(
+            paths,
+            Box::new(StubBackend(VfxBackendCapabilities {
+                builtin_gpu: true,
+                external_packs: true,
+                multipass_overlay: false,
+            })),
+        );
         assert_eq!(mgr.diagnostics().len(), 1);
         assert_eq!(mgr.diagnostics()[0].path, bad_dir);
         assert!(mgr.is_quarantined("dev-aurora"));
@@ -1806,12 +1865,9 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
         assert!(notices.contains(&VfxStartupNotice::Quarantined {
             pack_id: "dev-aurora".to_owned()
         }));
-        assert_eq!(
-            notices.contains(&VfxStartupNotice::MissingFallback {
-                pack_id: "ghost-pack".to_owned()
-            }),
-            VfxManager::supports_external_packs()
-        );
+        assert!(notices.contains(&VfxStartupNotice::MissingFallback {
+            pack_id: "ghost-pack".to_owned()
+        }));
 
         // Selecting quarantined pack populates structured VfxLoadFailure(Quarantined).
         assert!(mgr.select_pack(Some("dev-aurora")).is_err());

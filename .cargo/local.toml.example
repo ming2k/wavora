@@ -9,6 +9,7 @@ optics-gfx-sys = { path = "../forma/workspace/optics-local/crates/optics-gfx-sys
 # Portico resolves the remaining components by relative path.
 [patch."https://github.com/formastack/portico"]
 portico-app = { path = "../forma/workspace/portico-local/crates/portico-app" }
+portico-build = { path = "../forma/workspace/portico-local/crates/portico-build" }
 
 [env]
 OPTICS_BUILD_DIR = { value = "../forma/workspace/optics-local/build", relative = true }

@@ -17,10 +17,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Use Portico 0.0.8 with Optics 0.0.143.
+- Use Portico 0.0.9 and Optics 0.0.144. Windows ARM64 software rendering
+  uses the corrected Direct3D 12 shader path.
+- Move Linux and Windows desktop services into separate crates. Both platforms
+  now use Portico for title bar hit testing, focus and frame scheduling.
+- Provide cue durations and playback speed to lyric effects. Prefetch upcoming
+  cues and reuse GPU textures when lyrics change quickly.
 
 ### Fixed
 
+- Keep the playhead and synchronized lyrics steady while playback starts,
+  resumes or waits for a delayed audio output.
+- Improve transitions between overlapping lyric lines and fit dense multiline
+  lyrics to the available texture height.
 - Keep the Watched folders buttons visible when resizing Settings or switching tabs.
 - Fix Windows build checks for configuration writes and startup documentation.
 

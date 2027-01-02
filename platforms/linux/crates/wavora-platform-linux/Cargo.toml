@@ -1,0 +1,40 @@
+[package]
+name = "wavora-platform-linux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Linux platform integrations (MPRIS, PipeWire audio, Vulkan VFX) for Wavora"
+
+[dependencies]
+gstreamer.workspace = true
+serde_json.workspace = true
+wavora-media.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+async-channel = "2.5"
+futures-lite = "2.6"
+mpris-server = "0.11"
+optics-gfx.workspace = true
+wavora-app.workspace = true
+wavora-audio-analysis.workspace = true
+wavora-domain.workspace = true
+wavora-platform.workspace = true
+wavora-visuals.workspace = true
+zruntime = { version = "0.2", features = ["helper"] }
+
+[build-dependencies]
+optics-build.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+crossbeam-channel.workspace = true
+wavora-library.workspace = true
+wavora-media = { workspace = true, features = ["test-audio"] }
+zip.workspace = true
+
+[lints]
+workspace = true

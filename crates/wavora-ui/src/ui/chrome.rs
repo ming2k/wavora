@@ -305,11 +305,15 @@ pub(super) fn transient_toast(
                 } else {
                     Glyph::Check
                 };
+                let text_max_w =
+                    (toast_width - space::MD * 2.0 - icon_size::MD - space::SM).max(40.0);
                 kit::glyph(frame, app_icons.get(glyph), icon_size::MD, fade(tone));
                 frame
                     .text(toast.message)
+                    .max_width(text_max_w)
                     .size(type_scale::LABEL)
                     .color(fade(p.text))
+                    .ellipsis()
                     .show();
             });
         },
@@ -324,11 +328,7 @@ pub(super) fn main_content(
     height: f32,
     language: Language,
     galleries: Galleries<'_>,
-    stage_host: Option<(
-        &mut VisualRenderer,
-        Option<&portico_app::gfx::Device>,
-        &SharedVisualState,
-    )>,
+    stage_host: Option<VfxHost<'_>>,
     search_buf: &mut WindowUi,
     playlist_dialog: &mut PlaylistDialog,
 ) {

@@ -121,9 +121,8 @@ pub struct StageCompositor {
 
 impl StageCompositor {
     /// Creates a new offscreen stage compositor bound to the host's GPU device.
-    #[allow(unsafe_code)]
     pub(crate) fn new(device: &Device) -> Option<Self> {
-        let mut ui = unsafe { Ui::with_device(device.as_raw().cast()) }.ok()?;
+        let mut ui = Ui::with_device(device).ok()?;
         let icons = Icons::register(&mut ui);
         Some(Self {
             fonts: super::fonts::Registry::default(),
@@ -207,7 +206,6 @@ impl StageCompositor {
 
     /// Builds the stage UI into the offscreen [`Ui`] context and rasterizes it
     /// into the `HiDPI` render-target [`Image`].
-    #[allow(unsafe_code)]
     pub(crate) fn capture(
         &mut self,
         fonts: &wavora_fonts::Resolved,
@@ -264,7 +262,6 @@ impl StageCompositor {
             clear: Some(clear_color.raw()),
             damage: Vec::new(),
         };
-        let canvas_raw = canvas.as_raw();
         let session = canvas
             .begin_session(
                 ImageTarget {
@@ -274,7 +271,7 @@ impl StageCompositor {
                 pass_opts,
             )
             .ok()?;
-        let submit_res = unsafe { snapshot.submit(canvas_raw.cast()) };
+        let submit_res = snapshot.submit(&session);
         let end_res = session.end();
         if submit_res.is_err() || end_res.is_err() {
             return None;

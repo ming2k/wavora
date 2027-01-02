@@ -200,7 +200,7 @@ pub(super) fn queue_panel(
                                         position: queue_position,
                                         title: &track.title,
                                         metadata: metadata.as_deref(),
-                                        artwork: texture,
+                                        artwork: texture.as_ref(),
                                         playback: playback.when(active),
                                         context_target: context_position == Some(queue_position),
                                     },

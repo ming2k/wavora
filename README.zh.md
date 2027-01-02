@@ -51,7 +51,7 @@ Wavora 内置 Noto Sans SC 和 Cormorant Garamond。在「设置 → 界面 → 
 
 先[校验下载文件](docs/how-to/build-windows.md#download-and-run)，再运行安装程序，或完整解压 ZIP 后打开 `Wavora\bin\wavora.exe`。播放器依赖随包提供的 DLL、插件和字体，不能单独分发 `wavora.exe`。
 
-Wavora 自行绘制标题栏，使用 Direct3D 12 渲染界面。搭载 Optics 0.0.143 的版本支持「流光渐变」，找不到兼容显卡时会自动尝试 [WARP 软件渲染](docs/how-to/build-windows.md#software-rendering-in-a-vm)。如仍在使用 Wavora 0.0.32，请参阅[版本差异](docs/how-to/build-windows.md#choose-the-source-set)。
+Wavora 自行绘制标题栏，使用 Direct3D 12 渲染界面。搭载 Optics 0.0.144 的版本支持「流光渐变」，找不到兼容显卡时会自动尝试 [WARP 软件渲染](docs/how-to/build-windows.md#software-rendering-in-a-vm)。如仍在使用 Wavora 0.0.32，请参阅[版本差异](docs/how-to/build-windows.md#choose-the-source-set)。
 
 [使用文档](docs/index.md) · [项目治理](docs/governance.md)
 

@@ -78,8 +78,8 @@ cargo tree -i optics-gfx
 ```
 
 Confirm both trees show local paths and one shared `optics-gfx`.
-Only `portico-app` needs a Portico patch. Its path dependencies bring in
-the other seven packages. The template also patches the three Optics
+Patch both `portico-app` and `portico-build`. Their path dependencies bring
+in the other six Portico packages. The template also patches the three Optics
 packages referenced by Git across the two workspaces.
 The local config sets `OPTICS_DYNAMIC=1` for the whole stack. After native
 edits, rebuild the affected Meson trees before restarting Wavora.
@@ -90,7 +90,7 @@ Avoid concurrent Ninja builds in the same Meson directory.
 
 Portico's graphics workspace pins an exact Optics Git revision. Copy that
 revision and version into both Optics dependencies and pin `portico-app`
-to the corresponding tag. Keep the static features on `portico-app` and
+and `portico-build` to the same Portico tag. Keep the static features on `portico-app` and
 `optics-gfx`. The UI uses the app crate's re-exports. The visual effects
 engine depends directly on graphics and stays independent of the UI.
 Update the SHA-256 in `[workspace.metadata.optics]` from the Optics source

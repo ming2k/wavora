@@ -4,6 +4,7 @@ mod lines;
 mod ttml;
 
 use crate::file_uri_to_path;
+use std::fmt;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,21 @@ pub enum LyricsOrigin {
     Embedded { audio: PathBuf, field: String },
 }
 
+impl fmt::Display for LyricsOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sidecar(path) => write!(f, "{}", path.display()),
+            Self::Embedded { audio, field } => {
+                if field.is_empty() {
+                    write!(f, "embedded lyrics in {}", audio.display())
+                } else {
+                    write!(f, "embedded {field} in {}", audio.display())
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LyricsFormat {
     Plain,
@@ -26,15 +42,78 @@ pub enum LyricsFormat {
     Ttml,
 }
 
+/// High-level category for a lyrics candidate failure so UI layers can render
+/// localized, human-readable messages while keeping technical details in logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LyricsFailureKind {
+    UnsupportedUri,
+    Io,
+    InvalidEncoding,
+    TooLarge,
+    InvalidAudioMetadata,
+    InvalidTtml,
+    InvalidLrc,
+    InvalidSylt,
+    EmptyOrInvalidText,
+    MediaBindingMismatch,
+}
+
+/// Structured diagnostic for one lyrics candidate that failed decoding or binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LyricsCandidateError {
+    pub origin: Option<LyricsOrigin>,
+    pub kind: LyricsFailureKind,
+    pub detail: String,
+}
+
+impl fmt::Display for LyricsCandidateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(origin) = &self.origin {
+            write!(f, "{origin}: {}", self.detail)
+        } else {
+            f.write_str(&self.detail)
+        }
+    }
+}
+
+/// Error returned when available lyrics candidates or embedded tags failed to load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LyricsLoadError {
+    pub failures: Vec<LyricsCandidateError>,
+}
+
+impl LyricsLoadError {
+    /// Returns the highest-priority failure to summarize for the user.
+    #[must_use]
+    pub fn primary(&self) -> Option<&LyricsCandidateError> {
+        self.failures.first()
+    }
+}
+
+impl fmt::Display for LyricsLoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, failure) in self.failures.iter().enumerate() {
+            if index > 0 {
+                f.write_str("; ")?;
+            }
+            write!(f, "{failure}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for LyricsLoadError {}
+
 #[derive(Debug, Clone)]
 pub struct LoadedLyrics {
     pub content: LyricsContent,
     pub origin: LyricsOrigin,
     pub format: LyricsFormat,
-    pub diagnostics: Vec<String>,
+    pub diagnostics: Vec<LyricsCandidateError>,
 }
 
-type Parsed = Result<(LyricsFormat, LyricsContent), String>;
+pub(super) type ParseFailure = (LyricsFailureKind, String);
+type Parsed = Result<(LyricsFormat, LyricsContent), ParseFailure>;
 
 #[derive(Clone, Copy)]
 enum Hint {
@@ -45,24 +124,28 @@ enum Hint {
 
 fn parse_text(text: &str, hint: Hint) -> Parsed {
     if text.len() > MAX_BYTES {
-        return Err("lyrics exceed 4 MiB".into());
+        return Err((LyricsFailureKind::TooLarge, "lyrics exceed 4 MiB".into()));
     }
     let text = text.trim_start_matches('\u{feff}').trim_matches('\0');
+    if text.trim().is_empty() || text.contains('\0') {
+        return Err((
+            LyricsFailureKind::EmptyOrInvalidText,
+            "empty or invalid lyrics".into(),
+        ));
+    }
     let head = text.trim_start();
     if matches!(hint, Hint::Ttml)
         || head.starts_with("<?xml")
         || head.starts_with("<tt")
         || head.starts_with("<!DOCTYPE")
     {
-        let doc = ttml::parse_ttml(text).map_err(|e| e.to_string())?;
+        let doc =
+            ttml::parse_ttml(text).map_err(|e| (LyricsFailureKind::InvalidTtml, e.to_string()))?;
         return Ok((LyricsFormat::Ttml, LyricsContent::Timed(Box::new(doc))));
-    }
-    if text.trim().is_empty() || text.contains('\0') {
-        return Err("empty or invalid lyrics".into());
     }
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     if normalized.lines().count() > wavora_domain::MAX_LYRIC_CUES {
-        return Err("too many lyrics lines".into());
+        return Err((LyricsFailureKind::TooLarge, "too many lyrics lines".into()));
     }
     if let Some(doc) = lines::parse_lrc(&normalized)? {
         let content = LyricsContent::Timed(Box::new(doc));
@@ -73,7 +156,10 @@ fn parse_text(text: &str, hint: Hint) -> Parsed {
         };
         Ok((format, content))
     } else if matches!(hint, Hint::Lrc) {
-        Err("missing LRC timestamps".into())
+        Err((
+            LyricsFailureKind::InvalidLrc,
+            "missing LRC timestamps".into(),
+        ))
     } else {
         Ok((LyricsFormat::Plain, LyricsContent::Plain(normalized)))
     }
@@ -83,11 +169,18 @@ fn read_sidecar(path: &Path) -> Parsed {
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|f| f.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
-        .map_err(|e| e.to_string())?;
-    let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+        .map_err(|e| (LyricsFailureKind::Io, e.to_string()))?;
+    if bytes.len() > MAX_BYTES {
+        return Err((LyricsFailureKind::TooLarge, "lyrics exceed 4 MiB".into()));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|e| (LyricsFailureKind::InvalidEncoding, e.to_string()))?;
     parse_text(
         text,
-        if path.extension().is_some_and(|ext| ext == "ttml") {
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("ttml"))
+        {
             Hint::Ttml
         } else {
             Hint::Lrc
@@ -120,19 +213,28 @@ pub fn lyric_sidecar_paths(audio: &Path) -> Vec<PathBuf> {
 /// files on ties. Discovery order breaks remaining ties (full name first).
 ///
 /// # Errors
-/// Returns diagnostics if every available candidate failed decoding or binding.
+/// Returns structured diagnostics if every available candidate failed decoding or binding.
 pub fn load_lyrics(
     uri: &str,
     mut validate: impl FnMut(&LyricsDocument) -> Result<(), String>,
-) -> Result<Option<LoadedLyrics>, String> {
-    let audio = file_uri_to_path(uri).ok_or("lyrics require a local file URI")?;
+) -> Result<Option<LoadedLyrics>, LyricsLoadError> {
+    let Some(audio) = file_uri_to_path(uri) else {
+        return Err(LyricsLoadError {
+            failures: vec![LyricsCandidateError {
+                origin: None,
+                kind: LyricsFailureKind::UnsupportedUri,
+                detail: "lyrics require a local file URI".into(),
+            }],
+        });
+    };
     let mut best = None;
     let mut best_rank = None;
     let mut diagnostics = Vec::new();
     let mut consider = |origin: LyricsOrigin, parsed: Parsed| {
         let validated = parsed.and_then(|(format, content)| {
             if let Some(doc) = content.timeline() {
-                validate(doc)?;
+                validate(doc)
+                    .map_err(|detail| (LyricsFailureKind::MediaBindingMismatch, detail))?;
             }
             Ok((format, content))
         });
@@ -148,7 +250,13 @@ pub fn load_lyrics(
                     best = Some((origin, format, content));
                 }
             }
-            Err(e) if diagnostics.len() < 16 => diagnostics.push(format!("{origin:?}: {e}")),
+            Err((kind, detail)) if diagnostics.len() < 16 => {
+                diagnostics.push(LyricsCandidateError {
+                    origin: Some(origin),
+                    kind,
+                    detail,
+                });
+            }
             Err(_) => {}
         }
         best_rank == Some((LyricsTiming::Segment, true, true))
@@ -179,7 +287,9 @@ pub fn load_lyrics(
             diagnostics,
         })),
         None if diagnostics.is_empty() => Ok(None),
-        None => Err(diagnostics.join("\n")),
+        None => Err(LyricsLoadError {
+            failures: diagnostics,
+        }),
     }
 }
 #[cfg(test)]
@@ -281,6 +391,15 @@ mod tests {
             Some("Coastline")
         );
         assert_eq!(loaded.content.timeline().unwrap().cues.len(), 8);
+    }
+
+    #[test]
+    fn read_sidecar_recognizes_uppercase_ttml_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Song.TTML");
+        std::fs::write(&path, "<tt>").unwrap();
+        let (kind, _) = read_sidecar(&path).unwrap_err();
+        assert_eq!(kind, LyricsFailureKind::InvalidTtml);
     }
 
     #[test]

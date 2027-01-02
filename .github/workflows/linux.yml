@@ -105,7 +105,7 @@ jobs:
       - name: Verify desktop controls on a private session bus
         run: |
           dbus-run-session -- env WAVORA_PRIVATE_BUS=1 cargo nextest run --frozen \
-            -p wavora-platform --lib --run-ignored only -E 'test(mpris::tests::private_bus)'
+            -p wavora-platform-linux --lib --run-ignored only -E 'test(mpris::tests::private_bus)'
 
       - name: cargo build (release, frozen)
         run: cargo build --workspace --release --frozen

@@ -4,7 +4,7 @@ use super::player::{
     stage_dock_playback_controls, stage_minimal_playback_controls,
 };
 use super::*;
-use portico_app::ui::{CursorHint, Style};
+use portico_app::ui::{CursorHint, ScrollbarPolicy, Style};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -590,7 +590,7 @@ pub(super) fn lyrics(
     width: f32,
     height: f32,
     language: Language,
-    artwork: Option<ArtworkTexture>,
+    artwork: Option<&ArtworkTexture>,
     presentation: ResolvedPresentation,
 ) {
     let geometry =
@@ -669,7 +669,7 @@ pub(super) fn lyrics_with_offset(
     height: f32,
     curtain_offset_y: f32,
     language: Language,
-    artwork: Option<ArtworkTexture>,
+    artwork: Option<&ArtworkTexture>,
     presentation: ResolvedPresentation,
     floating_chrome: StageFloatingChromeGeometry,
 ) {
@@ -766,7 +766,7 @@ pub(super) fn render_stage_floating_chrome(
     curtain_offset_y: f32,
     content_opacity: f32,
     language: Language,
-    artwork: Option<ArtworkTexture>,
+    artwork: Option<&ArtworkTexture>,
     presentation: ResolvedPresentation,
 ) {
     let chrome_opacity = app.fullscreen_chrome_opacity();
@@ -988,7 +988,7 @@ fn render_stage_dock_bar(
     app_icons: &Icons,
     dock_w: f32,
     language: Language,
-    artwork: Option<ArtworkTexture>,
+    artwork: Option<&ArtworkTexture>,
     cfg: DockDeckConfig,
 ) {
     let p = palette();
@@ -1157,7 +1157,7 @@ fn render_stage_cover_widget(
     frame: &mut Frame,
     app_icons: &Icons,
     content_w: f32,
-    artwork: ArtworkTexture,
+    artwork: &ArtworkTexture,
 ) {
     let p = palette();
     let lift = if frame.reduced_motion() {
@@ -1316,7 +1316,7 @@ fn render_wide_lyrics_layout(
     height: f32,
     curtain_offset_y: f32,
     language: Language,
-    artwork: Option<ArtworkTexture>,
+    artwork: Option<&ArtworkTexture>,
     vfx_takes_over_lyrics: bool,
     has_ui_lyrics: bool,
     presentation: ResolvedPresentation,
@@ -1492,7 +1492,7 @@ fn render_lyrics_card_region(
     area_h: f32,
     configured_max_w: f32,
     language: Language,
-    artwork: Option<ArtworkTexture>,
+    artwork: Option<&ArtworkTexture>,
     presentation: ResolvedPresentation,
     placement: SlotPlacement,
 ) {
@@ -1537,7 +1537,7 @@ fn render_airy_deck(
     app_icons: &Icons,
     content_w: f32,
     language: Language,
-    artwork: Option<ArtworkTexture>,
+    artwork: Option<&ArtworkTexture>,
     cfg: AiryDeckConfig,
     centered_text: bool,
 ) {
@@ -1604,7 +1604,7 @@ fn render_compact_lyrics_layout(
     height: f32,
     curtain_offset_y: f32,
     language: Language,
-    artwork: Option<ArtworkTexture>,
+    artwork: Option<&ArtworkTexture>,
     has_ui_lyrics: bool,
     presentation: ResolvedPresentation,
     floating_chrome: StageFloatingChromeGeometry,
@@ -1719,6 +1719,7 @@ fn render_reader(frame: &mut Frame, id: &str, text: &str, rect: Rect, key: Layou
         .scroll_area(id)
         .width(rect.w)
         .height(rect.h)
+        .scrollbar(ScrollbarPolicy::Hidden)
         .show(|frame| {
             frame
                 .column()
@@ -2069,6 +2070,7 @@ fn render_stream_content(
             .scroll_area("lyrics-scroll")
             .width(width)
             .height(height)
+            .scrollbar(ScrollbarPolicy::Hidden)
             .show(|frame| {
                 let viewport_top = scroll_y - top_padding;
                 let visible = layout.visible(viewport_top, viewport_top + height);

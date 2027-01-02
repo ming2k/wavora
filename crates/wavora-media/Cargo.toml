@@ -15,7 +15,7 @@ test-audio = []
 [dependencies]
 blake3.workspace = true
 crossbeam-channel.workspace = true
-gstreamer = "0.25.2"
+gstreamer.workspace = true
 gstreamer-app = "0.25.2"
 image.workspace = true
 lofty = { version = "0.22.4", default-features = false }
@@ -24,19 +24,15 @@ quick-xml.workspace = true
 realfft.workspace = true
 symphonia-adapter-libopus = { version = "0.2.9", default-features = false }
 rusty-chromaprint.workspace = true
-serde_json.workspace = true
 symphonia.workspace = true
 thiserror.workspace = true
 walkdir.workspace = true
 wavora-audio-analysis.workspace = true
 wavora-domain.workspace = true
+wavora-os.workspace = true
 
 [lints]
 workspace = true
-
-# Only used for the scan-worker priority demotion (nice + ioprio).
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

@@ -9,6 +9,9 @@ fi
 if [ -x scripts/check-nfr-sync.sh ]; then
     scripts/check-nfr-sync.sh
 fi
+if [ -x scripts/check-platform-isolation.sh ]; then
+    scripts/check-platform-isolation.sh
+fi
 
 config_path=".cargo/config.toml"
 patch_header='[patch."https://github.com/formastack/optics"]'

@@ -5,10 +5,12 @@ use portico_app::gfx::{Device, Format, Image};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::fmt;
 use std::hash::Hash;
 use std::io::Cursor;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -25,13 +27,46 @@ fn next_texture_revision() -> u64 {
 
 /// A live GPU artwork texture paired with a monotonic upload revision.
 ///
-/// The revision uniquely identifies each uploaded image across the process
-/// lifetime so UI nodes and the visual stage never rely on raw pointer
-/// identity alone (preventing allocator ABA reuse and 32-bit hash collisions).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Holds a shared reference to the underlying `optics_gfx::Image` so UI
+/// widgets can pass `&Image` safely to `Frame::picture(...).revision(...)`
+/// without `unsafe`, while the monotonic revision uniquely identifies each
+/// uploaded image across the process lifetime (preventing allocator ABA reuse
+/// in both UI caches and the visual stage).
+#[derive(Clone)]
 pub struct ArtworkTexture {
-    pub raw: *mut c_void,
+    image: Rc<Image>,
     pub revision: u64,
+}
+
+impl ArtworkTexture {
+    /// Borrows the underlying Optics GPU image handle for safe UI rendering.
+    #[must_use]
+    pub fn image(&self) -> &Image {
+        &self.image
+    }
+
+    /// Raw `optics_gfx_image*` pointer for the VFX renderer's foreign shader ABI.
+    #[must_use]
+    pub fn raw(&self) -> *mut c_void {
+        self.image.as_raw().cast()
+    }
+}
+
+impl PartialEq for ArtworkTexture {
+    fn eq(&self, other: &Self) -> bool {
+        self.revision == other.revision && self.raw() == other.raw()
+    }
+}
+
+impl Eq for ArtworkTexture {}
+
+impl fmt::Debug for ArtworkTexture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ArtworkTexture")
+            .field("image", &self.image.as_raw())
+            .field("revision", &self.revision)
+            .finish()
+    }
 }
 
 fn resolved_hashes() -> &'static Mutex<HashMap<String, [u8; 32]>> {
@@ -313,7 +348,7 @@ fn try_decode_cas_sync(uri: &str, size: u32) -> Option<(u32, u32, Vec<u8>)> {
 /// Bridges cover discovery in the record callback with the next UI frame.
 /// A failed lookup is cached for the current URI so missing artwork never
 /// causes per-frame filesystem or metadata work.
-pub struct ArtworkCache<Tex = Image> {
+pub struct ArtworkCache<Tex = Rc<Image>> {
     desired_uri: Option<String>,
     loaded_uri: Option<String>,
     texture: Option<(Tex, u64)>,
@@ -428,7 +463,7 @@ impl<Tex> ArtworkCache<Tex> {
     }
 }
 
-impl ArtworkCache<Image> {
+impl ArtworkCache<Rc<Image>> {
     /// Selects the current track and returns its live gfx texture, if ready.
     pub fn select(&mut self, uri: Option<&str>) -> Option<ArtworkTexture> {
         self.select_uri(uri);
@@ -442,7 +477,7 @@ impl ArtworkCache<Image> {
             .then_some(self.texture.as_ref())
             .flatten()
             .map(|(image, revision)| ArtworkTexture {
-                raw: image.as_raw().cast(),
+                image: Rc::clone(image),
                 revision: *revision,
             })
     }
@@ -456,14 +491,16 @@ impl ArtworkCache<Image> {
     pub fn prepare(&mut self, device: &Device) -> bool {
         self.prepare_with(
             |width, height, pixels| {
-                Image::from_bytes(device, width, height, Format::Rgba8Srgb, pixels).ok()
+                Image::from_bytes(device, width, height, Format::Rgba8Srgb, pixels)
+                    .ok()
+                    .map(Rc::new)
             },
             try_decode_cas_sync,
         )
     }
 }
 
-struct GalleryEntry<Tex = Image> {
+struct GalleryEntry<Tex = Rc<Image>> {
     candidates: Vec<String>,
     texture: Option<(Tex, u64)>,
     next_candidate: usize,
@@ -494,7 +531,7 @@ impl<Tex> Default for GalleryEntry<Tex> {
 /// Already-uploaded textures for off-screen views are retained up to
 /// `max_entries` so switching between Home, Albums, Recent, and Playlists
 /// renders instantaneously without re-decoding.
-pub struct ArtworkGallery<Key, Tex = Image> {
+pub struct ArtworkGallery<Key, Tex = Rc<Image>> {
     entries: HashMap<Key, GalleryEntry<Tex>>,
     preview: Option<(Tex, u64)>,
     /// Replaced or evicted textures held until the end of the next `prepare`
@@ -732,7 +769,7 @@ where
     }
 }
 
-impl<Key> ArtworkGallery<Key, Image>
+impl<Key> ArtworkGallery<Key, Rc<Image>>
 where
     Key: Copy + Eq + Hash,
 {
@@ -751,11 +788,11 @@ where
                 pixels,
             )
             .ok()?;
-            self.preview = Some((image, next_texture_revision()));
+            self.preview = Some((Rc::new(image), next_texture_revision()));
         }
         let (image, revision) = self.preview.as_ref()?;
         Some(ArtworkTexture {
-            raw: image.as_raw().cast(),
+            image: Rc::clone(image),
             revision: *revision,
         })
     }
@@ -772,7 +809,7 @@ where
             .get(&key)
             .and_then(|entry| entry.texture.as_ref())
             .map(|(image, revision)| ArtworkTexture {
-                raw: image.as_raw().cast(),
+                image: Rc::clone(image),
                 revision: *revision,
             })
     }
@@ -798,10 +835,11 @@ where
             return None;
         }
         let (width, height, pixels) = try_decode_cas_sync(uri, self.texture_size)?;
-        let image = Image::from_bytes(device, width, height, Format::Rgba8Srgb, &pixels).ok()?;
+        let image =
+            Rc::new(Image::from_bytes(device, width, height, Format::Rgba8Srgb, &pixels).ok()?);
         let revision = next_texture_revision();
         let handle = ArtworkTexture {
-            raw: image.as_raw().cast(),
+            image: Rc::clone(&image),
             revision,
         };
         self.clock = self.clock.saturating_add(1);
@@ -852,7 +890,7 @@ where
             let next = decoded.and_then(|(width, height, pixels)| {
                 Image::from_bytes(device, width, height, Format::Rgba8Srgb, &pixels)
                     .ok()
-                    .map(|image| (image, next_texture_revision()))
+                    .map(|image| (Rc::new(image), next_texture_revision()))
             });
             if let Some((previous, _)) = std::mem::replace(&mut entry.texture, next) {
                 self.retired_textures.push(previous);
@@ -882,7 +920,9 @@ where
                 && let Ok(image) =
                     Image::from_bytes(device, width, height, Format::Rgba8Srgb, &pixels)
             {
-                if let Some((previous, _)) = entry.texture.replace((image, next_texture_revision()))
+                if let Some((previous, _)) = entry
+                    .texture
+                    .replace((Rc::new(image), next_texture_revision()))
                 {
                     self.retired_textures.push(previous);
                 }

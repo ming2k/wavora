@@ -149,8 +149,10 @@ $env:OPTICS_GFX_D3D12_WARP = 'auto'
 
 ## Runtime boundaries
 
-`wavora-platform` selects a Linux MPRIS service or a Windows desktop
-[System Media Transport Controls session](https://learn.microsoft.com/en-us/windows/uwp/audio-video-camera/system-media-transport-controls).
+`wavora-platform` defines the `PlatformHost` and `MediaSession` contracts;
+`wavora-platform-windows` implements the Windows desktop
+[System Media Transport Controls session](https://learn.microsoft.com/en-us/windows/uwp/audio-video-camera/system-media-transport-controls)
+and the WASAPI `AudioOutputDriver`.
 The application owns commands and the queue. The Windows adapter binds
 [controls to the active application window](https://learn.microsoft.com/en-us/windows/win32/api/systemmediatransportcontrolsinterop/nf-systemmediatransportcontrolsinterop-isystemmediatransportcontrolsinterop-getforwindow)
 and marshals bounded requests back to the GUI thread. The window backend

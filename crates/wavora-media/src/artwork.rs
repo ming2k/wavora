@@ -272,18 +272,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let Some(parent) = path.parent() else {
         return Err(io::Error::other("missing cache parent directory"));
     };
-    wavora_domain::create_private_directory(parent)?;
+    wavora_os::fs::create_private_dir(parent)?;
     let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let temporary = parent.join(format!(".artwork.tmp.{}.{}", std::process::id(), sequence));
     let result = (|| -> io::Result<()> {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary)?;
+        let mut file = wavora_os::fs::create_private_new_file(&temporary)?;
         file.write_all(bytes)?;
         drop(file);
         fs::rename(&temporary, path)

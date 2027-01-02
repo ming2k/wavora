@@ -4,6 +4,7 @@
 - **Date**: 2026-12-22
 - **Scope**: `media/wavora-media`, `app/wavora-app`, `i18n/wavora-i18n`, `ui/wavora-ui`
 - **Extends**: ADR-0013
+- **Extended by**: [ADR-0027](0027-monotonic-audible-clock-and-adaptive-vfx-lyrics.md) for monotonic intra-epoch latency clamping and non-ratcheting clock gating during latency lead-in.
 
 ## Context
 

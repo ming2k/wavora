@@ -1,17 +1,22 @@
 use super::{
-    Hint, LyricsFormat, MAX_BYTES, Parsed,
+    Hint, LyricsFailureKind, LyricsFormat, MAX_BYTES, ParseFailure, Parsed,
     lines::{self, Line},
     parse_text,
 };
 use lofty::{
-    config::ParseOptions,
-    file::{AudioFile, TaggedFileExt},
+    config::{ParseOptions, ParsingMode},
+    error::{ErrorKind, LoftyError},
+    file::{AudioFile, FileType, TaggedFileExt},
     id3::v2::Frame,
     mpeg::{Layer, MpegFile, MpegProperties, MpegVersion},
     probe::Probe,
     tag::ItemKey,
 };
-use std::{fs::File, io::BufReader, path::Path};
+use std::{
+    fs::File,
+    io::{BufReader, Seek},
+    path::Path,
+};
 use wavora_domain::{LyricsContent, LyricsDocument, MAX_LYRIC_CUES, MAX_LYRIC_SEGMENTS_PER_TEXT};
 
 fn text_tag(field: &str, text: &str, emit: &mut impl FnMut(&str, Parsed)) {
@@ -21,6 +26,17 @@ fn text_tag(field: &str, text: &str, emit: &mut impl FnMut(&str, Parsed)) {
             .iter()
             .any(|key| field.eq_ignore_ascii_case(key))
     {
+        // Tag editors often leave empty placeholder lyric frames when lyrics
+        // are cleared. Ignore blank embedded tags instead of surfacing a false
+        // parse error, while preserving errors for interior NULs or bad syntax.
+        if text
+            .trim_start_matches('\u{feff}')
+            .trim_matches('\0')
+            .trim()
+            .is_empty()
+        {
+            return;
+        }
         emit(
             field,
             parse_text(text, if ttml { Hint::Ttml } else { Hint::Auto }),
@@ -28,21 +44,70 @@ fn text_tag(field: &str, text: &str, emit: &mut impl FnMut(&str, Parsed)) {
     }
 }
 
+fn classify_io_error(error: &std::io::Error) -> LyricsFailureKind {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::InvalidInput
+    ) {
+        LyricsFailureKind::InvalidAudioMetadata
+    } else {
+        LyricsFailureKind::Io
+    }
+}
+
+fn classify_lofty_error(error: &LoftyError) -> ParseFailure {
+    let kind = match error.kind() {
+        ErrorKind::Io(io) => classify_io_error(io),
+        _ => LyricsFailureKind::InvalidAudioMetadata,
+    };
+    (kind, error.to_string())
+}
+
+fn read_mpeg_properties(reader: &mut BufReader<File>) -> Result<MpegProperties, ParseFailure> {
+    reader
+        .rewind()
+        .map_err(|e| (classify_io_error(&e), e.to_string()))?;
+    let options = ParseOptions::new()
+        .read_cover_art(false)
+        .read_tags(false)
+        .read_properties(true)
+        .parsing_mode(ParsingMode::Relaxed);
+    MpegFile::read_from(reader, options)
+        .map(|file| *file.properties())
+        .map_err(|e| match classify_lofty_error(&e) {
+            (LyricsFailureKind::Io, detail) => (LyricsFailureKind::Io, detail),
+            (_, detail) => (LyricsFailureKind::InvalidSylt, detail),
+        })
+}
+
 pub(super) fn visit(path: &Path, mut emit: impl FnMut(&str, Parsed)) {
-    let mut options = ParseOptions::new().read_cover_art(false);
-    if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp3"))
-    {
+    let options = ParseOptions::new()
+        .read_cover_art(false)
+        .read_properties(false)
+        .parsing_mode(ParsingMode::Relaxed);
+    let probe = match Probe::open(path) {
+        Ok(probe) => match probe.options(options).guess_file_type() {
+            Ok(probe) => probe,
+            Err(e) => {
+                emit("metadata", Err((classify_io_error(&e), e.to_string())));
+                return;
+            }
+        },
+        Err(e) => {
+            emit("metadata", Err(classify_lofty_error(&e)));
+            return;
+        }
+    };
+
+    if probe.file_type() == Some(FileType::Mpeg) {
         // Generic tag conversion discards binary SYLT frames. Keep native ID3
-        // and MPEG properties for frame-count timestamps.
-        let result = File::open(path)
-            .map_err(|e| e.to_string())
-            .and_then(|file| {
-                MpegFile::read_from(&mut BufReader::new(file), options).map_err(|e| e.to_string())
-            });
-        match result {
+        // tags and read MPEG properties lazily only if a frame-clocked SYLT
+        // frame requires them, so malformed MPEG frames cannot block USLT or
+        // break tracks without frame-timed lyrics.
+        let mut reader = probe.into_inner();
+        match MpegFile::read_from(&mut reader, options) {
             Ok(file) => {
+                let mut mpeg_properties: Option<Result<MpegProperties, ParseFailure>> = None;
                 if let Some(tag) = file.id3v2() {
                     for frame in tag {
                         match frame {
@@ -52,30 +117,43 @@ pub(super) fn visit(path: &Path, mut emit: impl FnMut(&str, Parsed)) {
                                 if frame.id_str() == "SYLT"
                                     && b.data.get(5).is_none_or(|&kind| kind <= 1) =>
                             {
-                                emit("SYLT", sylt(&b.data, file.properties()));
+                                let parsed = if b.data.get(4) == Some(&1) {
+                                    let props = mpeg_properties
+                                        .get_or_insert_with(|| read_mpeg_properties(&mut reader));
+                                    match props {
+                                        Ok(props) => sylt(&b.data, props),
+                                        Err(e) => Err(e.clone()),
+                                    }
+                                } else {
+                                    sylt(&b.data, &MpegProperties::default())
+                                };
+                                emit("SYLT", parsed);
                             }
                             _ => {}
                         }
                     }
                 }
+                if let Some(ape) = file.ape() {
+                    for item in ape {
+                        if let Some(text) = item.value().text() {
+                            text_tag(item.key(), text, &mut emit);
+                        }
+                    }
+                }
             }
-            Err(e) => emit("ID3", Err(e)),
+            Err(e) => emit("ID3", Err(classify_lofty_error(&e))),
         }
         return;
     }
-    let result = Probe::open(path)
-        .and_then(|probe| Ok(probe.guess_file_type()?))
-        .and_then(|probe| probe.options(options.read_properties(false)).read());
-    match result {
+
+    match probe.read() {
         Ok(file) => {
+            let is_mp4 = file.file_type() == FileType::Mp4;
             for tag in file.tags() {
                 for item in tag.items() {
                     let field = match item.key() {
                         ItemKey::Lyrics => {
-                            if path
-                                .extension()
-                                .is_some_and(|ext| ext.eq_ignore_ascii_case("m4a"))
-                            {
+                            if is_mp4 {
                                 "©lyr"
                             } else {
                                 "LYRICS"
@@ -90,7 +168,7 @@ pub(super) fn visit(path: &Path, mut emit: impl FnMut(&str, Parsed)) {
                 }
             }
         }
-        Err(e) => emit("metadata", Err(e.to_string())),
+        Err(e) => emit("metadata", Err(classify_lofty_error(&e))),
     }
 }
 
@@ -127,8 +205,11 @@ fn read_string(data: &mut &[u8], encoding: u8, little: &mut bool) -> Option<Stri
 }
 
 fn sylt(data: &[u8], props: &MpegProperties) -> Parsed {
-    if data.len() > MAX_BYTES || data.len() < 7 || data[0] > 3 {
-        return Err("invalid SYLT header".into());
+    if data.len() > MAX_BYTES {
+        return Err((LyricsFailureKind::TooLarge, "SYLT exceeds 4 MiB".into()));
+    }
+    if data.len() < 7 || data[0] > 3 {
+        return Err((LyricsFailureKind::InvalidSylt, "invalid SYLT header".into()));
     }
     let (numerator, denominator) = match data[4] {
         2 => (1, 1),
@@ -140,30 +221,42 @@ fn sylt(data: &[u8], props: &MpegProperties) -> Parsed {
             };
             (samples * 1000, u64::from(props.sample_rate()))
         }
-        _ => return Err("unknown SYLT clock".into()),
+        _ => return Err((LyricsFailureKind::InvalidSylt, "unknown SYLT clock".into())),
     };
     let mut bytes = &data[6..];
     let mut little = false;
-    read_string(&mut bytes, data[0], &mut little).ok_or("invalid SYLT descriptor")?;
+    read_string(&mut bytes, data[0], &mut little).ok_or_else(|| {
+        (
+            LyricsFailureKind::InvalidSylt,
+            "invalid SYLT descriptor".into(),
+        )
+    })?;
     let mut lines = Vec::new();
     let mut line = Line::default();
     let mut previous = 0;
     while !bytes.is_empty() {
-        let text = read_string(&mut bytes, data[0], &mut little).ok_or("invalid SYLT text")?;
-        let (stamp, rest) = bytes
-            .split_first_chunk::<4>()
-            .ok_or("truncated SYLT timestamp")?;
+        let text = read_string(&mut bytes, data[0], &mut little)
+            .ok_or_else(|| (LyricsFailureKind::InvalidSylt, "invalid SYLT text".into()))?;
+        let (stamp, rest) = bytes.split_first_chunk::<4>().ok_or_else(|| {
+            (
+                LyricsFailureKind::InvalidSylt,
+                "truncated SYLT timestamp".into(),
+            )
+        })?;
         bytes = rest;
         let time =
             (u64::from(u32::from_be_bytes(*stamp)) * numerator + denominator / 2) / denominator;
         if time < previous {
-            return Err("unordered SYLT timestamps".into());
+            return Err((
+                LyricsFailureKind::InvalidSylt,
+                "unordered SYLT timestamps".into(),
+            ));
         }
         previous = time;
         for (i, part) in text.split(['\r', '\n']).enumerate() {
             if i > 0 && !line.text.is_empty() {
                 if lines.len() >= MAX_LYRIC_CUES {
-                    return Err("too many SYLT lines".into());
+                    return Err((LyricsFailureKind::TooLarge, "too many SYLT lines".into()));
                 }
                 lines.push(std::mem::take(&mut line));
             }
@@ -175,7 +268,7 @@ fn sylt(data: &[u8], props: &MpegProperties) -> Parsed {
             }
             if line.marks.last().is_none_or(|&(last, _)| last != time) {
                 if line.marks.len() >= MAX_LYRIC_SEGMENTS_PER_TEXT {
-                    return Err("too many SYLT segments".into());
+                    return Err((LyricsFailureKind::TooLarge, "too many SYLT segments".into()));
                 }
                 line.marks.push((time, line.text.len()));
             }
@@ -190,7 +283,11 @@ fn sylt(data: &[u8], props: &MpegProperties) -> Parsed {
             line.marks.clear();
         }
     }
-    let doc = lines::build(LyricsDocument::default(), lines)?;
+    let doc = lines::build(
+        LyricsDocument::default(),
+        lines,
+        LyricsFailureKind::InvalidSylt,
+    )?;
     Ok((LyricsFormat::Sylt, LyricsContent::Timed(Box::new(doc))))
 }
 

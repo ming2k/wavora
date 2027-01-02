@@ -25,12 +25,8 @@ pub(super) fn vfx_studio(
     width: f32,
     height: f32,
     language: Language,
-    artwork: Option<ArtworkTexture>,
-    mut stage_host: Option<(
-        &mut VisualRenderer,
-        Option<&portico_app::gfx::Device>,
-        &SharedVisualState,
-    )>,
+    artwork: Option<&ArtworkTexture>,
+    mut stage_host: Option<VfxHost<'_>>,
 ) {
     let gap = space::LG;
     let side_by_side = width >= 660.0;
@@ -57,18 +53,17 @@ pub(super) fn vfx_studio(
         .gap(gap)
         .cross(Align::Stretch)
         .show(|frame| {
-            let port_host = stage_host
-                .as_mut()
-                .map(|(renderer, device, visuals)| VfxPortHost {
-                    renderer,
-                    device: *device,
-                    visuals,
-                    artwork,
-                });
+            let port_host = stage_host.as_mut().map(|host| VfxPortHost {
+                renderer: host.renderer,
+                device: host.device,
+                visuals: host.visuals,
+                artwork,
+            });
             vfx_viewport(app, frame, port_w, port_h, language, port_host);
-            let vfx_mgr = stage_host
-                .as_mut()
-                .map(|(renderer, _, _)| renderer.vfx_mut());
+            let (vfx_mgr, platform) = match stage_host.as_mut() {
+                Some(host) => (Some(host.renderer.vfx_mut()), Some(host.platform)),
+                None => (None, None),
+            };
             vfx_inspector(
                 app,
                 frame,
@@ -77,6 +72,7 @@ pub(super) fn vfx_studio(
                 inspector_h,
                 language,
                 vfx_mgr,
+                platform,
             );
         });
 }
@@ -140,6 +136,7 @@ fn vfx_inspector(
     height: f32,
     language: Language,
     mut vfx: Option<&mut wavora_visuals::vfx::VfxManager>,
+    platform: Option<&dyn wavora_platform::PlatformHost>,
 ) {
     // Must cover the vertical scrollbar gutter so overflowing inspector controls
     // (sliders, segmented toggles, dropdown trigger) are never clipped on the right.
@@ -152,7 +149,10 @@ fn vfx_inspector(
     let builtin_copy = builtin_theme_text(language);
 
     // Snapshot pack metadata so closures never fight borrows.
-    let external = wavora_visuals::vfx::VfxManager::supports_external_packs();
+    let external = vfx.as_deref().map_or_else(
+        || platform.is_some_and(|p| p.capabilities().external_vfx_packs),
+        wavora_visuals::vfx::VfxManager::supports_external_packs,
+    );
     let all_packs: Vec<(String, String, String, bool)> = vfx
         .as_deref()
         .filter(|_| external)
@@ -515,7 +515,7 @@ fn vfx_inspector(
                                     "自动识别：{} · 已补偿 +{} ms（系统 {} + 协议 {} + 甜点 {}）。在此基础上追加视觉延迟（正值让 VFX/歌词更晚，负值更早）。",
                                     snap.profile.label(),
                                     snap.total_ms,
-                                    snap.pipewire_ms,
+                                    snap.system_ms,
                                     snap.headroom_ms,
                                     snap.sweet_spot_ms,
                                 )
@@ -524,7 +524,7 @@ fn vfx_inspector(
                                     "Detected: {} · Auto +{} ms (OS {} + codec {} + sweet spot {}). Adds relative visual delay (positive delays VFX/lyrics, negative advances).",
                                     snap.profile.label(),
                                     snap.total_ms,
-                                    snap.pipewire_ms,
+                                    snap.system_ms,
                                     snap.headroom_ms,
                                     snap.sweet_spot_ms,
                                 )
@@ -779,7 +779,9 @@ fn vfx_inspector(
         }
         if open_folder_clicked {
             let dir = mgr.paths().data_dir.clone();
-            if let Err(err) = open_vfx_directory(&dir) {
+            if let Some(platform) = platform
+                && let Err(err) = open_vfx_directory(platform, &dir)
+            {
                 app.set_toast(
                     format!("{}: {err}", text(language, Key::VfxOpenFolderFailedToast)),
                     true,
@@ -857,7 +859,7 @@ pub(crate) fn install_vfx_paths(
     paths: &[std::path::PathBuf],
     language: Language,
 ) -> bool {
-    if !wavora_visuals::vfx::VfxManager::supports_external_packs() {
+    if !mgr.supports_external_packs() {
         app.set_toast(text(language, Key::VfxExternalUnavailable).to_owned(), true);
         return false;
     }
@@ -934,10 +936,13 @@ pub(crate) fn install_vfx_paths(
     }
 }
 
-fn open_vfx_directory(dir: &std::path::Path) -> Result<(), String> {
+fn open_vfx_directory(
+    platform: &dyn wavora_platform::PlatformHost,
+    dir: &std::path::Path,
+) -> Result<(), String> {
     std::fs::create_dir_all(dir)
         .map_err(|err| format!("failed to create {}: {err}", dir.display()))?;
-    wavora_platform::open_directory(dir).map_err(|err| err.to_string())
+    platform.open_directory(dir).map_err(|err| err.to_string())
 }
 
 /// Computes the exact popup height for `item_count` rows, clamped to `max_h`.
@@ -1221,7 +1226,7 @@ fn explained_slider(
                 width.max(80.0),
                 kit::FaderOpts {
                     active_value: dirty_default.is_some(),
-                    ..kit::FaderOpts::unipolar(p.surface_card)
+                    ..kit::FaderOpts::unipolar()
                 },
             );
             if !description.is_empty() {

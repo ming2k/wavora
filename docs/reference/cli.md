@@ -17,6 +17,8 @@ wavora playlist --help
 |---|---|
 | `-h`, `--help` | Show this help. |
 | `-V`, `--version` | Show the version. |
+| `--play` | Play the selected files or folders immediately. |
+| `--enqueue` | Append the selection to the queue without interrupting playback. |
 | `--visuals` | Alias for `--lyrics`. |
 | `--lyrics` | Opens the lyrics stage on startup. |
 | `--check-runtime` | Windows. Load the playback plugins and send silent PCM to a test sink. |

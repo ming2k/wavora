@@ -1,8 +1,10 @@
 //! Chroma Wave for devices exposing the Optics single-UAV kernel.
 //! A fixed transfer budget bounds WARP cost and avoids PSO churn on resize.
 //! The shader receives the actual viewport aspect. The canvas scales the image.
-use super::conditioning::ConditionedAudio;
 use optics_gfx::{Device, Error, Format, Image, StorageKernel};
+use wavora_visuals::vfx::{
+    AudioConditioner, AudioConditioningConfig, BUILTIN_DEFAULT_PARAMS, ConditionedAudio,
+};
 
 const WIDTH: u32 = 512;
 const HEIGHT: u32 = 288;
@@ -78,14 +80,14 @@ pub(super) fn check() -> Result<(), String> {
         return Err("Optics storage kernels are unsupported on this device".into());
     }
     let mut wave = ChromaWave::new(&device).map_err(|e| e.to_string())?;
-    let mut conditioner = super::AudioConditioner::default();
+    let mut conditioner = AudioConditioner::default();
     let audio = conditioner.update(
         &wavora_audio_analysis::AudioFeatures::default(),
         false,
         0.016,
-        super::AudioConditioningConfig::default(),
+        AudioConditioningConfig::default(),
     );
-    wave.render(1.0, 0.0, &audio, &super::BUILTIN_DEFAULT_PARAMS)
+    wave.render(1.0, 0.0, &audio, &BUILTIN_DEFAULT_PARAMS)
         .map_err(|e| e.to_string())?;
     let (pixels, tail) = wave.rgba.as_chunks::<4>();
     if !tail.is_empty()

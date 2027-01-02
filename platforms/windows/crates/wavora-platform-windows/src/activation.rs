@@ -2,20 +2,13 @@
 //! A short gate serializes startup and publication. The lifetime lock is
 //! released by the OS even after a crash. Idle windows need no polling.
 use notify::{RecursiveMode, Watcher};
-use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 use wavora_app::OpenMode;
-
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Launch {
-    pub paths: Vec<PathBuf>,
-    pub mode: OpenMode,
-    pub stage: bool,
-}
+use wavora_platform::{LaunchRequest as Launch, SingleInstance};
 
 pub struct Instance {
     watcher: Option<notify::RecommendedWatcher>,
@@ -198,6 +191,12 @@ impl Instance {
 
     pub fn pending(&self) -> impl Iterator<Item = Launch> + '_ {
         self.requests.try_iter()
+    }
+}
+
+impl SingleInstance for Instance {
+    fn drain_pending(&mut self) -> Vec<Launch> {
+        self.pending().collect()
     }
 }
 

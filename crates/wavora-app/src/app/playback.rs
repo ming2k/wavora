@@ -6,6 +6,11 @@ use wavora_domain::SkipDirection;
 
 /// An immutable sample of the transport clock, independent of lyric offsets
 /// and uncommitted pointer previews.
+///
+/// Separates the authoritative hardware position anchor (`position_ms`,
+/// `position_synced_at`, `advancing`) from the monotonic display floor
+/// (`floor_ms`) so minor backward poll jitter is absorbed without ratcheting
+/// the hardware anchor forward (ADR-0027 `INV-SYNC-07`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TransportClock {
     position_ms: u64,
@@ -13,6 +18,8 @@ pub struct TransportClock {
     duration_ms: u64,
     playback_state: PlaybackState,
     playback_speed: PlaybackSpeed,
+    advancing: bool,
+    floor_ms: u64,
 }
 
 impl TransportClock {
@@ -20,25 +27,36 @@ impl TransportClock {
     /// applying user `av_sync_offset_ms`). Used internally for hardware clock
     /// re-anchoring and jitter absorption.
     #[must_use]
+    pub fn position_ms(&self) -> u64 {
+        self.position_ms_at(Instant::now())
+    }
+
+    #[must_use]
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         clippy::cast_precision_loss
     )]
-    pub fn position_ms(&self) -> u64 {
+    pub(crate) fn position_ms_at(&self, now: Instant) -> u64 {
         if self.playback_state != PlaybackState::Playing {
             return self.position_ms;
         }
-        let elapsed_secs = Instant::now()
-            .saturating_duration_since(self.position_synced_at)
-            .as_secs_f64();
-        let scaled_ms = (elapsed_secs * 1000.0 * f64::from(self.playback_speed.as_f32())).round();
-        let extra_ms = (scaled_ms.max(0.0) as u64).min(App::MAX_SMOOTH_EXTRAPOLATION_MS);
-        let extrapolated = self.position_ms.saturating_add(extra_ms);
-        if self.duration_ms > 0 {
-            extrapolated.min(self.duration_ms)
+        let candidate = if self.advancing {
+            let elapsed_secs = now
+                .saturating_duration_since(self.position_synced_at)
+                .as_secs_f64();
+            let scaled_ms =
+                (elapsed_secs * 1000.0 * f64::from(self.playback_speed.as_f32())).round();
+            let extra_ms = (scaled_ms.max(0.0) as u64).min(App::MAX_SMOOTH_EXTRAPOLATION_MS);
+            self.position_ms.saturating_add(extra_ms)
         } else {
-            extrapolated
+            self.position_ms
+        };
+        let pos = candidate.max(self.floor_ms);
+        if self.duration_ms > 0 {
+            pos.min(self.duration_ms)
+        } else {
+            pos
         }
     }
 }
@@ -46,6 +64,11 @@ impl TransportClock {
 impl App {
     /// Bound extrapolation between output polls if the audio pipeline stalls.
     pub(super) const MAX_SMOOTH_EXTRAPOLATION_MS: u64 = 250;
+
+    /// Maximum backward jitter (ms) absorbed in `clock_floor_ms` when a
+    /// hardware poll arrives slightly behind display-rate extrapolation during
+    /// steady playback, while still honoring real backward seeks immediately.
+    pub(super) const BACKWARD_JITTER_GUARD_MS: u64 = 40;
 
     #[must_use]
     pub fn transport_clock(&self) -> TransportClock {
@@ -55,11 +78,62 @@ impl App {
             duration_ms: self.duration_ms,
             playback_state: self.playback_state,
             playback_speed: self.playback_speed,
+            advancing: self.clock_advancing,
+            floor_ms: self.clock_floor_ms,
         }
     }
 
     pub(crate) fn raw_smooth_position_ms(&self) -> u64 {
         self.transport_clock().position_ms()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn raw_smooth_position_ms_at(&self, now: Instant) -> u64 {
+        self.transport_clock().position_ms_at(now)
+    }
+
+    /// Commits a hardware position poll at `now`, keeping `self.position_ms`
+    /// locked to hardware truth while absorbing minor backward extrapolation
+    /// jitter in `self.clock_floor_ms` (ADR-0027 `INV-SYNC-07`).
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn apply_audio_position(
+        &mut self,
+        position_ms: u64,
+        duration_ms: u64,
+        now: Instant,
+    ) {
+        let displayed_before = self.transport_clock().position_ms_at(now);
+        let prev_anchor = self.position_ms;
+        let playing = self.playback_state == PlaybackState::Playing;
+
+        let (next_advancing, next_floor) = if !playing {
+            (false, position_ms)
+        } else if position_ms > prev_anchor {
+            (true, displayed_before.max(position_ms))
+        } else if position_ms == prev_anchor {
+            // Stationary hardware poll (preroll, sink-latency drain, or buffer
+            // stall): stop wall-clock extrapolation without ever letting the
+            // display clock jump backward below what was already shown.
+            (false, displayed_before.max(position_ms))
+        } else if prev_anchor.saturating_sub(position_ms) <= Self::BACKWARD_JITTER_GUARD_MS {
+            (false, displayed_before.max(position_ms))
+        } else {
+            // Genuine backward seek (> BACKWARD_JITTER_GUARD_MS): honor immediately.
+            (false, position_ms)
+        };
+
+        self.position_ms = position_ms;
+        self.position_synced_at = now;
+        self.clock_advancing = next_advancing;
+        self.clock_floor_ms = next_floor;
+        if duration_ms > 0 {
+            self.duration_ms = duration_ms;
+        }
+        self.seek_ratio = if self.duration_ms == 0 {
+            0.0
+        } else {
+            (self.position_ms as f64 / self.duration_ms as f64) as f32
+        };
     }
 
     /// Selection and timeline generations. A seek changes only the latter.
@@ -116,6 +190,8 @@ impl App {
         self.timeline_drag = TimelineDrag::Cancelled;
         self.playback_state = PlaybackState::Stopped;
         self.position_ms = 0;
+        self.clock_floor_ms = 0;
+        self.clock_advancing = false;
         self.position_synced_at = Instant::now();
         self.seek_ratio = 0.0;
         self.transport_changed = true;
@@ -151,33 +227,10 @@ impl App {
                 duration_ms,
                 epoch,
             } => {
-                // Guard against tiny backward jitter (<= 40 ms) when hardware
-                // clock polls arrive slightly behind display-rate extrapolation
-                // during steady playback, while honoring real seeks immediately.
-                const BACKWARD_JITTER_GUARD_MS: u64 = 40;
                 if epoch != self.position_epoch {
                     return;
                 }
-                let now = Instant::now();
-                let smoothed = self.raw_smooth_position_ms();
-                let effective_pos = if self.playback_state == PlaybackState::Playing
-                    && smoothed > position_ms
-                    && smoothed.saturating_sub(position_ms) <= BACKWARD_JITTER_GUARD_MS
-                {
-                    smoothed
-                } else {
-                    position_ms
-                };
-                self.position_ms = effective_pos;
-                self.position_synced_at = now;
-                if duration_ms > 0 {
-                    self.duration_ms = duration_ms;
-                }
-                self.seek_ratio = if self.duration_ms == 0 {
-                    0.0
-                } else {
-                    (self.position_ms as f64 / self.duration_ms as f64) as f32
-                };
+                self.apply_audio_position(position_ms, duration_ms, Instant::now());
             }
             AudioEvent::State { epoch, state } => {
                 // A queue selection can be parked paused without a pipeline.
@@ -191,6 +244,14 @@ impl App {
                     self.request_playback_io(true);
                 }
                 if self.playback_state != state {
+                    if state == PlaybackState::Paused {
+                        let current = self.raw_smooth_position_ms();
+                        self.position_ms = current;
+                        self.clock_floor_ms = current;
+                    } else {
+                        self.clock_floor_ms = self.position_ms;
+                    }
+                    self.clock_advancing = false;
                     self.playback_state = state;
                     self.position_synced_at = Instant::now();
                     self.transport_changed = true;
@@ -435,6 +496,8 @@ impl App {
         self.timeline_drag = TimelineDrag::Cancelled;
         self.current_index = Some(index);
         self.position_ms = 0;
+        self.clock_floor_ms = 0;
+        self.clock_advancing = continued.is_some();
         self.position_synced_at = Instant::now();
         self.duration_ms = duration_ms;
         self.seek_ratio = 0.0;
@@ -527,6 +590,7 @@ impl App {
             // Natural completion keeps the playhead at the end until replay.
             self.stop_playback();
             self.position_ms = self.duration_ms;
+            self.clock_floor_ms = self.duration_ms;
             self.seek_ratio = 1.0;
         }
     }
@@ -559,6 +623,8 @@ impl App {
         };
         self.timeline_drag = TimelineDrag::Cancelled;
         self.position_ms = position;
+        self.clock_floor_ms = position;
+        self.clock_advancing = false;
         self.position_synced_at = Instant::now();
         self.seek_ratio = if self.duration_ms > 0 {
             (position as f32 / self.duration_ms as f32).clamp(0.0, 1.0)
@@ -659,7 +725,9 @@ impl App {
             // Re-anchor the audible clock before switching speed so the
             // already-elapsed interval is not retroactively rescaled.
             if self.playback_state == PlaybackState::Playing {
-                self.position_ms = self.raw_smooth_position_ms();
+                let current = self.raw_smooth_position_ms();
+                self.position_ms = current;
+                self.clock_floor_ms = current;
                 self.position_synced_at = Instant::now();
             }
             self.playback_speed = speed;

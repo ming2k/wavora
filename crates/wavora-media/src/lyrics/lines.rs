@@ -1,5 +1,6 @@
 //! LRC and ID3 SYLT both supply starts. Resolve segment ends only after
 //! sorting lines and expanding repeated timestamps.
+use super::{LyricsFailureKind, ParseFailure};
 use wavora_domain::{
     LyricCue, LyricSegment, LyricText, LyricTrack, LyricsDocument, MAX_LYRIC_CUES,
     MAX_LYRIC_SEGMENTS_PER_TEXT, MAX_LYRIC_TRACKS,
@@ -41,7 +42,7 @@ fn timestamp(s: &str) -> Option<u64> {
         .checked_add(seconds * 1000 + ms)
 }
 
-fn enhanced(start: u64, mut text: &str) -> Result<Line, String> {
+fn enhanced(start: u64, mut text: &str) -> Result<Line, ParseFailure> {
     let mut line = Line {
         start,
         ..Line::default()
@@ -52,7 +53,7 @@ fn enhanced(start: u64, mut text: &str) -> Result<Line, String> {
             && let Some(time) = timestamp(tag)
         {
             if line.marks.len() > MAX_LYRIC_SEGMENTS_PER_TEXT {
-                return Err("too many segments".into());
+                return Err((LyricsFailureKind::TooLarge, "too many segments".into()));
             }
             if line.marks.is_empty() && !line.text.trim().is_empty() && time > start {
                 line.marks.push((start, 0));
@@ -68,7 +69,7 @@ fn enhanced(start: u64, mut text: &str) -> Result<Line, String> {
     Ok(line)
 }
 
-pub(super) fn parse_lrc(input: &str) -> Result<Option<LyricsDocument>, String> {
+pub(super) fn parse_lrc(input: &str) -> Result<Option<LyricsDocument>, ParseFailure> {
     let mut lines = Vec::new();
     let mut doc = LyricsDocument::default();
     let mut budget = super::MAX_BYTES;
@@ -78,7 +79,7 @@ pub(super) fn parse_lrc(input: &str) -> Result<Option<LyricsDocument>, String> {
         while let Some((tag, rest)) = body.strip_prefix('[').and_then(|s| s.split_once(']')) {
             if let Some(time) = timestamp(tag) {
                 if lines.len() + times.len() >= MAX_LYRIC_CUES {
-                    return Err("too many lyrics lines".into());
+                    return Err((LyricsFailureKind::TooLarge, "too many lyrics lines".into()));
                 }
                 times.push(time);
             } else if let Some((key, value)) = tag.split_once(':') {
@@ -90,7 +91,9 @@ pub(super) fn parse_lrc(input: &str) -> Result<Option<LyricsDocument>, String> {
                             .parse::<i64>()
                             .ok()
                             .and_then(i64::checked_neg)
-                            .ok_or("invalid LRC offset")?;
+                            .ok_or_else(|| {
+                                (LyricsFailureKind::InvalidLrc, "invalid LRC offset".into())
+                            })?;
                     }
                     "ti" if !value.is_empty() => doc.metadata.title = Some(value.into()),
                     "ar" if !value.is_empty() => doc.metadata.artist = Some(value.into()),
@@ -105,16 +108,21 @@ pub(super) fn parse_lrc(input: &str) -> Result<Option<LyricsDocument>, String> {
         let Some(&base) = times.first() else { continue };
         let line = enhanced(base, &body.replace('\t', " "))?;
         for time in times {
-            budget = budget
-                .checked_sub(body.len())
-                .ok_or("expanded lyrics exceed 4 MiB")?;
+            budget = budget.checked_sub(body.len()).ok_or_else(|| {
+                (
+                    LyricsFailureKind::TooLarge,
+                    "expanded lyrics exceed 4 MiB".into(),
+                )
+            })?;
             let mut copy = line.clone();
             copy.start = time;
             for (mark, _) in &mut copy.marks {
                 *mark = mark
                     .checked_sub(base)
                     .and_then(|delta| time.checked_add(delta))
-                    .ok_or("segment outside line")?;
+                    .ok_or_else(|| {
+                        (LyricsFailureKind::InvalidLrc, "segment outside line".into())
+                    })?;
             }
             lines.push(copy);
         }
@@ -122,15 +130,16 @@ pub(super) fn parse_lrc(input: &str) -> Result<Option<LyricsDocument>, String> {
     if lines.is_empty() {
         return Ok(None);
     }
-    build(doc, lines).map(Some)
+    build(doc, lines, LyricsFailureKind::InvalidLrc).map(Some)
 }
 
 pub(super) fn build(
     mut doc: LyricsDocument,
     mut lines: Vec<Line>,
-) -> Result<LyricsDocument, String> {
+    syntax_kind: LyricsFailureKind,
+) -> Result<LyricsDocument, ParseFailure> {
     if lines.len() > MAX_LYRIC_CUES {
-        return Err("too many lyrics lines".into());
+        return Err((LyricsFailureKind::TooLarge, "too many lyrics lines".into()));
     }
     lines.sort_by_key(|line| line.start);
     let mut remaining = lines.as_mut_slice();
@@ -147,7 +156,10 @@ pub(super) fn build(
             .enumerate()
         {
             if track >= MAX_LYRIC_TRACKS {
-                return Err("too many simultaneous lines".into());
+                return Err((
+                    LyricsFailureKind::TooLarge,
+                    "too many simultaneous lines".into(),
+                ));
             }
             let track_id = format!("voice{track}");
             if track == doc.tracks.len() {
@@ -181,7 +193,7 @@ pub(super) fn build(
             if let (Some(end), Some(limit)) = (end_ms, next)
                 && end > limit
             {
-                return Err("segment overlaps next line".into());
+                return Err((syntax_kind, "segment overlaps next line".into()));
             }
             doc.cues.push(LyricCue {
                 id: format!("line{}", doc.cues.len()),
@@ -198,7 +210,7 @@ pub(super) fn build(
             });
         }
     }
-    doc.validate().map_err(|e| e.to_string())?;
+    doc.validate().map_err(|e| (syntax_kind, e.to_string()))?;
     Ok(doc)
 }
 

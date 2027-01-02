@@ -20,7 +20,7 @@ use std::path::Path;
 
 /// Bump whenever the Host↔Shader WGSL prelude or Optics bindless ABI changes so
 /// cached SPIR-V artifacts automatically invalidate.
-pub const VFX_COMPILER_ABI_VERSION: u32 = 8;
+pub const VFX_COMPILER_ABI_VERSION: u32 = 9;
 
 /// Compute workgroup dimensions required for all 2D image VFX passes.
 pub const VFX_WORKGROUP_SIZE: [u16; 3] = [8, 8, 1];
@@ -113,6 +113,7 @@ fn i_params0() -> vec4<f32> { return vfx_u_vec4(11); }
 fn i_params1() -> vec4<f32> { return vfx_u_vec4(12); }
 fn i_pointer() -> vec4<f32> { return vfx_u_vec4(13); }
 fn i_pointer_click() -> vec4<f32> { return vfx_u_vec4(14); }
+fn i_lyric_durations() -> vec4<f32> { return vfx_u_vec4(15); }
 
 fn i_particle_count() -> u32 { return vfx_pc.particle_count; }
 fn i_lyric_cue_gen() -> u32 { return vfx_pc.lyric_cue_gen; }

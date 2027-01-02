@@ -7,22 +7,20 @@ runtime boundaries. For the design model behind these boundaries, use
 ## Dependency Direction
 
 ```text
-wavora (binary)
+wavora (binary composition root)
   ├─> CLI uses wavora-app storage discovery, wavora-library, wavora-domain and wavora-media
-  └─> wavora-ui
+  ├─> platforms/linux/crates/wavora-platform-linux     [target_os = "linux"]
+  ├─> platforms/windows/crates/wavora-platform-windows [windows]
+  └─> wavora-ui (0 OS cfg; receives Box<dyn PlatformHost>)
+       ├─> wavora-platform (pure host/session/activation contracts, 0 OS deps)
        ├─> wavora-app (headless business logic)
        │    ├─> wavora-domain
        │    ├─> wavora-fonts
        │    ├─> wavora-i18n
-       │    ├─> wavora-library ──> wavora-domain
-       │    │                  └─> wavora-media
-       │    ├─> wavora-media ──> wavora-domain
-       │    │                └─> wavora-audio-analysis
-       │    └─> wavora-visuals ──> wavora-domain
-       │                       ├─> wavora-fonts
-       │                       ├─> wavora-audio-analysis
-       │                       └─> optics-gfx
-       ├─> wavora-platform ──> wavora-app, wavora-domain, wavora-media
+       │    ├─> wavora-os (stateless OS fs/uri/thread primitives)
+       │    ├─> wavora-library ──> wavora-domain, wavora-media, wavora-os
+       │    ├─> wavora-media ──> wavora-domain, wavora-audio-analysis, wavora-os
+       │    └─> wavora-visuals ──> wavora-domain, wavora-fonts, wavora-audio-analysis, optics-gfx
        ├─> wavora-domain, wavora-fonts, wavora-i18n, wavora-library, wavora-media
        ├─> wavora-visuals
        └─> portico-app (re-exports window, UI and graphics bindings)
@@ -37,17 +35,20 @@ and pure domain aggregates live in `wavora-domain` rather than an ambiguous "cor
 
 | Crate | Responsibility |
 |-------|----------------|
-| `wavora` | GUI launcher, headless command dispatch and playlist exchange formats |
+| `wavora` | GUI composition root (target-gated host wiring), headless command dispatch and playlist exchange formats |
 | `wavora-app` | Headless application state, player orchestration, catalog coordination, queue operations, and persistence |
-| `wavora-ui` | Presentation surfaces, page composition, theme tokens, product widgets, Portico window loop |
-| `wavora-platform` | Desktop media session (Linux MPRIS or Windows SMTC) and native directory opening |
+| `wavora-ui` | Presentation surfaces, page composition, theme tokens, product widgets, Portico window loop (OS-agnostic) |
+| `wavora-platform` | Pure platform host, media session, single-instance, and capability contracts plus `NoopHost` ([ADR-0025](../adr/0025-platform-isolation-and-dip-boundaries.md)) |
+| `wavora-platform-linux` | Linux platform crate under `platforms/linux/crates/`: MPRIS session, PipeWire/Pulse audio output driver & latency monitor, Optics Vulkan bindless VFX backend, `xdg-open` |
+| `wavora-platform-windows` | Windows platform crate under `platforms/windows/crates/`: runtime bootstrap, SMTC session, single-instance activation, WASAPI audio driver & probe, Optics D3D12 DXIL VFX backend & probe, `explorer.exe` |
+| `wavora-os` | Stateless OS leaf primitives (`sys/{unix,linux,windows,fallback}`): private dirs/files, directory `fsync`, `(dev, ino)` file identity, `file://` URIs, background thread priority demotion |
 | `wavora-fonts` | Offline font assets, system discovery, managed imports and role resolution shared by both renderers |
 | `wavora-domain` | Pure domain models: track identity, playback queue and mode semantics, audio effects & equalizer schema, lyrics schema and timing validation |
 | `wavora-audio-analysis` | Backend-independent PCM spectrum, pitch, loudness, band, and transient features |
 | `wavora-i18n` | System-locale resolution, language preferences, keys, and localized copy tables |
 | `wavora-library` | SQLite catalog, media identity, fingerprint-based reconciliation, favorites, history, missing-file records, and playlists |
-| `wavora-media` | File URIs, asynchronous scanning, bounded cover decoding and thumbnail storage, audio decoding, real-time DSP effects chain, acoustic fingerprint generation, embedded and sidecar lyric parsing, analysis scheduling, and native output |
-| `wavora-visuals` | Built-in `Chroma Wave` GPU shader, VFX pack discovery, shader compilation, lyric textures, audio conditioning, and Optics GFX composition |
+| `wavora-media` | Asynchronous scanning, bounded cover decoding and thumbnail storage, audio decoding, real-time DSP effects chain, acoustic fingerprint generation, embedded and sidecar lyric parsing, analysis scheduling, and `AudioOutputDriver` DIP port |
+| `wavora-visuals` | Shared `VfxManager` orchestrator, pack discovery, shader compilation/validation, lyric rasterization, audio conditioning, and `VfxGpuBackend` DIP port |
 
 ## Headless and UI Separation
 

@@ -358,7 +358,7 @@ fn available_invalid_backup(path: &Path) -> PathBuf {
 /// On Unix, also sync the parent directory to persist the rename.
 pub(crate) fn save_bytes(path: &Path, bytes: &[u8]) -> Result<(), PersistenceError> {
     let parent = path.parent().ok_or(PersistenceError::NoStorageDirectory)?;
-    wavora_domain::create_private_directory(parent)?;
+    wavora_os::fs::create_private_dir(parent)?;
 
     let (temporary, mut file) = create_private_temporary_file(path)?;
     let write_result = (|| -> io::Result<()> {
@@ -366,8 +366,7 @@ pub(crate) fn save_bytes(path: &Path, bytes: &[u8]) -> Result<(), PersistenceErr
         file.sync_all()?;
         drop(file);
         fs::rename(&temporary, path)?;
-        #[cfg(unix)]
-        fs::File::open(parent)?.sync_all()?;
+        wavora_os::fs::sync_dir(parent)?;
         Ok(())
     })();
     if write_result.is_err() {
@@ -388,14 +387,7 @@ fn create_private_temporary_file(path: &Path) -> io::Result<(PathBuf, fs::File)>
             std::process::id(),
             sequence
         ));
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(&temporary) {
+        match wavora_os::fs::create_private_new_file(&temporary) {
             Ok(file) => return Ok((temporary, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),

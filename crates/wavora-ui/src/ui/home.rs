@@ -553,7 +553,7 @@ fn daily_mix_hero(
                 kit::artwork(
                     frame,
                     app_icons,
-                    cover_texture,
+                    cover_texture.as_ref(),
                     art_size,
                     radius::MD,
                     Glyph::Music,
@@ -647,7 +647,7 @@ fn quick_actions_stack(
     action
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum QuickLeading {
     Artwork(Option<ArtworkTexture>, Glyph),
     Glyph(Glyph, Color, Color, Color),
@@ -682,7 +682,14 @@ fn quick_action_card(
         .show(|frame| {
             match leading {
                 QuickLeading::Artwork(texture, fallback) => {
-                    kit::artwork(frame, app_icons, texture, 42.0, radius::SM, fallback);
+                    kit::artwork(
+                        frame,
+                        app_icons,
+                        texture.as_ref(),
+                        42.0,
+                        radius::SM,
+                        fallback,
+                    );
                 }
                 QuickLeading::Glyph(glyph, well_bg, hover_well_bg, tint) => {
                     frame
@@ -820,7 +827,7 @@ fn track_tile(
             kit::artwork_with_overlay(
                 frame,
                 app_icons,
-                texture,
+                texture.as_ref(),
                 44.0,
                 radius::SM,
                 Glyph::Music,

@@ -289,6 +289,7 @@ pub struct App {
     fullscreen_chrome_hovered: bool,
     table_activation: TableActivationTracker,
     lyrics: Option<lyrics::CurrentLyrics>,
+    lyrics_error: Option<(TrackId, wavora_media::LyricsLoadError)>,
     pub lyrics_scroll_current: f32,
     pub lyrics_scroll_target: f32,
     lyrics_scroll_velocity: f32,
@@ -298,6 +299,14 @@ pub struct App {
     lyrics_drag_start_scroll: f32,
     lyrics_drag_moved: bool,
     position_synced_at: Instant,
+    /// True only once hardware position polls confirm audible clock movement
+    /// past the current anchor (or on gapless continuation), gating wall-clock
+    /// extrapolation during preroll, post-seek flush, and sink-latency drain
+    /// (ADR-0027 `INV-SYNC-07`).
+    clock_advancing: bool,
+    /// Monotonic display floor absorbing minor backward poll jitter without
+    /// ever ratcheting `position_ms` ahead of hardware truth.
+    clock_floor_ms: u64,
     last_frame_dt: f32,
     pointer_pos: (f32, f32),
     pointer_left_down: bool,

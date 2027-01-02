@@ -151,7 +151,6 @@ pub(super) fn library(
         (search, action)
     });
 
-    app.text_input_focused |= search.focused;
     if search.changed {
         app.set_search(search_buf.as_str());
         // The summary precedes the editor in layout order.

@@ -13,6 +13,7 @@ negative_knowledge: true
 - Status: Draft
 - Date: 2027-01-01
 - Deciders: Wavora maintainers, pending review
+- Extended by: [ADR-0025](0025-platform-isolation-and-dip-boundaries.md), [ADR-0026](0026-portico-boundary-hygiene.md)
 
 ## Context and Problem Statement
 
