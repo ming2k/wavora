@@ -64,7 +64,7 @@
     </screenshot>
   </screenshots>
   <releases>
-    <release version="0.0.37" date="2027-01-02">
+    <release version="0.0.38" date="2027-01-02">
       <description>
         <p>Keep lyrics in sync as playback starts or resumes. Rapid lyric changes use prefetched lines and reuse GPU textures.</p>
         <p xml:lang="zh-CN">改善开始播放和恢复播放时的歌词同步。快速切换歌词时，提前加载后续歌词并复用 GPU 纹理。</p>

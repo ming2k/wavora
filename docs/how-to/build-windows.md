@@ -105,7 +105,7 @@ projects/
 |---|---|---|
 | Wavora 0.0.32, Portico 0.0.6 and Optics 0.0.142 | Hardware by default. Set `OPTICS_GFX_D3D12_WARP=1` for software rendering. | Unavailable |
 | Wavora 0.0.33, Portico 0.0.7 and Optics 0.0.143 | Hardware first with automatic WARP fallback | Settings preview and lyrics stage |
-| Wavora 0.0.37, Portico 0.0.9 and Optics 0.0.144 | Hardware first with automatic WARP fallback | Settings preview and lyrics stage, including the ARM64 WARP shader fix |
+| Wavora 0.0.38, Portico 0.0.9 and Optics 0.0.144 | Hardware first with automatic WARP fallback | Settings preview and lyrics stage, including the ARM64 WARP shader fix |
 
 All three versions use Wavora's title bar with native Win32 hit testing.
 To reproduce a release, check out the exact SDK commits recorded in

@@ -1651,6 +1651,34 @@ mod watcher_event_tests {
         )
     }
 
+    fn playback_wakes(app: &App) -> std::sync::mpsc::Receiver<()> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        app.playback_io.wake_with(move || {
+            let _ = tx.try_send(());
+        });
+        rx
+    }
+
+    // Lyrics and history wake the UI separately. A single poll can consume
+    // both results and leave a wake queued across the next request.
+    #[track_caller]
+    fn wait_for_playback(
+        app: &mut App,
+        wakes: &std::sync::mpsc::Receiver<()>,
+        ready: impl Fn(&App) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            wakes
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("waiting for playback state");
+            app.poll_playback_io();
+            if ready(app) {
+                return;
+            }
+        }
+    }
+
     #[test]
     fn closed_lyrics_sheet_suppresses_late_missing_hint() {
         let dir = tempfile::tempdir().unwrap();
@@ -1658,10 +1686,7 @@ mod watcher_event_tests {
         let path = dir.path().join("song.flac");
         app.insert_track(scanned_track(&path, "Song", 1).track);
         app.current_index = Some(0);
-        let (tx, rx) = std::sync::mpsc::channel();
-        app.playback_io.wake_with(move || {
-            let _ = tx.send(());
-        });
+        let rx = playback_wakes(&app);
         app.open_lyrics_sheet();
         app.close_lyrics_sheet();
         rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -1687,20 +1712,10 @@ mod watcher_event_tests {
             LibraryEvent::WatchBatchFinished { updated: 1 },
         ]);
         app.current_index = Some(0);
-        let (tx, rx) = std::sync::mpsc::channel();
-        app.playback_io.wake_with(move || {
-            let _ = tx.send(());
-        });
+        let rx = playback_wakes(&app);
         app.open_lyrics_sheet();
         app.request_playback_io(true);
-        // The first lookup may have completed or been superseded.
-        for _ in 0..3 {
-            rx.recv_timeout(Duration::from_secs(2)).unwrap();
-            app.poll_playback_io();
-            if !app.recent.is_empty() {
-                break;
-            }
-        }
+        wait_for_playback(&mut app, &rx, |app| !app.recent.is_empty());
         assert_eq!(app.recent.len(), 1);
         assert_eq!(
             app.toast.as_ref().unwrap().0,
@@ -1717,10 +1732,7 @@ mod watcher_event_tests {
         let mut app = test_app(sandbox.path());
         app.insert_track(scanned_track(&path, "Song", 1).track);
         app.current_index = Some(0);
-        let (tx, rx) = std::sync::mpsc::channel();
-        app.playback_io.wake_with(move || {
-            let _ = tx.send(());
-        });
+        let rx = playback_wakes(&app);
         app.open_lyrics_sheet();
         rx.recv_timeout(Duration::from_secs(2)).unwrap();
         app.poll_playback_io();
@@ -1744,10 +1756,7 @@ mod watcher_event_tests {
         let path = dir.path().join("song.flac");
         app.insert_track(scanned_track(&path, "Song", 1).track);
         app.current_index = Some(0);
-        let (tx, rx) = std::sync::mpsc::channel();
-        app.playback_io.wake_with(move || {
-            let _ = tx.send(());
-        });
+        let rx = playback_wakes(&app);
         let open = |app: &mut App| {
             app.close_lyrics_sheet();
             app.toast = None;
@@ -1789,10 +1798,7 @@ mod watcher_event_tests {
     fn playback_history_and_sidecar_lyrics_succeed_during_active_scan() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = test_app(dir.path());
-        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
-        app.playback_io.wake_with(move || {
-            let _ = wake_tx.send(());
-        });
+        let wake_rx = playback_wakes(&app);
 
         let track_path = dir.path().join("during-scan.flac");
         std::fs::write(&track_path, b"placeholder").expect("write audio placeholder");
@@ -1818,17 +1824,9 @@ mod watcher_event_tests {
         app.current_index = Some(0);
         app.request_playback_io(true);
 
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while (app.recent.is_empty() || app.lyrics().is_none()) && Instant::now() < deadline {
-            app.poll_playback_io();
-            if !app.recent.is_empty() && app.lyrics().is_some() {
-                break;
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let _ = wake_rx.recv_timeout(remaining.min(Duration::from_millis(50)));
-        }
-        app.poll_playback_io();
-
+        wait_for_playback(&mut app, &wake_rx, |app| {
+            !app.recent.is_empty() && app.lyrics().is_some()
+        });
         assert!(
             app.toast.is_none(),
             "active scan must not trigger playback history lock errors: {:?}",
@@ -1854,10 +1852,7 @@ mod watcher_event_tests {
     fn rapid_playback_requests_record_every_play_and_apply_latest_lyrics() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = test_app(dir.path());
-        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
-        app.playback_io.wake_with(move || {
-            let _ = wake_tx.send(());
-        });
+        let wake_rx = playback_wakes(&app);
 
         let first_path = dir.path().join("first.flac");
         let second_path = dir.path().join("second.flac");
@@ -1890,17 +1885,9 @@ mod watcher_event_tests {
         app.current_index = Some(1);
         app.request_playback_io(true);
 
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while (app.recent.len() < 2 || app.lyrics().is_none()) && Instant::now() < deadline {
-            app.poll_playback_io();
-            if app.recent.len() >= 2 && app.lyrics().is_some() {
-                break;
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let _ = wake_rx.recv_timeout(remaining.min(Duration::from_millis(50)));
-        }
-        app.poll_playback_io();
-
+        wait_for_playback(&mut app, &wake_rx, |app| {
+            app.recent.len() == 2 && app.lyrics().is_some()
+        });
         assert!(app.toast.is_none(), "unexpected toast: {:?}", app.toast);
         assert_eq!(app.recent.len(), 2);
         assert_eq!(app.recent[0].title, "Beta");
@@ -1929,21 +1916,14 @@ mod watcher_event_tests {
             LibraryEvent::WatchBatchFinished { updated: 1 },
         ]);
         app.current_index = Some(0);
-        let (tx, rx) = std::sync::mpsc::channel();
-        app.playback_io.wake_with(move || {
-            let _ = tx.send(());
-        });
+        let rx = playback_wakes(&app);
 
         // 1. Background playback load with lyrics closed must NOT pop up a toast,
         // while still recording the structured error for Track Info -> Lyrics.
         app.request_playback_io(true);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while app.recent.is_empty() && Instant::now() < deadline {
-            app.poll_playback_io();
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let _ = rx.recv_timeout(remaining.min(Duration::from_millis(50)));
-        }
-        app.poll_playback_io();
+        wait_for_playback(&mut app, &rx, |app| {
+            !app.recent.is_empty() && app.lyrics_error().is_some()
+        });
         assert_eq!(app.recent.len(), 1);
         assert!(
             app.toast.is_none(),
@@ -1960,8 +1940,7 @@ mod watcher_event_tests {
         // 2. Explicit refresh (e.g. Track Info -> Lyrics / Reload) surfaces a
         // friendly localized error toast naming only the file basename.
         app.refresh_current_lyrics();
-        rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        app.poll_playback_io();
+        wait_for_playback(&mut app, &rx, |app| app.toast.is_some());
         let (message, _) = app.toast.as_ref().expect("explicit refresh error toast");
         assert!(app.toast_is_error);
         assert!(message.contains("song.lrc"), "message was: {message}");
@@ -1979,11 +1958,16 @@ mod watcher_event_tests {
         );
 
         // 3. Closing the lyrics sheet before a late error arrives suppresses the toast.
+        // Switch the failure source so the previous error cannot satisfy the wait.
+        std::fs::remove_file(&sidecar).unwrap();
         app.toast = None;
         app.open_lyrics_sheet();
         app.close_lyrics_sheet();
-        rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        app.poll_playback_io();
+        wait_for_playback(&mut app, &rx, |app| {
+            app.lyrics_error()
+                .and_then(|err| err.primary())
+                .is_some_and(|failure| failure.kind == LyricsFailureKind::InvalidAudioMetadata)
+        });
         assert!(
             app.toast.is_none(),
             "late closed-sheet error should stay silent"
@@ -1991,11 +1975,9 @@ mod watcher_event_tests {
 
         // 4. Opening the lyrics sheet in Chinese on a corrupt embedded container
         // shows a localized Chinese message without raw Rust Debug or lofty text.
-        std::fs::remove_file(&sidecar).unwrap();
         app.language = Language::SimplifiedChinese;
         app.open_lyrics_sheet();
-        rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        app.poll_playback_io();
+        wait_for_playback(&mut app, &rx, |app| app.toast.is_some());
         let (message, _) = app.toast.as_ref().expect("chinese embedded error toast");
         assert!(app.toast_is_error);
         assert!(message.contains("歌词载入失败"), "message was: {message}");
@@ -2059,8 +2041,7 @@ mod watcher_event_tests {
         assert!(app.lyrics_error().is_some());
         std::fs::write(&sidecar, "[00:00.01]Recovered").unwrap();
         app.refresh_current_lyrics();
-        rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        app.poll_playback_io();
+        wait_for_playback(&mut app, &rx, App::has_lyrics);
         assert!(app.lyrics_error().is_none());
         assert!(app.has_lyrics());
     }

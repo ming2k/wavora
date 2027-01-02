@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.0.37] - 2027-01-02
+## [0.0.38] - 2027-01-02
 
 ### Added
 
@@ -32,6 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lyrics to the available texture height.
 - Keep the Watched folders buttons visible when resizing Settings or switching tabs.
 - Fix Windows build checks for configuration writes and startup documentation.
+- Make lyrics feedback tests wait for the requested state when background
+  playback sends separate notifications for lyrics and history.
+
+## [0.0.37] - 2027-01-02 (tag only)
+
+The Linux ARM64 release check stopped when a lyrics test mistook a queued
+background notification for completion of a manual refresh.
 
 ## [0.0.36] - 2027-01-02 (tag only)
 
@@ -647,8 +654,9 @@ Wayland + Vulkan rendering.
   to a specific Optics commit, so any consumer can build without a
   sibling Optics checkout.
 
-[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.37...HEAD
-[0.0.37]: https://github.com/ming2k/wavora/releases/tag/v0.0.37
+[Unreleased]: https://github.com/ming2k/wavora/compare/v0.0.38...HEAD
+[0.0.38]: https://github.com/ming2k/wavora/releases/tag/v0.0.38
+[0.0.37]: https://github.com/ming2k/wavora/tree/v0.0.37
 [0.0.36]: https://github.com/ming2k/wavora/tree/v0.0.36
 [0.0.35]: https://github.com/ming2k/wavora/tree/v0.0.35
 [0.0.33]: https://github.com/ming2k/wavora/releases/tag/v0.0.33
